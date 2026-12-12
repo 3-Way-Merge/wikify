@@ -75,6 +75,8 @@ python seeds/build_fixture.py
 
 `[{"order", "name", "rules_json"}]` 형식의 배열이며 `build_fixture.py`가 `demo.json`에 `wiki_schema` 3건(`mode=preset`, `revision=1`)으로 옮깁니다. `order`가 시드 ID의 `wiki_schema` 순번입니다. 시드 위키 5건의 `wiki_version.schema_id`는 `order` 1인 `개념 위키`입니다.
 
+시드 위키 5건의 소제목(예: `chunking`의 정의·권장 설정·RAG에서의 역할)은 `개념 위키` 목차(개요·핵심 원리·활용 사례·관련 개념)를 따르지 않습니다. 손으로 쓴 시연용 위키라서이며, 목차 반영(FR-05)은 컴파일 결과로 확인합니다. 녹화된 컴파일(`llm_recordings/compile-initial.json`)의 문서는 이 목차를 따릅니다.
+
 ## `content_hash` 계산 기준
 
 - `SourceVersion.content_hash`는 `sources/` 원본 파일 바이트의 SHA-256 16진수 해시입니다.
