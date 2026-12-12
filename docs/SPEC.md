@@ -132,7 +132,7 @@
     - 키는 `EMBEDDING_API_KEY`를 임베딩 클라이언트 생성자에 직접 넘기고, `EMBEDDING_BASE_URL`이 있으면 `base_url`도 넘깁니다(환경의 `GOOGLE_API_KEY`를 몰래 쓰지 않게). GMS 가이드는 임베딩 차원 지정(`output_dimensionality`·`dimensions`)이 그대로 전달되는지 적지 않았으므로, 첫 호출에서 벡터 길이가 `EMBEDDING_DIM`과 같은지 확인합니다 [미확인].
     - **임베딩을 만들 수 없을 때**(API 공급자인데 `EMBEDDING_API_KEY`가 비었거나 호출이 실패할 때) `search_rag`는 예외를 올리지 않고 키워드 검색으로 내려갑니다. `reindex_wiki_page`는 `embedding` 없이 텍스트 필드만 색인하고, `search_wiki(mode="hybrid")`는 `keyword` 결과를 돌려주며 경고 로그를 남깁니다. `mode="vector"`만 오류를 냅니다(평가용 모드라 조용히 바꾸지 않음). 이 폴백은 장애 대응이지 기본 구성이 아니므로, 10문항 평가(§4) 전에 `embedding`이 있는 섹션 수가 전체 섹션 수와 같은지 확인합니다.
 - **배치 실패 알림**: DAG task가 재시도까지 실패하면 `on_failure_callback`이 `ALERT_WEBHOOK_URL`(Slack·Discord incoming webhook)로 DAG·task 이름, 실행 ID, 예외 요약을 보냅니다. URL이 비어 있으면 보내지 않고, 알림 전송 실패는 DAG 결과를 바꾸지 않습니다.
-- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, JWT)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다.
+- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, JWT)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다. `DJANGO_DEBUG`가 꺼진 운영에서 `INTERNAL_API_TOKEN`이나 `DJANGO_SECRET_KEY`가 `.env.example`의 자리표시자(`replace-me`, `replace-me-with-a-secure-secret-key`) 그대로면 서버가 기동하지 않습니다(`ImproperlyConfigured`). 누구나 아는 값이라 내부 API와 세션 서명이 열리기 때문입니다.
 
 ### 공용 백엔드 기반
 세 앱(`collector`, `wiki`, `search_rag`)이 함께 쓰는 기반입니다. 관리자는 홍석진입니다.

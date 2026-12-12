@@ -36,6 +36,23 @@ if not SECRET_KEY.strip():
     raise ImproperlyConfigured("DJANGO_SECRET_KEY environment variable must be set and non-empty.")
 
 DEBUG = _parse_bool("DJANGO_DEBUG")
+
+# .env.example의 자리표시자를 그대로 둔 운영 배포는 기동하지 않는다. 누구나 아는 값이라 세션 서명과
+# 내부 API(Dreaming 실행·Job 조회)가 열린다. 로컬은 .env.example이 DJANGO_DEBUG=true라 해당 없음
+_ENV_EXAMPLE_PLACEHOLDERS = {
+    "DJANGO_SECRET_KEY": "replace-me-with-a-secure-secret-key",
+    "INTERNAL_API_TOKEN": "replace-me",
+}
+_left_as_placeholder = [
+    name
+    for name, placeholder in _ENV_EXAMPLE_PLACEHOLDERS.items()
+    if os.environ.get(name, "").strip() == placeholder
+]
+if not DEBUG and _left_as_placeholder:
+    raise ImproperlyConfigured(
+        f"{', '.join(_left_as_placeholder)} still hold the .env.example placeholder; "
+        "set real secrets before running with DJANGO_DEBUG=false."
+    )
 ALLOWED_HOSTS = _parse_csv("DJANGO_ALLOWED_HOSTS")
 CORS_ALLOWED_ORIGINS = _parse_csv("CORS_ALLOWED_ORIGINS")
 CSRF_TRUSTED_ORIGINS = _parse_csv("CSRF_TRUSTED_ORIGINS")
