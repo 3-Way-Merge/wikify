@@ -1,0 +1,584 @@
+"""Notion API preflight·재귀 블록 수집·Markdown 변환·이미지 로컬 영구 저장."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from collector.exceptions import (
+    InvalidSourceInputError,
+    NotionAuthError,
+    NotionUpstreamError,
+    SourceFetchError,
+)
+from collector.ingest.media import persist_image_bytes
+from collector.ingest.normalization import (
+    MAX_EXTERNAL_ID_LENGTH,
+    compute_content_hash,
+    normalize_newlines,
+    parse_notion_page_id,
+)
+from collector.ingest.security import safe_fetch_bytes
+from collector.ingest.types import (
+    ChunkDraft,
+    CompiledNotionContent,
+    NotionPageMeta,
+    SourceIngestDraft,
+)
+from collector.models import SourceDocument
+
+NOTION_API_BASE = "https://api.notion.com/v1"
+NOTION_VERSION = "2022-06-28"
+PREFLIGHT_DEADLINE_SECONDS = 5.0
+BLOCKS_DEADLINE_SECONDS = 30.0
+IMAGE_FETCH_DEADLINE_SECONDS = 10.0
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_BLOCK_DEPTH = 6
+MAX_TOTAL_BLOCKS = 2000
+
+ImagePersister = Callable[[str], tuple[str, str]]
+
+
+def _notion_headers(notion_token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {notion_token}",
+        "Notion-Version": NOTION_VERSION,
+    }
+
+
+def _extract_page_title(page_payload: dict[str, Any]) -> str:
+    properties = page_payload.get("properties")
+    if isinstance(properties, dict):
+        for prop in properties.values():
+            if isinstance(prop, dict) and prop.get("type") == "title":
+                title_items = prop.get("title") or []
+                text = "".join(item.get("plain_text", "") for item in title_items).strip()
+                if text:
+                    return text
+    return "Untitled Notion Page"
+
+
+def _handle_notion_status(response: httpx.Response) -> None:
+    status = response.status_code
+    if status == 200:
+        return
+    if status in (401, 403, 404):
+        raise NotionAuthError()
+    if status == 429 or status >= 500:
+        raise NotionUpstreamError()
+    raise InvalidSourceInputError("Notion 페이지 요청이 올바르지 않습니다.")
+
+
+def preflight_notion_page(
+    *,
+    notion_token: str,
+    page_url: str,
+    deadline_seconds: float = PREFLIGHT_DEADLINE_SECONDS,
+    client: httpx.Client | None = None,
+) -> NotionPageMeta:
+    """start_job 호출 전 고정 Notion API 호스트로 짧은 동기 인증/권한 preflight를 수행한다."""
+    token = notion_token.strip()
+    if not token:
+        raise NotionAuthError()
+
+    external_id, canonical_page_id = parse_notion_page_id(page_url)
+    api_url = f"{NOTION_API_BASE}/pages/{canonical_page_id}"
+
+    owns_client = client is None
+    http_client = client or httpx.Client(follow_redirects=False)
+    timeout = httpx.Timeout(
+        connect=min(deadline_seconds, 3.0),
+        read=deadline_seconds,
+        write=min(deadline_seconds, 3.0),
+        pool=min(deadline_seconds, 3.0),
+    )
+
+    try:
+        try:
+            response = http_client.get(
+                api_url,
+                headers=_notion_headers(token),
+                timeout=timeout,
+            )
+        except httpx.TimeoutException as exc:
+            raise NotionUpstreamError("Notion API 응답 시간이 초과되었습니다.") from exc
+        except httpx.HTTPError as exc:
+            raise NotionUpstreamError("Notion API 연결 중 오류가 발생했습니다.") from exc
+
+        _handle_notion_status(response)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise NotionUpstreamError("Notion API 응답을 해석할 수 없습니다.") from exc
+
+        title = _extract_page_title(payload)
+        raw_url = payload.get("url")
+        if isinstance(raw_url, str) and raw_url.startswith("https://") and len(raw_url) <= 255:
+            original_url = raw_url
+        else:
+            original_url = page_url.strip()
+
+        last_edited = payload.get("last_edited_time")
+        return NotionPageMeta(
+            external_id=external_id,
+            canonical_page_id=canonical_page_id,
+            title=title,
+            original_url=original_url,
+            last_edited_time=last_edited if isinstance(last_edited, str) else None,
+        )
+    finally:
+        if owns_client:
+            http_client.close()
+
+
+def fetch_notion_blocks_recursive(
+    *,
+    notion_token: str,
+    root_block_id: str,
+    deadline_seconds: float = BLOCKS_DEADLINE_SECONDS,
+    max_depth: int = MAX_BLOCK_DEPTH,
+    max_blocks: int = MAX_TOTAL_BLOCKS,
+    client: httpx.Client | None = None,
+) -> list[dict[str, Any]]:
+    """모든 부모 페이지네이션(has_more/next_cursor)과 has_children 재귀 순회를 수행한다."""
+    token = notion_token.strip()
+    deadline = time.monotonic() + deadline_seconds
+    owns_client = client is None
+    http_client = client or httpx.Client(follow_redirects=False)
+    visited_count = 0
+
+    def _fetch_children(
+        block_id: str,
+        depth: int,
+        ancestors: frozenset[str],
+        *,
+        allow_missing: bool = False,
+    ) -> list[dict[str, Any]]:
+        nonlocal visited_count
+        if depth > max_depth or visited_count >= max_blocks:
+            return []
+
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise NotionUpstreamError("Notion 블록 조회 제한 시간을 초과했습니다.")
+
+            params: dict[str, Any] = {"page_size": 100}
+            if cursor:
+                params["start_cursor"] = cursor
+
+            per_op = min(remaining, 10.0)
+            timeout = httpx.Timeout(connect=per_op, read=per_op, write=per_op, pool=per_op)
+            try:
+                response = http_client.get(
+                    f"{NOTION_API_BASE}/blocks/{block_id}/children",
+                    headers=_notion_headers(token),
+                    params=params,
+                    timeout=timeout,
+                )
+            except httpx.TimeoutException as exc:
+                raise NotionUpstreamError("Notion 블록 조회 시간이 초과되었습니다.") from exc
+            except httpx.HTTPError as exc:
+                raise NotionUpstreamError("Notion 블록 조회 중 오류가 발생했습니다.") from exc
+
+            if allow_missing and response.status_code in (403, 404):
+                return []
+            _handle_notion_status(response)
+
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise NotionUpstreamError("Notion 블록 응답을 해석할 수 없습니다.") from exc
+
+            for raw_block in data.get("results", []):
+                if visited_count >= max_blocks:
+                    break
+                visited_count += 1
+                block = dict(raw_block)
+                b_id = str(block.get("id", ""))
+                b_type = block.get("type", "")
+                block["_children"] = []
+
+                if b_type == "synced_block":
+                    synced_payload = block.get("synced_block") or {}
+                    synced_from = synced_payload.get("synced_from")
+                    if isinstance(synced_from, dict) and synced_from.get("block_id"):
+                        origin_id = str(synced_from["block_id"])
+                        if origin_id not in ancestors:
+                            block["_children"] = _fetch_children(
+                                origin_id,
+                                depth + 1,
+                                ancestors | {b_id, origin_id},
+                                allow_missing=True,
+                            )
+                    elif block.get("has_children") and b_id and b_id not in ancestors:
+                        block["_children"] = _fetch_children(
+                            b_id,
+                            depth + 1,
+                            ancestors | {b_id},
+                        )
+                elif block.get("has_children") and b_id and b_id not in ancestors:
+                    block["_children"] = _fetch_children(
+                        b_id,
+                        depth + 1,
+                        ancestors | {b_id},
+                    )
+
+                collected.append(block)
+
+            if not data.get("has_more") or visited_count >= max_blocks:
+                break
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
+
+        return collected
+
+    try:
+        return _fetch_children(root_block_id, 0, frozenset({root_block_id}))
+    finally:
+        if owns_client:
+            http_client.close()
+
+
+def render_rich_text(
+    rich_text: list[dict[str, Any]] | None,
+    *,
+    preserve_links: bool = True,
+    preserve_whitespace: bool = False,
+) -> str:
+    """Notion rich_text 배열을 텍스트/Markdown 링크로 변환한다."""
+    if not rich_text:
+        return ""
+
+    parts: list[str] = []
+    for item in rich_text:
+        if not isinstance(item, dict):
+            continue
+        plain = item.get("plain_text")
+        if plain is None:
+            text_obj = item.get("text")
+            plain = text_obj.get("content", "") if isinstance(text_obj, dict) else ""
+        text_str = str(plain)
+
+        href = item.get("href")
+        if not href and isinstance(item.get("text"), dict):
+            link = item["text"].get("link")
+            if isinstance(link, dict):
+                href = link.get("url")
+
+        if preserve_links and href and text_str.strip():
+            parts.append(f"[{text_str}]({href})")
+        else:
+            parts.append(text_str)
+
+    joined = "".join(parts)
+    if preserve_whitespace:
+        return normalize_newlines(joined)
+    return normalize_newlines(joined).strip()
+
+
+def _extract_image_url(image_payload: dict[str, Any]) -> str | None:
+    img_type = image_payload.get("type")
+    if img_type == "file" and isinstance(image_payload.get("file"), dict):
+        url = image_payload["file"].get("url")
+        return str(url) if url else None
+    if img_type == "external" and isinstance(image_payload.get("external"), dict):
+        url = image_payload["external"].get("url")
+        return str(url) if url else None
+    return None
+
+
+def _default_image_persister(media_root: Path | None = None) -> ImagePersister:
+    def _persist(image_url: str) -> tuple[str, str]:
+        resource = safe_fetch_bytes(
+            image_url,
+            max_bytes=MAX_IMAGE_BYTES,
+            deadline_seconds=IMAGE_FETCH_DEADLINE_SECONDS,
+        )
+        return persist_image_bytes(
+            resource.content,
+            content_type=resource.content_type,
+            source_url=resource.url,
+            media_root=media_root,
+        )
+
+    return _persist
+
+
+def _make_unique_locator(
+    raw_block_id: str,
+    occurrence_path: str,
+    used_locators: set[str],
+) -> str:
+    base = raw_block_id.replace("-", "").strip().lower() or "block"
+    if base not in used_locators and len(base) <= MAX_EXTERNAL_ID_LENGTH:
+        used_locators.add(base)
+        return base
+
+    path_hash = hashlib.sha256(occurrence_path.encode("utf-8")).hexdigest()[:12]
+    candidate = f"{base[: MAX_EXTERNAL_ID_LENGTH - 13]}:{path_hash}"
+    counter = 1
+    while candidate in used_locators:
+        suffix = f":{path_hash}:{counter}"
+        candidate = f"{base[: MAX_EXTERNAL_ID_LENGTH - len(suffix)]}{suffix}"
+        counter += 1
+    used_locators.add(candidate)
+    return candidate
+
+
+def _render_table_plain(table_block: dict[str, Any]) -> str:
+    rows: list[str] = []
+    for child in table_block.get("_children", []):
+        if child.get("type") != "table_row":
+            continue
+        cells = (child.get("table_row") or {}).get("cells") or []
+        rendered_cells = [
+            render_rich_text(cell, preserve_links=True).replace("\n", " ") for cell in cells
+        ]
+        line = " | ".join(cell for cell in rendered_cells if cell)
+        if line:
+            rows.append(line)
+    return "\n".join(rows)
+
+
+def compile_notion_blocks(
+    blocks: list[dict[str, Any]],
+    *,
+    title: str = "",
+    last_edited_time: str | None = None,
+    image_persister: ImagePersister | None = None,
+) -> CompiledNotionContent:
+    """재귀 조회된 Notion 블록 트리를 순서 유지 Markdown·ChunkDraft·허용 메타데이터로 변환한다."""
+    persist_fn = image_persister or _default_image_persister()
+
+    md_parts: list[str] = []
+    chunks: list[ChunkDraft] = []
+    used_locators: set[str] = set()
+    block_types: Counter[str] = Counter()
+    local_images: list[str] = []
+    block_count = 0
+
+    def _add_chunk(block_id: str, occurrence_path: str, text: str) -> None:
+        clean = normalize_newlines(text).strip()
+        if not clean:
+            return
+        locator = _make_unique_locator(block_id, occurrence_path, used_locators)
+        chunks.append(ChunkDraft(locator=locator, body_text=clean, ordinal=len(chunks) + 1))
+
+    def _walk(
+        siblings: list[dict[str, Any]],
+        *,
+        path_prefix: str,
+        list_depth: int,
+    ) -> list[str]:
+        nonlocal block_count
+        rendered_sections: list[str] = []
+        numbered_index = 0
+
+        for idx, block in enumerate(siblings):
+            b_type = str(block.get("type") or "unsupported")
+            b_id = str(block.get("id") or f"idx-{idx}")
+            occ_path = f"{path_prefix}/{idx}:{b_id}"
+            payload = block.get(b_type) if isinstance(block.get(b_type), dict) else {}
+            children: list[dict[str, Any]] = block.get("_children") or []
+
+            block_count += 1
+            block_types[b_type] += 1
+
+            if b_type != "numbered_list_item":
+                numbered_index = 0
+
+            if b_type in ("heading_1", "heading_2", "heading_3"):
+                level = int(b_type.rsplit("_", 1)[1])
+                text = render_rich_text(payload.get("rich_text"), preserve_links=True)
+                if text:
+                    rendered_sections.append(f"{'#' * level} {text}")
+                    _add_chunk(b_id, occ_path, text)
+                if children:
+                    rendered_sections.extend(
+                        _walk(children, path_prefix=occ_path, list_depth=list_depth)
+                    )
+                continue
+
+            if b_type == "paragraph":
+                text = render_rich_text(payload.get("rich_text"), preserve_links=True)
+                if text:
+                    rendered_sections.append(text)
+                    _add_chunk(b_id, occ_path, text)
+                if children:
+                    rendered_sections.extend(
+                        _walk(children, path_prefix=occ_path, list_depth=list_depth)
+                    )
+                continue
+
+            if b_type == "bulleted_list_item":
+                text = render_rich_text(payload.get("rich_text"), preserve_links=True)
+                indent = "  " * list_depth
+                if text:
+                    rendered_sections.append(f"{indent}- {text}")
+                    _add_chunk(b_id, occ_path, text)
+                if children:
+                    rendered_sections.extend(
+                        _walk(children, path_prefix=occ_path, list_depth=list_depth + 1)
+                    )
+                continue
+
+            if b_type == "numbered_list_item":
+                numbered_index += 1
+                text = render_rich_text(payload.get("rich_text"), preserve_links=True)
+                indent = "  " * list_depth
+                if text:
+                    rendered_sections.append(f"{indent}{numbered_index}. {text}")
+                    _add_chunk(b_id, occ_path, text)
+                if children:
+                    rendered_sections.extend(
+                        _walk(children, path_prefix=occ_path, list_depth=list_depth + 1)
+                    )
+                continue
+
+            if b_type == "code":
+                code_text = render_rich_text(
+                    payload.get("rich_text"),
+                    preserve_links=False,
+                    preserve_whitespace=True,
+                )
+                language = str(payload.get("language") or "").strip()
+                if language == "plain text":
+                    language = ""
+                if code_text:
+                    rendered_sections.append(f"```{language}\n{code_text}\n```")
+                    _add_chunk(b_id, occ_path, code_text)
+                continue
+
+            if b_type == "toggle":
+                summary = render_rich_text(payload.get("rich_text"), preserve_links=True)
+                if summary:
+                    _add_chunk(b_id, occ_path, summary)
+                child_parts = (
+                    _walk(children, path_prefix=occ_path, list_depth=list_depth) if children else []
+                )
+                if summary or child_parts:
+                    inner = "\n\n".join(child_parts)
+                    if inner:
+                        rendered_sections.append(
+                            f"<details>\n<summary>{summary}</summary>\n\n{inner}\n</details>"
+                        )
+                    else:
+                        rendered_sections.append(
+                            f"<details>\n<summary>{summary}</summary>\n</details>"
+                        )
+                continue
+
+            if b_type == "image":
+                image_url = _extract_image_url(payload)
+                if not image_url:
+                    raise SourceFetchError("Notion 이미지 블록에 유효한 URL이 없습니다.")
+                caption = render_rich_text(payload.get("caption"), preserve_links=False)
+                public_url, relative_path = persist_fn(image_url)
+                if relative_path not in local_images:
+                    local_images.append(relative_path)
+                md_img = f"![{caption}]({public_url})"
+                rendered_sections.append(md_img)
+                _add_chunk(b_id, occ_path, caption or md_img)
+                continue
+
+            if b_type == "table":
+                table_plain = _render_table_plain(block)
+                # table_row 자식 블록 타입 통계도 함께 집계
+                for child in children:
+                    block_count += 1
+                    block_types[str(child.get("type") or "table_row")] += 1
+                if table_plain:
+                    rendered_sections.append(table_plain)
+                    _add_chunk(b_id, occ_path, table_plain)
+                continue
+
+            if b_type == "synced_block":
+                if children:
+                    rendered_sections.extend(
+                        _walk(children, path_prefix=occ_path, list_depth=list_depth)
+                    )
+                continue
+
+            if b_type == "divider":
+                rendered_sections.append("---")
+                continue
+
+            # 특수 블록 평문 폴백: callout, heading_4, quote, to_do, 기타 블록
+            fallback_text = render_rich_text(payload.get("rich_text"), preserve_links=True)
+            if fallback_text:
+                rendered_sections.append(fallback_text)
+                _add_chunk(b_id, occ_path, fallback_text)
+            if children:
+                rendered_sections.extend(
+                    _walk(children, path_prefix=occ_path, list_depth=list_depth)
+                )
+
+        return rendered_sections
+
+    if title.strip():
+        md_parts.append(f"# {title.strip()}")
+
+    body_sections = _walk(blocks, path_prefix="root", list_depth=0)
+    md_parts.extend(body_sections)
+    body_md = normalize_newlines("\n\n".join(part for part in md_parts if part))
+
+    metadata: dict[str, Any] = {
+        "block_count": block_count,
+        "block_types": dict(sorted(block_types.items())),
+        "local_images": local_images,
+    }
+    if last_edited_time:
+        metadata["last_edited_time"] = last_edited_time
+
+    return CompiledNotionContent(
+        body_md=body_md,
+        chunks=tuple(chunks),
+        metadata_json=metadata,
+    )
+
+
+def build_notion_ingest_draft(
+    *,
+    notion_token: str,
+    page_meta: NotionPageMeta,
+    notion_client: httpx.Client | None = None,
+    image_persister: ImagePersister | None = None,
+) -> SourceIngestDraft:
+    """preflight가 완료된 Notion 페이지의 블록을 재귀 수집해 저장 초안으로 컴파일한다."""
+    blocks = fetch_notion_blocks_recursive(
+        notion_token=notion_token,
+        root_block_id=page_meta.canonical_page_id,
+        client=notion_client,
+    )
+    compiled = compile_notion_blocks(
+        blocks,
+        title=page_meta.title,
+        last_edited_time=page_meta.last_edited_time,
+        image_persister=image_persister,
+    )
+    if not compiled.chunks:
+        raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
+
+    content_hash = compute_content_hash(compiled.body_md)
+    return SourceIngestDraft(
+        source_type=SourceDocument.SourceType.NOTION,
+        external_id=page_meta.external_id,
+        title=page_meta.title,
+        original_url=page_meta.original_url,
+        body_md=compiled.body_md,
+        content_hash=content_hash,
+        chunks=compiled.chunks,
+        metadata_json=compiled.metadata_json,
+    )

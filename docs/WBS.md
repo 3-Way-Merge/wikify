@@ -18,7 +18,7 @@
 | **T02** | Day1 · 공동 | DB 모델·API 예시 JSON·함수 계약 확정 | 12/07 | T01 | DB 설계, API 계약, 시드 5건 | `models.py`, `snake_case` JSON, `search_wiki`·`reindex_wiki_page` 시그니처 잠금 |
 | **T03** | Day1 · 공동 | Docker Compose(PG·ES·Airflow)·Vue 골격 | 12/07~12/08 | T02 | 아키텍처, Docker 설정 | 단일 명령으로 PG·ES(1~2GB)·Airflow(Local)·DRF·Vue 구동 |
 | **T04** | MVP1 · 최수빈 | 시연용 가상 원문 5건 검수 & Notion 접근 검증 | 12/08 | T01 | 시연 시드 데이터 | Day 1에 홍석진이 커밋한 가상 필기/기사 5건(초기 2·보강 1·충돌 1·노이즈 1, `docs/PLAN.md` §2)을 수집 파이프라인 입력으로 검수 및 Notion 연동 확인 |
-| **T05** | MVP1 · 최수빈 | 2-a Notion API 수집·단건 URL/PDF 입력 | 12/08~12/09 | T02, T04, T28 | `collector/` 수집 API | 지원 블록 Markdown 변환(특수 블록 평문 폴백) 및 URL·PDF 텍스트 추출 |
+| **T05** | MVP1 · 최수빈 | 2-a Notion API 수집·단건 URL/PDF 입력 | 12/08~12/09 | T02, T04, T28 | `collector/` 수집 API | 지원 블록 Markdown 변환(특수 블록 평문 폴백), 이미지 `bytes SHA-256` 로컬 영구 경로 저장, URL·PDF·텍스트 추출 |
 | **T06** | MVP1 · 최수빈 | SourceVersion 불변 저장·content_hash 중복 차단 | 12/09~12/10 | T05 | DB 명세, 원문 적재 | 동일 URL/해시 재수집 차단, 수정 원문은 불변 새 버전과 `SourceChunk` 생성 |
 | **T07** | MVP1 · 최수빈 | 원문 목록·스냅샷 조회 API 완성 | 12/10~12/11 | T06 | 원문 조회 API | `source_chunk_id`로 수집 당시 스냅샷 2~3줄 발췌와 원본 URL 반환 |
 | **T08** | MVP1 · 홍석진 | 프리셋 WikiSchema 3종·구조화 출력 정의 | 12/08 | T02 | WikiSchema 시드, 출력 JSON | 이슈 브리핑·논문 리서치·개념 위키 프리셋 및 인용 포함 JSON 규격 확정; `GET /api/schemas/` |
@@ -32,7 +32,7 @@
 | **T16** | MVP2 · 김혜현 | ES Nori+dense_vector 색인·하이브리드 search_wiki | 12/11~12/14 | T10, T11, T03 | `search_rag/` ES 모듈 | 위키 소제목 단위 임베딩·`reindex_wiki_page` 및 `search_wiki(query, top_k, mode)` 완성 |
 | **T17** | MVP2 · 김혜현 | RAG 챗봇 API·패널 및 브리핑·Diff·제안·스키마 UI | 12/14~12/15 | T16, T12 | `search_rag/` 챗봇, 검수 UI | 출처 기반 RAG 답변·출처 이동, 모닝 브리핑 카드, `diff2html` 롤백, 제안 수락 UI, Google 로그인 UI |
 | **T18** | MVP2 · 홍석진 | Proposal 수락·거절, Diff·롤백, 브리핑, 대화형 스키마 API | 12/15~12/16 | T15 | `wiki/` 검수·스키마 API | 기준 버전 검증 후 제안 수락(재색인 호출), 롤백, 브리핑 집계, LLM 대화 스키마; `POST /api/schemas/` |
-| **T19** | MVP2 · 최수빈 | Notion 증분 수집(last_edited)·이미지 영구 저장 | 12/15 | T14 | 증분 수집 태스크 | 변경 페이지만 증분 수집해 Dreaming DAG에 공급, Notion 만료 이미지 로컬 영구 보관 |
+| **T19** | MVP2 · 최수빈 | Notion 증분 수집(last_edited)·이미지 재시도 보강 | 12/15 | T14 | 증분 수집 태스크 | 변경 페이지만 증분 수집해 Dreaming DAG에 공급, 만료 이미지 재조회·다운로드 재시도 보강 |
 | **T20** | MVP2 · 공동 | 8GB 서버 시험 배포(HTTPS·ES 1~2GB·LocalExecutor) | 12/14~12/15 | T13 | HTTPS URL, 배포 가이드 | 원격 8GB 서버에서 로그인·수집·컴파일·ES 구동 및 메모리 점유율 1차 확인 |
 | **T21** | MVP2 · 통합(공동) | 2차 통합: Dreaming·검수·ES RAG 챗봇 E2E | 12/16 | T17, T18, T19, T20 | MVP 2 시연, 실연동 완료 | Dreaming→브리핑·Diff·Proposal 수락→ES 재색인→RAG 출처 이동 전 과정 통과 |
 | **T22** | MVP3 · 최수빈 | 2-b 토픽 자동 수집(뉴스·RSS·arXiv)·LLM 필터 & 단위테스트 | 12/16~12/17 | T19 | `collector/` 토픽 수집 서비스·내부 엔드포인트, 단위테스트 | Topic 등록 API, 뉴스/RSS/arXiv 정기 수집 + LLM 관련도·신규성 필터링 및 테스트 증빙 |

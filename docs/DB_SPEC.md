@@ -27,7 +27,7 @@
 | `id` | `UUID` | NO | PK | 원문 문서 식별자 |
 | `topic_id` | `UUID` | YES | FK | `topic.id` (수동 입력 시 NULL) |
 | `source_type` | `VARCHAR(24)` | NO | - | `notion`, `url`, `pdf`, `text`, `topic_auto` |
-| `external_id` | `VARCHAR(255)` | NO | - | Notion 페이지 ID 또는 정규화 URL · `UNIQUE(source_type, external_id)` |
+| `external_id` | `VARCHAR(255)` | NO | - | Notion 32자리 소문자 hex 페이지 ID, 정규화 URL(scheme/host 소문자·fragment 제거·255자 초과 거절), 또는 단발 해시 ID(`text:<SHA-256>`, `pdf:<SHA-256>`; 단발 text/pdf 수정본은 새 문서로 생성, 동일 문서 새 버전 `v2`는 `notion`·`url` 기준) · `UNIQUE(source_type, external_id)` |
 | `title` | `TEXT` | NO | - | 원문 제목 |
 | `original_url` | `TEXT` | YES | - | 원본 Notion/뉴스/논문 URL (스니펫 팝오버 링크) |
 | `collected_at` | `TIMESTAMPTZ` | NO | - | 최초 수집 시각 (UTC) |
@@ -38,7 +38,7 @@
 | `id` | `UUID` | NO | PK | 불변 원문 버전 ID |
 | `document_id` | `UUID` | NO | FK | `source_document.id` |
 | `version_no` | `INTEGER` | NO | - | `UNIQUE(document_id, version_no)` |
-| `content_hash` | `VARCHAR(64)` | NO | - | SHA-256 정규화 본문 해시 · `UNIQUE(document_id, content_hash)` |
+| `content_hash` | `VARCHAR(64)` | NO | - | LF(`\n`) 정규화(CRLF·단독 CR → LF, 임의 trim/공백 축약 없음) 후 UTF-8 SHA-256 해시 · `UNIQUE(document_id, content_hash)` |
 | `body_md` | `TEXT` | NO | - | 수집 당시 Markdown 스냅샷 (UPDATE 금지) |
 | `metadata_json` | `JSONB` | YES | - | 원천 블록 정보 및 로컬 이미지 경로 (**API 토큰 등 자격정보 절대 제외**) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 버전 생성 시각 (UTC) |

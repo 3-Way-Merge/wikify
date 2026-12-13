@@ -1,0 +1,346 @@
+"""F02 체크포인트 #2·#3: 수집 REST API, 불변 SourceVersion 저장, content_hash 중복 차단 테스트."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from django.urls import include, path
+from rest_framework.test import APIClient
+
+from collector.exceptions import NotionAuthError, NotionUpstreamError
+from collector.ingest.extractors import extract_text_source
+from collector.ingest.normalization import compute_content_hash
+from collector.ingest.security import FetchedResource
+from collector.ingest.storage import build_collect_result_summary, save_source_version
+from collector.ingest.types import ChunkDraft, NotionPageMeta, SourceIngestDraft
+from collector.models import SourceChunk, SourceDocument, SourceVersion
+from collector.tests.test_extractors import _build_minimal_pdf_bytes
+from wiki.models import Job
+
+# config/urls.py는 홍석진 소유이므로 테스트 전용 URLconf로 collector·wiki URL을 함께 검증한다
+urlpatterns = [
+    path("api/", include("collector.urls")),
+    path("api/", include("wiki.urls")),
+]
+
+SENTINEL_TOKEN = "ntn_secret_token_never_expose_123456"
+NOTION_HEX_ID = "a0000000000040008000000000000010"
+NOTION_UUID = "a0000000-0000-4000-8000-000000000010"
+NOTION_URL = f"https://www.notion.so/study-note-{NOTION_HEX_ID}"
+
+
+def _wait_job(job_id: str) -> Job:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        job = Job.objects.get(pk=job_id)
+        if job.status in (Job.Status.SUCCEEDED, Job.Status.FAILED):
+            return job
+        time.sleep(0.05)
+    pytest.fail(f"Job {job_id}이 5초 안에 끝나지 않았습니다.")
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=False)
+@pytest.mark.django_db
+def test_collector_endpoints_require_authentication():
+    client = APIClient()
+    res = client.post(
+        "/api/sources/upload/",
+        {"source_type": "text", "title": "제목", "text": "본문"},
+        format="json",
+    )
+    assert res.status_code == 401
+    assert res.json()["error_code"] == "UNAUTHORIZED"
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_notion_collect_endpoint_succeeds_and_never_leaks_token(monkeypatch, caplog):
+    page_meta = NotionPageMeta(
+        external_id=NOTION_HEX_ID,
+        canonical_page_id=NOTION_UUID,
+        title="RAG 스터디",
+        original_url=NOTION_URL,
+        last_edited_time="2026-12-08T09:00:00.000Z",
+    )
+    body_md = "# RAG 스터디\n\n청킹은 문서를 검색 단위로 나누는 작업이다."
+    draft = SourceIngestDraft(
+        source_type=SourceDocument.SourceType.NOTION,
+        external_id=NOTION_HEX_ID,
+        title="RAG 스터디",
+        original_url=NOTION_URL,
+        body_md=body_md,
+        content_hash=compute_content_hash(body_md),
+        chunks=(
+            ChunkDraft(
+                locator="blk1", body_text="청킹은 문서를 검색 단위로 나누는 작업이다.", ordinal=1
+            ),
+        ),
+        metadata_json={"block_count": 1, "local_images": []},
+    )
+
+    monkeypatch.setattr("collector.services.preflight_notion_page", lambda **_kw: page_meta)
+    monkeypatch.setattr("collector.services.build_notion_ingest_draft", lambda **_kw: draft)
+
+    client = APIClient()
+    res = client.post(
+        "/api/sources/notion/",
+        {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+        format="json",
+    )
+
+    assert res.status_code == 202
+    body = res.json()
+    assert set(body) == {"job_id", "job_type", "status"}
+    assert isinstance(body["job_id"], str)
+    assert body["job_type"] == "collect"
+    assert body["status"] == "queued"
+
+    finished = _wait_job(body["job_id"])
+    assert finished.status == Job.Status.SUCCEEDED
+    poll = client.get(f"/api/jobs/{body['job_id']}/")
+    assert poll.status_code == 200
+    summary = poll.json()["result_summary"]
+    assert summary["documents_collected"] == 1
+    assert summary["versions_created"] == 1
+    assert len(summary["source_document_ids"]) == 1
+    assert isinstance(summary["source_document_ids"][0], str)
+
+    doc = SourceDocument.objects.get(pk=summary["source_document_ids"][0])
+    version = SourceVersion.objects.get(document=doc, version_no=1)
+    assert SourceChunk.objects.filter(source_version=version).count() == 1
+
+    # 토큰 미노출 검증
+    serialized_all = json.dumps(
+        {
+            "accepted": body,
+            "poll": poll.json(),
+            "input_hash": finished.input_hash,
+            "metadata": version.metadata_json,
+        },
+        ensure_ascii=False,
+    )
+    assert SENTINEL_TOKEN not in serialized_all
+    assert SENTINEL_TOKEN not in caplog.text
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("exc", "expected_status", "expected_code"),
+    [
+        (NotionAuthError(), 400, "NOTION_AUTH_ERROR"),
+        (NotionUpstreamError(), 502, "NOTION_UPSTREAM_ERROR"),
+    ],
+)
+def test_notion_collect_preflight_failure_creates_no_job(
+    monkeypatch,
+    exc,
+    expected_status,
+    expected_code,
+):
+    def boom(**_kw):
+        raise exc
+
+    monkeypatch.setattr("collector.services.preflight_notion_page", boom)
+
+    res = APIClient().post(
+        "/api/sources/notion/",
+        {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+        format="json",
+    )
+
+    assert res.status_code == expected_status
+    assert set(res.json()) == {"error_code", "message", "detail"}
+    assert res.json()["error_code"] == expected_code
+    assert SENTINEL_TOKEN not in res.content.decode()
+    assert Job.objects.count() == 0
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_upload_text_blocks_duplicate_across_crlf_and_lf():
+    client = APIClient()
+    first = client.post(
+        "/api/sources/upload/",
+        {"source_type": "text", "title": "RAG 메모", "text": "첫 문단\n\n둘째 문단"},
+        format="json",
+    )
+    assert first.status_code == 202
+    job = _wait_job(first.json()["job_id"])
+    assert job.status == Job.Status.SUCCEEDED
+    doc_id = job.result_summary["source_document_ids"][0]
+
+    # CRLF로 동일한 본문 재등록 시 409 DUPLICATE_SOURCE 반환 및 중복 미생성
+    dup = client.post(
+        "/api/sources/upload/",
+        {"source_type": "text", "title": "다른 제목", "text": "첫 문단\r\n\r\n둘째 문단"},
+        format="json",
+    )
+    assert dup.status_code == 409
+    assert dup.json() == {
+        "error_code": "DUPLICATE_SOURCE",
+        "message": "이미 동일한 내용의 원문이 수집되어 있습니다.",
+        "detail": {"document_id": doc_id},
+    }
+    assert SourceVersion.objects.count() == 1
+    assert Job.objects.count() == 1
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_upload_text_keeps_leading_and_trailing_whitespace():
+    client = APIClient()
+    for text in ("본문", "  본문\n"):
+        response = client.post(
+            "/api/sources/upload/",
+            {"source_type": "text", "title": "공백", "text": text},
+            format="json",
+        )
+        # content_hash는 임의 trim 없이 계산하므로 앞뒤 공백만 달라도 다른 원문이다(409 아님)
+        assert response.status_code == 202
+        assert _wait_job(response.json()["job_id"]).status == Job.Status.SUCCEEDED
+
+    assert set(SourceVersion.objects.values_list("content_hash", flat=True)) == {
+        compute_content_hash("본문"),
+        compute_content_hash("  본문\n"),
+    }
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_upload_url_creates_immutable_v2_on_content_change(monkeypatch):
+    pages = {
+        "v1": b"<html><body><article><p>Initial article body</p></article></body></html>",
+        "v2": b"<html><body><article><p>Updated article body</p></article></body></html>",
+    }
+    current = {"key": "v1"}
+
+    def fake_safe_fetch(url, **_kw):
+        return FetchedResource(
+            url=url,
+            content=pages[current["key"]],
+            content_type="text/html; charset=utf-8",
+        )
+
+    monkeypatch.setattr("collector.ingest.extractors.safe_fetch_bytes", fake_safe_fetch)
+
+    client = APIClient()
+    url = "https://example.com/articles/rrf"
+
+    res1 = client.post(
+        "/api/sources/upload/",
+        {"source_type": "url", "title": "RRF 글", "url": url},
+        format="json",
+    )
+    assert res1.status_code == 202
+    job1 = _wait_job(res1.json()["job_id"])
+    assert job1.status == Job.Status.SUCCEEDED
+    doc_id = job1.result_summary["source_document_ids"][0]
+
+    v1 = SourceVersion.objects.get(document_id=doc_id, version_no=1)
+    v1_chunks = list(
+        SourceChunk.objects.filter(source_version=v1).values_list("locator", "body_text")
+    )
+
+    # 동일 URL + 동일 본문 -> 409 DUPLICATE_SOURCE
+    res_dup = client.post(
+        "/api/sources/upload/",
+        {"source_type": "url", "title": "RRF 글", "url": url},
+        format="json",
+    )
+    assert res_dup.status_code == 409
+    assert res_dup.json()["error_code"] == "DUPLICATE_SOURCE"
+    assert res_dup.json()["detail"] == {"document_id": doc_id}
+
+    # 동일 URL + 본문 수정 -> 동일 문서에 새 불변 버전 v2 생성
+    current["key"] = "v2"
+    res2 = client.post(
+        "/api/sources/upload/",
+        {"source_type": "url", "title": "RRF 글 개정", "url": url},
+        format="json",
+    )
+    assert res2.status_code == 202
+    job2 = _wait_job(res2.json()["job_id"])
+    assert job2.status == Job.Status.SUCCEEDED
+    assert job2.result_summary == {
+        "documents_collected": 1,
+        "versions_created": 1,
+        "source_document_ids": [doc_id],
+    }
+
+    assert SourceDocument.objects.count() == 1
+    assert SourceVersion.objects.filter(document_id=doc_id).count() == 2
+
+    # v1 본문·해시·청크가 전혀 수정되지 않았는지 확인 (불변성)
+    v1_after = SourceVersion.objects.get(pk=v1.pk)
+    assert v1_after.body_md == v1.body_md
+    assert v1_after.content_hash == v1.content_hash
+    assert (
+        list(
+            SourceChunk.objects.filter(source_version=v1_after).values_list("locator", "body_text")
+        )
+        == v1_chunks
+    )
+
+    v2 = SourceVersion.objects.get(document_id=doc_id, version_no=2)
+    assert "Updated article body" in v2.body_md
+    assert SourceChunk.objects.filter(source_version=v2).count() == 1
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_upload_pdf_multipart_succeeds_and_blocks_duplicate():
+    pdf_bytes = _build_minimal_pdf_bytes(["Chunk size 200 tokens"])
+    client = APIClient()
+
+    upload_file = SimpleUploadedFile("chunk.pdf", pdf_bytes, content_type="application/pdf")
+    res = client.post(
+        "/api/sources/upload/",
+        {"source_type": "pdf", "title": "청크 논문", "file": upload_file},
+        format="multipart",
+    )
+    assert res.status_code == 202
+    job = _wait_job(res.json()["job_id"])
+    assert job.status == Job.Status.SUCCEEDED
+    doc_id = job.result_summary["source_document_ids"][0]
+
+    chunk = SourceChunk.objects.get(source_version__document_id=doc_id)
+    assert chunk.locator == "page:1:p:1"
+    assert "Chunk size 200 tokens" in chunk.body_text
+
+    dup_file = SimpleUploadedFile("copy.pdf", pdf_bytes, content_type="application/pdf")
+    dup = client.post(
+        "/api/sources/upload/",
+        {"source_type": "pdf", "title": "복사본", "file": dup_file},
+        format="multipart",
+    )
+    assert dup.status_code == 409
+    assert dup.json()["error_code"] == "DUPLICATE_SOURCE"
+    assert dup.json()["detail"] == {"document_id": doc_id}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_save_source_version_concurrent_duplicate_returns_versions_created_zero():
+    draft = extract_text_source(title="중복 경합", text="동시 요청 테스트 본문")
+
+    first = save_source_version(draft)
+    second = save_source_version(draft)
+
+    assert first.created_version is True
+    assert second.created_version is False
+    assert first.document.id == second.document.id
+    assert first.version.id == second.version.id
+    assert SourceVersion.objects.filter(document=first.document).count() == 1
+
+    summary = build_collect_result_summary([second])
+    assert summary == {
+        "documents_collected": 1,
+        "versions_created": 0,
+        "source_document_ids": [str(first.document.id)],
+    }
+    # JSON 직렬화 가능 검증 (UUID 객체 누출 방지)
+    json.dumps(summary)

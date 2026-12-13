@@ -39,7 +39,7 @@
         "name": "Notion 페이지 수집 시작",
         "request": {
           "notion_token": "ntn_example",
-          "page_url": "https://example.com/notion/rag-study-notes"
+          "page_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
         },
         "status": 202,
         "body": {
@@ -52,7 +52,7 @@
         "name": "Notion 토큰 인증 실패",
         "request": {
           "notion_token": "ntn_example",
-          "page_url": "https://example.com/notion/private-page"
+          "page_url": "https://www.notion.so/private-page-a0000000000040008000000000000099"
         },
         "status": 400,
         "body": {
@@ -141,9 +141,9 @@
               "id": "00000002-0000-4000-8000-000000000001",
               "topic_id": null,
               "source_type": "notion",
-              "external_id": "notion-rag-study-notes",
+              "external_id": "a0000000000040008000000000000001",
               "title": "RAG 스터디 노트",
-              "original_url": "https://example.com/notion/rag-study-notes",
+              "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001",
               "collected_at": "2026-12-07T09:00:00Z",
               "latest_version_no": 1
             },
@@ -151,9 +151,9 @@
               "id": "00000002-0000-4000-8000-000000000002",
               "topic_id": null,
               "source_type": "notion",
-              "external_id": "notion-bm25-vector-search",
+              "external_id": "a0000000000040008000000000000002",
               "title": "검색 기법 정리: BM25와 벡터 검색",
-              "original_url": "https://example.com/notion/bm25-and-vector-search",
+              "original_url": "https://www.notion.so/bm25-and-vector-search-a0000000000040008000000000000002",
               "collected_at": "2026-12-07T09:05:00Z",
               "latest_version_no": 1
             },
@@ -209,7 +209,7 @@
             "id": "00000002-0000-4000-8000-000000000001",
             "title": "RAG 스터디 노트",
             "source_type": "notion",
-            "original_url": "https://example.com/notion/rag-study-notes",
+            "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001",
             "collected_at": "2026-12-07T09:00:00Z"
           }
         }
@@ -1009,7 +1009,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000001",
                     "quote_text": "RAG는 외부 지식 저장소에서 관련 문서를 검색해 LLM 프롬프트에 주입함으로써 최신성과 근거 기반 응답을 강화하는 아키텍처다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               },
@@ -1021,7 +1021,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000002",
                     "quote_text": "검색 점수가 임계값 미만이면 추측으로 답하지 않고 근거 부족을 안내해야 할루시네이션을 줄일 수 있다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               }
@@ -1066,7 +1066,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000001",
                     "quote_text": "RAG는 외부 지식 저장소에서 관련 문서를 검색해 LLM 프롬프트에 주입함으로써 최신성과 근거 기반 응답을 강화하는 아키텍처다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               },
@@ -1078,7 +1078,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000002",
                     "quote_text": "검색 점수가 임계값 미만이면 추측으로 답하지 않고 근거 부족을 안내해야 할루시네이션을 줄일 수 있다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               }
@@ -1180,7 +1180,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000001",
                     "quote_text": "RAG는 외부 지식 저장소에서 관련 문서를 검색해 LLM 프롬프트에 주입함으로써 최신성과 근거 기반 응답을 강화하는 아키텍처다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               },
@@ -1192,7 +1192,7 @@
                   {
                     "source_chunk_id": "00000004-0000-4000-8000-000001000002",
                     "quote_text": "검색 점수가 임계값 미만이면 추측으로 답하지 않고 근거 부족을 안내해야 할루시네이션을 줄일 수 있다.",
-                    "original_url": "https://example.com/notion/rag-study-notes"
+                    "original_url": "https://www.notion.so/rag-study-notes-a0000000000040008000000000000001"
                   }
                 ]
               }

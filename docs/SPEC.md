@@ -118,7 +118,7 @@
 ```
 
 ### 외부 연동 및 파싱 범위
-- **Notion 연동**: Internal Integration Token(`ntn_...`) 방식. 제목·문단·리스트·코드블록·토글·이미지만 정식 Markdown 변환, 특수 블록(표·콜아웃·동기화 블록)은 평문 폴백. 만료 이미지 URL은 로컬 스토리지(`LOCAL_MEDIA_ROOT`)에 다운로드 후 영구 경로로 치환.
+- **Notion 연동**: Internal Integration Token(`ntn_...`) 방식. URL은 `notion.so`, `*.notion.site`, `app.notion.com/p/{slug-ID}`의 마지막 path segment에서 32자리 소문자 hex 페이지 ID를 추출(`external_id`). 모든 부모 블록의 페이지네이션(`has_more`/`next_cursor`)과 `has_children=True` 재귀 순회(토글 제목 `heading_1~3` 포함)를 수행한다. 제목(`heading_1~3`)·문단·리스트·코드블록·토글·이미지만 정식 Markdown 변환, `heading_4` 및 특수 블록(표 `table_row.cells`·콜아웃·동기화 블록)은 평문 폴백. 만료 이미지 URL은 T05에서 로컬 스토리지(`LOCAL_MEDIA_ROOT`)에 `bytes SHA-256` 기반 안정 상대 경로로 다운로드·영구 경로 치환하고, T19에서 `last_edited` 증분 수집과 재시도/보강을 다룬다. T05 단발 수집에서는 요청 토큰을 메모리에서만 일시 사용하고 DB에 저장하지 않는다.
 - **모델 설정** (키 하나로 정함. 모델 목록은 공급자에서 불러오고, `backend/wiki/credentials.py`의 카탈로그는 목록 API가 없거나 실패할 때의 대체값):
   - **사용자가 연결한 공급자(BYOK, FR-21)가 env보다 우선합니다.** 공급자마다 하나씩 여러 개를 연결할 수 있습니다(`llm_credential`, `docs/DB_SPEC.md` §13). 기본·라이트 모델은 연결된 공급자 가운데 한 연결씩이 맡고, 그 연결의 키·주소·헤더로 부릅니다(기본은 Anthropic 키의 Sonnet, 라이트는 GMS 키의 Haiku처럼 서로 다른 연결일 수 있음). 연결이 하나도 없을 때만 서버 키(env `LLM_API_KEY`)를 같은 규칙으로 씁니다. 두 출처를 필드 단위로 섞지 않습니다(사용자 키를 서버 GMS 주소로 보내거나 서버 키를 사용자 요청에 싣지 않음). 해석은 `backend/wiki/credentials.py` 한 곳에서 합니다.
     - **모델 목록**: 연결할 때 그 공급자의 모델 목록 API(OpenAI·Anthropic `GET /v1/models`, Gemini `GET /v1beta/models`, 5초)에서 채팅 모델을 불러와 저장합니다. OpenAI는 `gpt-` 채팅 모델만(음성·실시간·이미지·검색 전용 제외), Gemini는 `generateContent`를 지원하는 `gemini-` 모델만 남깁니다. 공급자가 키를 거부하면(401·403, Gemini는 잘못된 키에 400 `API_KEY_INVALID`) `400 LLM_KEY_INVALID`로 연결하지 않습니다. 다시 연결할 때 목록 API가 실패하면 전에 불러온 목록과 고른 모델을 그대로 둡니다. Gemini 목록에서는 음성·이미지·실시간 모델(`tts`·`image`·`live`·`computer-use`)도 뺍니다. 목록 API가 없거나(GMS) 공급자에 닿지 못하면 코드 카탈로그(`credentials.CHAT_MODELS`, 이름은 GMS 가이드 2026-12-11 목록)를 씁니다. 모델 이름을 코드에 두는 곳은 이 카탈로그와 기본값(`LIGHT_MODELS`·`EMBEDDINGS`)뿐입니다.
@@ -221,8 +221,8 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | Method | Endpoint | 설명 | 비고 |
 | --- | --- | --- | --- |
 | `POST` | `/api/auth/google/` | Google OAuth 코드 검증 및 JWT 발급 | MVP 2 (MVP 1은 `DEV_BYPASS_AUTH`) |
-| `POST` | `/api/sources/notion/` | Notion 토큰·페이지 등록 및 수집 시작 | `202` + `job_id` |
-| `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | `content_hash` 중복 시 `409`, PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
+| `POST` | `/api/sources/notion/` | Notion 토큰·페이지 등록 및 수집 시작 | 동기 preflight(`GET /v1/pages/{page_id}`) 후 `401/403/404`는 `400 NOTION_AUTH_ERROR`, 상위 장애·타임아웃·429는 `502 NOTION_UPSTREAM_ERROR`, 통과 시 `202` + `job_id` |
+| `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | 요청 시점 제한 추출·LF `content_hash` precheck로 기존 중복은 `409 DUPLICATE_SOURCE`(`detail.document_id`), 신규/수정본은 `202` + `job_id`(동시 레이스 중복 Job은 `succeeded` + `versions_created: 0`으로 멱등 종료). PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
 | `GET` | `/api/sources/` | 수집된 원문 목록 조회 | |
 | `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각 |
 | `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3 |
