@@ -5,6 +5,19 @@ import uuid
 from django.db import models
 
 
+class ImmutableQuerySet(models.QuerySet):
+    """만든 뒤 바꾸지 않는 위키 이력 행(DB_SPEC 공통 규칙, §12).
+
+    인스턴스 save()의 가드를 비켜 가는 일괄 UPDATE·DELETE도 막는다.
+    """
+
+    def update(self, **kwargs):
+        raise ValueError(f"{self.model.__name__} rows are immutable and cannot be updated.")
+
+    def delete(self):
+        raise ValueError(f"{self.model.__name__} rows are immutable and cannot be deleted.")
+
+
 class WikiSchema(models.Model):
     class Mode(models.TextChoices):
         PRESET = "preset", "preset"
@@ -60,10 +73,15 @@ class WikiVersion(models.Model):
             ),
         ]
 
+    objects = ImmutableQuerySet.as_manager()
+
     def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
         if not self._state.adding or force_update or update_fields is not None:
             raise ValueError("WikiVersion is immutable and cannot be updated.")
         super().save(force_insert=True, using=using)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("WikiVersion is immutable and cannot be deleted.")
 
 
 class WikiCitation(models.Model):
@@ -72,6 +90,8 @@ class WikiCitation(models.Model):
     sentence_id = models.CharField(max_length=64)
     source_chunk = models.ForeignKey("collector.SourceChunk", on_delete=models.PROTECT)
     quote_text = models.TextField()
+
+    objects = ImmutableQuerySet.as_manager()
 
     class Meta:
         db_table = "wiki_citation"
@@ -87,6 +107,8 @@ class WikiRelation(models.Model):
     wiki_version = models.ForeignKey(WikiVersion, on_delete=models.PROTECT)
     target_page = models.ForeignKey(WikiPage, on_delete=models.PROTECT)
     relation_type = models.CharField(max_length=16, choices=RelationType.choices)
+
+    objects = ImmutableQuerySet.as_manager()
 
     class Meta:
         db_table = "wiki_relation"
