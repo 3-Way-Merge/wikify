@@ -131,8 +131,8 @@ flowchart LR
 | 조건 | 환경변수 (`.env.example`) | 필요한 작업·시점 | 늦어도 | 현재 상태 | 막히면 |
 | --- | --- | --- | --- | --- | --- |
 | Notion Integration Token | `NOTION_API_TOKEN`, DB 저장용 `FERNET_KEY` | T04·T05 (12/8~9) | 12/11 1차 통합 | 발급·접근 검증 여부를 확인하지 못했다 [미확인] | demo fixture와 URL·텍스트 입력(FR-03)으로 대신한다 |
-| LLM API 키 | `LLM_API_KEY`, `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-4o-mini`, `LLM_LIGHT_MODEL=gpt-4o-mini` [확인] | 첫 실호출과 시드 시나리오 녹화(12/11) [가정] | 12/11 | 실제 호출은 0회이고 `USE_MOCK_LLM=true`로 개발 중이다 [확인] | 기계적 Mock으로 수집·컴파일·편집 경로를 시연한다. 기계적 Mock은 Dreaming에서 `add`만 내서 충돌 제안(1절(1.5) 5·6행)을 만들지 못하므로 그 장면은 녹화 재생이 있어야 한다(→ DR8) |
-| 임베딩 키 | `EMBEDDING_MODEL=text-embedding-3-small`, `EMBEDDING_DIM=1536`. 임베딩용 키 변수는 따로 없다 [확인]. `LLM_API_KEY`를 같이 쓰게 된다 [가정: T16 미구현] | T16 (12/11~14) | 12/14 | [미확인] | keyword(Nori) 모드로만 검색한다 [가정] |
+| LLM API 키 | `LLM_API_KEY` 하나(공급자는 키 접두사로 정함, GMS 키는 `S16`), 모델은 `LLM_MODEL`·`LLM_LIGHT_MODEL` [확인: PR #34] | 시드 시나리오 녹화는 12/10에 끝남(PR #23) [확인] | 12/11 | 녹화용 실제 호출 4회(입력 15,990·출력 19,912토큰, 약 $0.23) 말고는 `USE_MOCK_LLM=true`로 개발 중이다 [확인] | 기계적 Mock으로 수집·컴파일·편집 경로를 시연한다. 기계적 Mock은 Dreaming에서 `add`만 내서 충돌 제안(1절(1.5) 5·6행)을 만들지 못한다. 그 장면은 녹화 재생으로 보이며, 녹화는 컴파일 녹화로 만든 위키와 동작하는 `search_wiki`(Mock 또는 ES)가 있어야 재생된다(→ DR8) |
+| 임베딩 키 | `LLM_API_KEY`와 같은 키(GMS·Gemini·OpenAI 키면 임베딩, Anthropic 키면 임베딩 없음), `EMBEDDING_MODEL`, `EMBEDDING_DIM=768` [확인: PR #34] | T16 (12/11~14) | 12/14 | 키 발급과 실호출은 [미확인] | 임베딩을 만들 수 없으면 `search_rag`가 keyword(Nori) 검색으로 내려간다 [확인: `docs/SPEC.md` §5] |
 | Google OAuth 클라이언트 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI` | T14 (12/14). 운영 redirect URI에는 T20의 HTTPS 도메인이 필요하다 | 12/13 (Plan B 판단일) | [미확인] | 사전 발급한 데모 계정(`docs/PLAN.md` §4) |
 | 뉴스 API 키 | 변수가 아직 없다 [확인] | T22 (12/16~17) | 12/16 (Plan B 판단일) | 후보 두 곳(Google News RSS·네이버 검색 API)이 이용 조건 때문에 불가로 판정됐다 [확인: 3절(3.1·3.2)]. 공급자는 정하지 않았다 [미확인] | arXiv API·GeekNews 피드는 키 없이 받았다 [확인: 3절(3.2)]. `rss`+`arxiv`로 운영하는 안을 팀이 정한다(→ DR19) |
 | AI API 호출 한도 (분당 요청·토큰 한도, 사용 등급) | — | 첫 실호출 전에 공급자 콘솔에서 확인 | 12/11 | [미확인] | 토픽 필터는 경량 모델로, 평가는 고정 스냅샷으로 1회만 돌린다 |
@@ -157,7 +157,7 @@ flowchart LR
 | FR-09 | 3단 위키 워크스페이스 | Must | 김혜현 T11, API 홍석진 T10 | 3단 레이아웃에서 문서 전환·패널 동작에 오류 없음 | 프론트는 골격만, API는 PR #10 |
 | FR-10 | 출처 인라인 스니펫 | Should (DR22) | API 최수빈 T07, UI 김혜현 T11 | `source_chunk_id`로 수집 당시 발췌 2~3줄, 날짜, 원본 링크를 확인 | 미병합 |
 | FR-11 | 에디터·수정 보호 | Must | 홍석진 T10, UI 김혜현 T11 | 직접 수정하면 `user_edited`가 켜지고 자동 덮어쓰기를 막는다. 오래된 `base_version_no`면 `409` | API는 PR #10 |
-| FR-12 | 야간 Dreaming | Must | 홍석진 T15 | 보강은 자동으로 새 버전, 충돌·보호 구간은 `Proposal(pending)`. 시드 03은 자동 반영, 04는 제안, 05는 무시 | PR #12 (DR12). 시드 분기는 고정 LLM 응답 테스트로만 확인했고 실제 LLM은 [미확인]. 실경로는 `search_wiki` Mock 병합 뒤 |
+| FR-12 | 야간 Dreaming | Must | 홍석진 T15 | 보강은 자동으로 새 버전, 충돌·보호 구간은 `Proposal(pending)`. 시드 03은 자동 반영, 04는 제안, 05는 무시 | PR #12 (DR12). 실제 LLM 녹화(PR #23)에서는 03이 자동 보강·새 문서·제안 1건, 04가 자동 보강·제안 2건, 05가 무시로 갈렸다 [확인]. 실경로는 `search_wiki` Mock 병합 뒤 |
 | FR-13 | 모닝 브리핑 | Should (DR22) | 홍석진 T18, UI 김혜현 T17 | 배치가 끝난 뒤 접속하면 갱신 수·대기 건수가 정확하게 표시됨 | PR #13 (DR15) |
 | FR-14 | 제안 수락·거절 | Must | 홍석진 T15·T18, UI 김혜현 T17 | 수락하면 새 버전이 생기고 ES 검색 결과가 바로 갱신됨. 대상 문장이 바뀌었으면 `409` | PR #12·#13 (DR11). ES 반영은 T21에서 확인 |
 | FR-15 | Diff·롤백 | Must | 홍석진 T18, UI 김혜현 T17 | 버전 차이를 하이라이트하고, 이전 버전 복구는 새 버전으로 만든다 | PR #11 (DR21) |
@@ -173,10 +173,10 @@ flowchart LR
 | 구분 | 내용 | 근거 |
 | --- | --- | --- |
 | `main` 병합 | T01~T03, T08(프리셋 3종·`GET /api/schemas/`), T28(Job·인증 우회·에러 형식), WBS 선행관계 정리(PR #5) | PR #1~#8 [확인] |
-| `main` 병합 (홍석진, 12/10) | PR #9 T09 컴파일·출처 검증 → #10 T10 위키 API → #11 T18 버전·롤백·스키마 생성 → #12 T15 Dreaming·DAG → #13 T18 제안·브리핑·대화형 스키마 → #14 T23 타임라인·토픽 DAG, 이어서 #16~#21(운영 settings·시연 리셋·배치 실패 알림·녹화 재생 Mock·인계 노트·503). 리뷰 중은 #15(이 기획서)·#22(키 분리). 12/10에 다중 에이전트 리뷰와 독립 리뷰(`CHANGES_REQUIRED`)의 지적을 고친 커밋을 뒤 PR로 merge 전파했다(force-push 없음) | PR #9~#14 설명·댓글 [확인] |
+| `main` 병합 (홍석진, 12/10) | PR #9 T09 컴파일·출처 검증 → #10 T10 위키 API → #11 T18 버전·롤백·스키마 생성 → #12 T15 Dreaming·DAG → #13 T18 제안·브리핑·대화형 스키마 → #14 T23 타임라인·토픽 DAG, 이어서 #16~#21(운영 settings·시연 리셋·배치 실패 알림·녹화 재생 Mock·인계 노트·503). 그 뒤 #15(이 기획서)·#22(키 분리)·#23(실제 LLM 녹화)·#25(문서 윤문)도 병합했다. 12/10에 다중 에이전트 리뷰와 독립 리뷰(`CHANGES_REQUIRED`)의 지적을 고친 커밋을 뒤 PR로 merge 전파했다(force-push 없음) | PR #9~#14 설명·댓글 [확인] |
 | 미병합 (다른 파트) | 최수빈 T04~T07, 김혜현 T11·T12·`search_rag` DB Mock | `backend/collector/views.py`는 docstring 한 줄뿐이고, `contracts.py`는 `NotImplementedError`다 [확인] |
 | 프론트엔드 | `WikiWorkspace.vue`·`Timeline.vue` 파일만 있고 `components/`·`mocks/` 등 나머지 폴더는 비어 있다 | [확인: `frontend/src/`] |
-| LLM | 실제 API 호출은 0회. `USE_MOCK_LLM=true`의 Mock으로 개발 중이다. 녹화 재생 코드와 `record_llm` 명령은 PR #19로 병합됐고, 녹화 파일은 유료 호출 승인을 기다린다 | [확인] |
+| LLM | 녹화용 실제 호출 4회 말고는 `USE_MOCK_LLM=true`의 Mock으로 개발 중이다. 녹화 재생 코드와 `record_llm` 명령(PR #19), 녹화 4건(PR #23)이 병합됐다 | [확인] |
 | 검증 | PR마다 전체 pytest·ruff 통과가 기록돼 있다. `test_wiki_api.py`가 6.3의 앞부분을, `test_dreaming.py`가 시드 03·04·05 분기를 고정 LLM 응답으로 재현한다. 두 DAG는 Airflow 2.10.4 DagBag 파싱을 통과했다. 이 절을 쓰면서 테스트를 다시 실행하지는 않았다 | PR #9~#14 테스트 증빙 [확인] |
 | 일정 대비 | 홍석진 작업은 WBS보다 4~7일 앞서 있다(T15·T18·T23). 반면 12/11 게이트인 T06·T07·T11·T12·Mock은 미병합이다 | [확인] |
 
@@ -191,7 +191,7 @@ flowchart LR
 | DR5 | 2026-12-10 [확인: PR #9 설명·댓글, `docs/SPEC.md` §8.1] | 문서 단위 부분 성공. 검증은 문서마다 하고, 실패한 문서만 수리 호출로 다시 쓰게 한다. 응답 안의 한 문서만 키가 빠지거나 자료형이 틀리면 그 문서만 `LLM_OUTPUT_INVALID`로 떼어 수리 대상으로 넘긴다. 수리 호출은 1번뿐이고, 수리가 실패해도 이미 통과한 문서는 저장한다. 통과한 문서가 0건일 때만 Job을 실패시킨다. LLM 호출은 문서 묶음당 최대 3회(첫 호출, 해석 실패 시 재호출 1회, 수리 1회)다 | 한 문서의 위반이 다른 문서를 막지 않게 한다. **`AGENTS.md` §7.3("검증에 실패하면 Job failed")과 어긋나므로 팀 합의가 필요하다** [미확인, → 6.10] | 데이터 `job.result_summary.failed_pages` `[{slug, error_code}]` / 화면 S02에 실패 문서 표시 / 합의되지 않으면 한 줄을 고쳐 되돌린다(→ 6.9) |
 | DR6 | 2026-12-10 [확인: PR #9, `docs/SPEC.md` §8.1] | 재컴파일 upsert·no-op. 같은 slug면 새 버전(`author_type=llm`)을 만들고 제목은 유지한다. 본문·`category`·관계가 모두 같으면 버전을 만들지 않는다. 사용자가 요청한 컴파일은 `user_edited` 문서도 갱신한다. LLM을 기다리는 동안 새 버전이 생겼으면 `VERSION_CONFLICT`로 건너뛴다 | FR-06의 재컴파일 반영과 IT05의 "중복 없음"을 함께 지킨다 | 데이터 `wiki_version`, `result_summary.pages_updated` / 화면 S06 이력에 llm 버전 |
 | DR7 | 2026-12-10 [확인: PR #9·#13 설명·댓글, `backend/wiki/llm.py`] | 컴파일·Dreaming·스키마 대화의 LLM은 LangChain `init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER)` 팩토리 하나와 구조화 출력으로 부른다. 응답 해석 실패, 응답 거부, 출력 잘림은 모두 `LLM_OUTPUT_INVALID`로 매핑한다. 세 LLM 출력 스키마는 모든 키를 필수로 두어 OpenAI strict 모드에서도 받아들여지게 한다 | 잠긴 스택을 따르고, 공급자를 환경변수만으로 바꿀 수 있다. 거부·잘림이 `INTERNAL_ERROR`로 묻히지 않는다 | 환경변수 `LLM_PROVIDER`·`LLM_MODEL` / Job 실패 사유와 `502`. 기본 모델 교체와 키 분리는 공동 합의 사항이다 [미확인, → 6.10] |
-| DR8 | 2026-12-10 [확인: PR #9 설명, `backend/wiki/compiler/mock.py`] | Mock LLM 전략. 기계적 생성(입력 청크의 첫 문장을 인용, 구현됨)에 시드 시나리오의 실제 LLM 1회 녹화 재생(API 키가 필요해 아직 없음)을 더한다. 시연의 주 경로는 실제 LLM이고 녹화는 비상용이다 [가정] | 테스트는 `USE_MOCK_LLM=true`에서 통과해야 한다(`AGENTS.md` §5). 녹화는 `quote_text`로 청크를 다시 찾아 환경마다 ID가 달라도 재생되게 한다 [가정: 설계안] | 시연 비상 경로(→ 1절(1.5)) / 녹화 생성 시점과 유료 호출 승인은 미정(→ 6.10) |
+| DR8 | 2026-12-10 [확인: PR #9 설명, `backend/wiki/compiler/mock.py`] | Mock LLM 전략. 기계적 생성(입력 청크의 첫 문장을 인용, 구현됨)에 시드 시나리오의 실제 LLM 1회 녹화 재생(12/10 녹화 4건, PR #23)을 더한다. 시연의 주 경로는 실제 LLM이고 녹화는 비상용이다 [가정] | 테스트는 `USE_MOCK_LLM=true`에서 통과해야 한다(`AGENTS.md` §5). 녹화는 `quote_text`로 청크를 다시 찾아 환경마다 ID가 달라도 재생되게 한다 [가정: 설계안] | 시연 비상 경로(→ 1절(1.5)) / 녹화는 12/10 홍석진 승인으로 유료 호출 4회를 써서 만들었다 |
 | DR9 | 2026-12-10 [확인: PR #9·#10 설명, `backend/wiki/versions.py`] | 재색인은 트랜잭션 커밋 직후(`on_commit`)에 best-effort로 한다. 실패하면 로그만 남기고 요청은 성공(`200`)으로 돌려준다 | PostgreSQL이 SoT이고 ES는 다시 만들 수 있는 색인이다. 김혜현 Mock이 병합되기 전에도 편집할 수 있다 | API: PUT·수락·롤백은 ES 상태와 관계없이 성공 / ES는 PostgreSQL보다 늦을 수 있고 복구 절차는 미정. `AGENTS.md` §6.1 재색인 시점 목록에 롤백·재컴파일을 넣는 것은 합의 필요 [미확인, → 6.10] |
 | DR10 | 2026-12-10 [확인: PR #12, `docs/SPEC.md` §5] | 내부 토큰 permission. `InternalTokenRequired`는 토큰이 없거나 다르면 401 `UNAUTHORIZED`를 내고, `GET /api/jobs/{job_id}/`는 `IsAuthenticated \| HasInternalToken`으로 연다. 비교는 bytes `hmac.compare_digest`이고, `INTERNAL_API_TOKEN`이 비어 있으면 항상 거부한다 | DAG가 Job 결과를 3초 간격으로 폴링해야 한다(`backend/dags/internal_api.py`) | API: 내부 엔드포인트 2개와 jobs 조회 / 최수빈 T22가 재사용 |
 | DR11 | 2026-12-10 [확인: PR #13 설명·댓글, `docs/SPEC.md` §7.2] | 제안 수락은 문장 단위 락으로 판단한다. 기준 버전이 달라도 대상 `s{n}` 텍스트가 같으면 수락하고, 바뀌었으면 `409 VERSION_CONFLICT`, 이미 처리된 제안이면 `409 PROPOSAL_NOT_PENDING`. `delete`를 수락할 때 같은 번호의 중복 마커가 있어도 지운 문장이 되살아나지 않는다 | 한 문서에 쌓인 여러 제안을 연속으로 수락할 수 있어야 한다 | 화면 S05에서 409를 안내 / 데이터 `proposal.candidate_json`에 `op`·`sentence_id`·`section_title`·`change_summary` 추가 |
@@ -218,7 +218,7 @@ Plan B 컷라인의 기준은 `docs/PLAN.md` §4다. Plan B는 팀이 적용을 
 | Google OAuth 지연 | 12/13 (Day 7) | 사전 발급한 단일 데모 계정을 쓰고, `user_edited` 보호는 문서 단위로 유지한다 [확인: `docs/PLAN.md` §4] |
 | 토픽 자동 수집 지연 또는 뉴스 소스 없음 | 12/16 (Day 10) | Plan B는 채널을 "뉴스 API 또는 RSS 1종"으로 줄이고 수집 인박스·제외 피드백(O01)을 생략하는 것이다 [확인: `docs/PLAN.md` §4]. 샘플 결과 뉴스 후보가 모두 불가라, Plan B와 별개로 `rss`+`arxiv` 범위 변경안(DR19)을 함께 올린다 |
 | ES OOM 반복 (8GB, ES `mem_limit: 2g`) | T20 메모리 점검 (12/14~15) | ES를 내리고 `pgvector`(O05)로 바꾼다. `search_wiki`·`reindex_wiki_page`는 내부 구현만 교체한다 [확인] |
-| 실제 LLM을 한 번도 부르지 않았다. 시드 03·04·05가 보강·충돌·노이즈로 갈리는지, 인용 일치율, 응답 시간, 호출 한도를 모른다 | 12/11 첫 실호출 | 녹화 Mock을 비상용으로 둔다(DR8). 기계적 Mock(`USE_MOCK_LLM=true`)만으로는 충돌 제안을 만들지 못하므로, Mock으로 시나리오를 완주하려면 녹화 재생이 필요하다(→ 1절(1.5)). 응답 시간은 3분 시연(→ 1절(1.5))과 대화형 스키마 동기 응답(DR14)에 함께 걸린다 [미확인] |
+| 실제 LLM은 녹화용으로 4회만 불렀다. 시드 03·04·05의 분기는 녹화로 확인했지만(PR #23) 녹화 밖 입력의 인용 일치율, 응답 시간, 호출 한도는 모른다 | 12/11 통합 때 실호출 | 녹화 Mock을 비상용으로 둔다(DR8). 기계적 Mock(`USE_MOCK_LLM=true`)만으로는 충돌 제안을 만들지 못하므로, Mock으로 시나리오를 완주하려면 녹화 재생이 필요하다(→ 1절(1.5)). 응답 시간은 3분 시연(→ 1절(1.5))과 대화형 스키마 동기 응답(DR14)에 함께 걸린다 [미확인] |
 | 에디터 직렬화기가 `[`를 `\[`로 바꿔 마커·`[[slug]]`가 사라짐 | T11 착수 시 | 마크다운 소스 모드로 저장해 달라고 김혜현에게 요청했고 아직 합의 전이다 [확인: PR #9·#10 설명] (DR3) |
 | 시연 때 타임라인·브리핑 데이터가 부족함 | T22 병합일 (12/17 예정) | 시드로 두 시점을 보장하고, 서버에서 토픽 수집을 동결 뒤에도 돌린다(6.4) [가정] |
 | 부분 성공(DR5) 합의 실패 | PR #9 리뷰 | `backend/wiki/compiler/service.py`의 `if not passed` 조건을 "수리 뒤에도 실패한 문서가 있으면 실패"로 바꾸는 한 줄 변경이다 [확인: PR #9 설명] |
@@ -235,13 +235,13 @@ Plan B 컷라인의 기준은 `docs/PLAN.md` §4다. Plan B는 팀이 적용을 
 | 4 | 수집(T05~T07)이 늦으면 1차 통합을 demo fixture 원문으로 대신할지 | 6.3 | 3인 | 12/11 |
 | 5 | `search_wiki` DB Mock 병합 시점(Dreaming 실경로의 게이트) | 6.9 | 김혜현 | 12/11 |
 | 6 | 시드 원문 03~05를 텍스트로 입력해 시연할지, `backend/seeds/manifest.json`의 `url`을 고칠지 | 6.4, 1절(1.5) | 홍석진(시드)·최수빈(T04 검수) | 12/16 |
-| 7 | 첫 실호출과 녹화 Mock 생성 시점, 유료 호출 승인, 기본 모델 교체, LLM·임베딩 키 분리 | DR7·DR8, 6.5 | 3인 | 12/11 |
+| 7 | AI API 호출 한도와 운영 키 관리(첫 실호출·녹화 생성·유료 호출 승인·기본 모델 교체·LLM/임베딩 키 분리는 12/10에 정함: PR #22·#23) | DR7·DR8, 6.5 | 3인 | 12/11 |
 | 8 | 에디터를 마크다운 소스 모드로 저장할지 | DR3 | 김혜현 | T11 |
 | 9 | 대화형 스키마를 동기 `200`으로 둘지 `202`로 바꿀지 | DR14 | 홍석진·김혜현 | 12/16 |
 | 10 | `news` 채널 제외 여부와 뉴스 키 변수 | DR19 | 3인(최수빈 주관) | 12/16 |
 | 11 | demo fixture 적재 뒤 ES 전체를 재색인하는 절차 | 6.4 | 김혜현·홍석진 | T16·T24 전 |
 | 12 | 동결 뒤에도 서버에서 두 DAG를 돌릴지, 시연 토픽 키워드 | 6.4 | 3인 | T22 병합일 |
-| 13 | DB 백업 주기·보관 기간, `LOCAL_MEDIA_ROOT` 포함 여부, 배치 실패 알림 수단 | DR2 | 3인(T26 공동) | T26 |
-| 14 | `api_examples.json` 예시 보정: 브리핑 `finished_at`(`2026-12-07T20:05:12Z` = KST 05:05)을 DAG 시각(KST 03:00)에 맞출지, 20번 예시에 `candidate_json.source_version_id`를 넣을지, 6번 예시의 `news` 행을 둘지. 형식 예시라 그대로 둬도 계약은 깨지지 않는다 | `docs/contracts/api_examples.json`, 5절(5.7) | 공동 | 선택 |
+| 13 | DB 백업 주기·보관 기간, `LOCAL_MEDIA_ROOT` 포함 여부 | DR2 | 3인(T26 공동) | T26 |
+| 14 | `api_examples.json` 예시 보정: 6번 예시의 `news` 행을 둘지(브리핑 `finished_at`과 `candidate_json.source_version_id`는 PR #27에서 맞춤). 형식 예시라 그대로 둬도 계약은 깨지지 않는다 | `docs/contracts/api_examples.json`, 5절(5.7) | 공동 | 선택 |
 | 15 | 기본 오류 문구 한국어 통일(`backend/config/settings.py`의 `LANGUAGE_CODE`), 챗봇(24번)의 503 적용, RAG 임계값, 청크 API `version_collected_at` 구현 등 API 명세 후보 | 5절(5.7) | 홍석진(`config/`)·각 API 담당 | 12/16 |
 | 16 | 인증키·서버 발급 담당 | 6.5 | 3인 | 6.5의 "늦어도" 날짜 |

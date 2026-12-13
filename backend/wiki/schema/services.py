@@ -51,12 +51,14 @@ def chat_schema(schema_id, message: str) -> tuple[WikiSchema, str]:
         try:
             result = _generate(messages, base)
             rules = RulesJson.model_validate(result.rules_json.model_dump()).model_dump()
-            break
         except (ValidationError, LlmOutputInvalid):
             continue
+        # 느슨한 LLM 스키마에는 길이 제약을 걸지 않으므로 VARCHAR(100)을 여기서 지킨다
+        if base or 0 < len(result.name.strip()) <= 100:
+            break
     else:
         raise LlmOutputInvalid()
-    name = base.name if base else result.name
+    name = base.name if base else result.name.strip()
     return create_schema(name, WikiSchema.Mode.CHAT, rules), result.reply
 
 

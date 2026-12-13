@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection
 
 from search_rag import contracts
 from wiki import llm
@@ -43,12 +42,17 @@ def _recorded_compile():
     return output
 
 
-def test_committed_recordings_replay_the_demo_script(seeded, monkeypatch, settings):
+@pytest.fixture
+def no_wiki(db):
+    """시연 대본의 시작 상태: 사용자·프리셋·초기 원문 2건만 있고 위키는 없다."""
+    call_command("loaddata", "demo_sources", verbosity=0)
+    assert not WikiPage.objects.exists()
+
+
+def test_committed_recordings_replay_the_demo_script(no_wiki, monkeypatch, settings):
     """커밋된 녹화 4건(시연 대본)이 지금 코드로 끝까지 재생되는지 (다시 녹화하면 유료 호출)."""
     real_dir = Path(settings.BASE_DIR) / "seeds" / "llm_recordings"
     monkeypatch.setattr(mock, "RECORDINGS_DIR", real_dir)
-    with connection.cursor() as cursor:  # 시연 대본은 위키가 없는 상태에서 컴파일한다
-        cursor.execute("TRUNCATE wiki_citation, wiki_relation, proposal, wiki_version, wiki_page")
     call_command("loaddata", "dreaming", verbosity=0)
 
     compiled = compile_sources(DOC_IDS, SCHEMA_ID)
@@ -60,13 +64,11 @@ def test_committed_recordings_replay_the_demo_script(seeded, monkeypatch, settin
     assert counts == {"pages_updated": 2, "pages_created": 1, "proposals_created": 3}
 
 
-def test_recording_is_not_replayed_for_another_schema(seeded, monkeypatch, settings):
+def test_recording_is_not_replayed_for_another_schema(no_wiki, monkeypatch, settings):
     """같은 원문이라도 다른 프리셋(이슈 브리핑)으로 컴파일하면 개념 위키 녹화를 쓰지 않는다."""
     monkeypatch.setattr(
         mock, "RECORDINGS_DIR", Path(settings.BASE_DIR) / "seeds" / "llm_recordings"
     )
-    with connection.cursor() as cursor:
-        cursor.execute("TRUNCATE wiki_citation, wiki_relation, proposal, wiki_version, wiki_page")
     briefing = WikiSchema.objects.get(mode="preset", name="이슈 브리핑")
 
     summary = compile_sources(DOC_IDS, str(briefing.id))
@@ -178,7 +180,7 @@ def test_dreaming_recording_is_not_replayed_when_target_sentence_differs(seeded,
 
 def test_record_llm_dreaming_saves_target_texts(seeded, recordings, settings, monkeypatch):
     settings.USE_MOCK_LLM = False
-    settings.LLM_API_KEY = "test-key"
+    settings.LLM_API_KEY = "sk-ant-test-key"
     version = _add_source("04-conflict-chunk-size.md")
     quote = version.sourcechunk_set.get(ordinal=2).body_text.split(". ")[0] + "."
     op = {"op": "replace", "sentence_id": "s1", "section_title": None, "text": "바뀐 문장."}
@@ -211,7 +213,7 @@ def test_record_llm_dreaming_saves_target_texts(seeded, recordings, settings, mo
 
 def test_record_llm_saves_only_verified_output(seeded, recordings, settings, monkeypatch):
     settings.USE_MOCK_LLM = False
-    settings.LLM_API_KEY = "test-key"
+    settings.LLM_API_KEY = "sk-ant-test-key"
     good = mock.compile_result(load_sources(DOC_IDS), {"sections": ["개요"]})
     monkeypatch.setattr(llm, "invoke_structured", lambda messages, schema: good)
 
@@ -234,5 +236,5 @@ def test_record_llm_saves_only_verified_output(seeded, recordings, settings, mon
 
 
 def test_record_llm_refuses_mock_mode(db):
-    with pytest.raises(CommandError, match="LLM_API_KEY"):
+    with pytest.raises(CommandError, match="LLM 키"):
         call_command("record_llm", "compile", "--name", "x")

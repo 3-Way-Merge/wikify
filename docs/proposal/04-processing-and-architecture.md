@@ -37,7 +37,7 @@
 | 저장소 | 담는 데이터 | 기준 키 | 쓰는 시점 | 읽는 기능 | 이 저장소에 둔 이유 |
 | --- | --- | --- | --- | --- | --- |
 | **PostgreSQL 16** (`llm_wiki` DB) — 서비스 원본 | 12개 테이블: 원문(`source_document`·`source_version`·`source_chunk`), 위키(`wiki_page`·`wiki_version`·`wiki_citation`·`wiki_relation`), `wiki_schema`, `proposal`, `job`, `topic`, `chat_log` [확인] | UUID PK, `UNIQUE(source_type, external_id)`, `UNIQUE(document_id, content_hash)`, `wiki_page.slug`(UNIQUE), `UNIQUE(wiki_page_id, version_no)`, `job.input_hash` [확인] | 수집·토픽·컴파일·Dreaming Job의 커밋, 편집·수락·롤백 요청, 챗봇 질문 [확인] | S02~S09의 모든 화면, Dreaming 처리 대상 선택 [확인] | 단일 진실 공급원이다. FK로 문장에서 청크까지 이어지는 출처 무결성을 지킨다. `source_version`·`wiki_version`은 UPDATE하지 않는 불변 이력이라 그 자체가 장기 보관본이 된다 [확인] |
-| **Elasticsearch 8** `wiki_sections` — 검색 | 위키 **최신 버전**의 H2/H3 섹션 하나가 ES 문서 한 건이다. `section_title`·`content`(Nori), `embedding`(`dense_vector`, `EMBEDDING_DIM=1536`), `citations` [확인]. 필드 상세 → 3절(3.8) | `wiki_page_id` + 섹션, `version_id`. ES 문서 `_id` 규칙은 정하지 않았다 [미확인] (제안 → 3절(3.8)) | 새 `wiki_version`을 커밋한 직후 `reindex_wiki_page`가 그 문서의 이전 섹션을 지우고 다시 적재한다 [확인: `docs/SPEC.md` §3 #13] | `search_wiki`: 챗봇(S03), Dreaming 후보 문서 검색, 10문항 평가 [확인] | 한국어 형태소 검색(Nori)과 벡터 kNN을 함께 쓴다. 장기 보관소가 아니라 PostgreSQL에서 다시 만들 수 있는 색인이므로 백업하지 않는다(→ 6절 DR2) [가정]. 다시 만드는 전체 재색인 명령은 아직 없다 [확인]. OOM이 반복되면 Plan B로 `pgvector`를 쓴다 [확인] |
+| **Elasticsearch 8** `wiki_sections` — 검색 | 위키 **최신 버전**의 H2/H3 섹션 하나가 ES 문서 한 건이다. `section_title`·`content`(Nori), `embedding`(`dense_vector`, `EMBEDDING_DIM=768`), `citations` [확인]. 필드 상세 → 3절(3.8) | `wiki_page_id` + 섹션, `version_id`. ES 문서 `_id` 규칙은 정하지 않았다 [미확인] (제안 → 3절(3.8)) | 새 `wiki_version`을 커밋한 직후 `reindex_wiki_page`가 그 문서의 이전 섹션을 지우고 다시 적재한다 [확인: `docs/SPEC.md` §3 #13] | `search_wiki`: 챗봇(S03), Dreaming 후보 문서 검색, 10문항 평가 [확인] | 한국어 형태소 검색(Nori)과 벡터 kNN을 함께 쓴다. 장기 보관소가 아니라 PostgreSQL에서 다시 만들 수 있는 색인이므로 백업하지 않는다(→ 6절 DR2) [가정]. 다시 만드는 전체 재색인 명령은 아직 없다 [확인]. OOM이 반복되면 Plan B로 `pgvector`를 쓴다 [확인] |
 | **로컬 디스크** `LOCAL_MEDIA_ROOT` — 파일 장기 보관 | Notion 이미지 파일 [확인] | 로컬 경로(`source_version.body_md`에 치환해 기록) [확인: `docs/SPEC.md` §5] | 수집 Job이 블록을 받는 즉시. Notion 파일 URL은 1시간 뒤 만료된다 [확인: Notion 공식 문서] | 원문·위키 화면의 이미지 표시(S03) [가정] | 객체 스토리지 없이 단일 서버에서 영구 경로를 만든다. 운영 compose에는 아직 미디어 볼륨이 없다(backend 서비스도 T20 TODO) [확인: `infra/docker-compose.prod.yml`]. 파일명 규칙 제안 → 3절(3.9) |
 | **DB 백업** (T26) — 장기 보관·복구 | `pg_dump` 덤프와 미디어 폴더 압축본 [가정: → 3절(3.9)] | 백업 날짜(UTC) [가정] | 매일 1회 [가정: 시각·보관 기간 미정] | IT09 시연 5건 복구 재현 [확인: `docs/SPEC.md` §4], 10문항 평가용 고정 스냅샷 [가정] | HDFS를 쓰지 않는 대신 이 백업으로 장기 보관한다(→ 6절 DR2). 원문·위키 이력이 불변 행으로 쌓이므로 덤프 하나로 모든 이력을 복원할 수 있다. 백업 스크립트는 아직 없다 [확인] |
 | (참고) Airflow 메타 DB·로그 | DAG 실행 이력 | DAG run | DAG가 실행될 때마다 | 운영 확인(Airflow UI `:8080`) | 같은 PostgreSQL 컨테이너 안의 별도 `airflow` DB에 둔다. 로그는 `airflow_logs` 볼륨에 둔다 [확인: `infra/docker-compose.yml`] |
@@ -93,7 +93,7 @@
 | 데이터가 없는 날 | 처리할 원문이 0건이면 Dreaming Job은 `succeeded`이고 집계는 0, 목록은 비어 있다. 브리핑 카드도 0건으로 보인다. arXiv는 KST 일·월 02:00 실행에서 새 건 0건이 정상이다. 토픽 Job이 0건이어도 `succeeded`로 둔다 | [확인: `services.py`의 `run_dreaming` / 확인: 계산(발표 일정) / 가정: 토픽 Job] |
 | 재색인 실패 | 저장은 되돌리지 않고 로그만 남긴다(요청은 `200`). 같은 문서를 다음에 저장할 때 다시 맞춰진다. 전체 재색인 경로는 정하지 않았다 | [확인: `versions.py`, → 6절 DR9 / 미확인: 전체 재색인] |
 | 실행을 놓치거나 시간 초과 | 놓친 날은 소급하지 않는다. Dreaming은 다음 실행이 밀린 원문을 모두 처리한다. arXiv는 최근 7일 `submittedDate` 창을 매일 밀어 가며 겹치는 건을 `external_id`로 거른다. GeekNews는 피드 20건(약 7.9시간 분량) 밖의 글을 놓친다. DAG는 Job이 1시간 안에 끝나지 않으면 예외를 내고, 재시도할 때 같은 Dreaming Job이 아직 실행 중이면(2시간 이내) 그 Job을 다시 쓴다 | [확인: `backend/dags/internal_api.py`, `jobs.py` / 가정: 수집 창] |
-| 실패 알림 | 브리핑은 최근 **성공한** Job만 보여 주므로, 실패한 밤을 알리려면 배치 실패 알림(T26)이 필요하다. 알림 수단은 정하지 않았다 | [미확인] |
+| 실패 알림 | 브리핑은 최근 **성공한** Job만 보여 주므로, 실패한 밤은 배치 실패 알림으로 알린다. DAG task가 재시도까지 실패하면 `on_failure_callback`이 `ALERT_WEBHOOK_URL`로 웹훅을 보낸다 | [확인: `docs/SPEC.md` §5, `backend/dags/internal_api.py`, PR #18] |
 
 ## 4.5 데이터 양과 AI 호출 수
 
@@ -115,13 +115,13 @@
 | ES `wiki_sections` | 14건(시드 위키 5건의 H2/H3) [확인: 시드 본문 집계] | 새 문서 1개당 약 3건. 최신 버전만 두므로 버전 수와는 무관하다 [확인: `docs/SPEC.md` §6.2] | 14~38 [가정: 새 문서 하루 0~2개] |
 | `LOCAL_MEDIA_ROOT` | 0(시드 원문 5건에 이미지 없음) [확인] | Notion 이미지 수·크기 [미확인] | [미확인] |
 
-- **크기와 메모리**: 시드 원문 파일은 한 건에 1.1~1.8KB이다 [확인]. 1536차원 float32 벡터는 섹션당 약 6KB이다 [확인: 계산]. 데이터는 다 합쳐 수 MB 수준이다 [가정]. 8GB 서버의 메모리 부담은 데이터가 아니라 ES JVM 힙(`-Xms1g -Xmx1g`, 컨테이너 `mem_limit: 2g`)이다 [확인: `infra/docker-compose.yml`].
+- **크기와 메모리**: 시드 원문 파일은 한 건에 1.1~1.8KB이다 [확인]. 768차원 float32 벡터는 섹션당 약 3KB(3,072바이트)이다 [확인: 계산]. 데이터는 다 합쳐 수 MB 수준이다 [가정]. 8GB 서버의 메모리 부담은 데이터가 아니라 ES JVM 힙(`-Xms1g -Xmx1g`, 컨테이너 `mem_limit: 2g`)이다 [확인: `infra/docker-compose.yml`].
 - **외부 API 호출**
   - Notion: 페이지당 약 7회(블록 50개, 중첩 5개 가정) → 하루 0~35회. 1분 한도(180회)의 약 1/5이다 [가정].
   - arXiv: 토픽당 하루 1회 [가정].
   - GeekNews: 피드 1회 + 키워드 1차 필터를 통과한 글의 topic 페이지마다 1회 [가정].
 
-**하루 AI 호출 수**: 단가는 공식 가격표 확인 필요 [미확인]. 지금 `.env.example`은 메인·경량 모두 `gpt-4o-mini`, 임베딩은 `text-embedding-3-small`(1536차원)이다 [확인]. 하루 호출은 건당 1~2회(첫 호출 + 수리 또는 재시도)로 셌다.
+**하루 AI 호출 수**: 단가는 공식 가격표 확인 필요 [미확인]. 지금 `.env.example`은 메인 `claude-sonnet-5-5`, 경량 `claude-haiku-5-5`, 임베딩 `gemini-embedding-2`(768차원)이다 [확인]. 하루 호출은 건당 1~2회(첫 호출 + 수리 또는 재시도)로 셌다.
 
 | 호출 | 모델 변수 | 건당 호출 | 하루 건수 | 하루 호출 | 토큰 규모 |
 | --- | --- | --- | --- | --- | --- |
@@ -264,7 +264,7 @@ flowchart TB
     GEEK["GeekNews 피드<br/>rss 채널 · 요약"]
   end
 
-  subgraph AI["AI API · LLM_PROVIDER"]
+  subgraph AI["AI API · LLM_API_KEY"]
     LLM["메인 LLM<br/>LLM_MODEL"]
     LIGHT["경량 LLM<br/>LLM_LIGHT_MODEL"]
     EMB["임베딩<br/>EMBEDDING_MODEL"]

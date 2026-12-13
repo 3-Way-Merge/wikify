@@ -33,6 +33,7 @@ python manage.py loaddata demo
 ```
 
 - `demo.json`에는 `demo@local` 사용자 1명, 프리셋 스키마 3건(`schemas.json`), **초기 원문 2건**(`01-initial-rag-notes.md`, `02-initial-search-notes.md`)과 그 청크, 그리고 **위키 5건**과 출처 인용만 들어갑니다.
+- `demo_sources.json`은 `demo.json`에서 위키(문서·버전·인용·관계)만 뺀 것입니다. 시연 대본처럼 빈 위키에서 원문 01·02를 컴파일할 때(녹화 재생 포함) `loaddata demo_sources`로 씁니다.
 - 나머지 원문 3건(보강·충돌·노이즈)은 Dreaming 시연 시 수집할 입력이므로 `demo.json`에 포함하지 않습니다. 수집기 없이 시연·리허설할 때는 `dreaming.json`으로 넣습니다(아래 "시연 리셋 절차").
 
 ## 시연 리셋 절차
@@ -56,23 +57,25 @@ python manage.py reindex_wiki              # 위키 5건을 검색 색인에 다
    ```bash
    curl -X POST http://localhost:8000/api/internal/dreaming/run/ -H "X-Internal-Token: $INTERNAL_API_TOKEN"
    ```
-4. `GET /api/briefing/latest/`의 수치와 제안 목록으로 결과를 확인합니다. 이 fixture 위키에서 `USE_MOCK_LLM=true`이면 기계적 Mock이 돌아, 후보 1위 문서에 원문 첫 문장을 `add`만 합니다. 녹화된 Dreaming(보강·충돌 제안·노이즈 무시)은 컴파일 녹화로 만든 위키에서만 재생되므로, Mock으로 시나리오 전체를 보이려면 1번 대신 위키가 없는 DB에서 원문 01·02를 컴파일(녹화 재생)한 뒤 2~3번을 진행하거나, 실제 LLM을 씁니다(`llm_recordings/README.md`).
+4. `GET /api/briefing/latest/`의 수치와 제안 목록으로 결과를 확인합니다. 이 fixture 위키에서 `USE_MOCK_LLM=true`이면 기계적 Mock이 돌아, 후보 1위 문서에 원문 첫 문장을 `add`만 합니다. 녹화된 Dreaming(보강·충돌 제안·노이즈 무시)은 컴파일 녹화로 만든 위키에서만 재생되므로, Mock으로 시나리오 전체를 보이려면 1번의 `loaddata demo` 대신 `loaddata demo_sources`로 위키 없이 시작해 원문 01·02를 프리셋 `개념 위키`로 컴파일(녹화 재생)한 뒤 2~3번을 진행하거나, 실제 LLM을 씁니다(`llm_recordings/README.md`). 어느 쪽이든 Dreaming은 `search_wiki`(김혜현의 DB Mock 또는 ES)가 있어야 돕니다.
 
 `reindex_wiki`는 저장 직후 재색인이 실패해 검색 색인이 PostgreSQL과 어긋났을 때 복구하는 데에도 씁니다. 실패한 문서가 있으면 문서 slug와 예외 종류만 출력하고 0이 아닌 종료 코드로 끝납니다.
 
 ## Fixture 재생성 방법
 
-원문(`sources/`), 위키(`wiki/`), 메타데이터(`manifest.json`)를 수정한 뒤 `backend/`에서 아래 명령으로 `demo.json`과 `dreaming.json`을 다시 생성합니다.
+원문(`sources/`), 위키(`wiki/`), 메타데이터(`manifest.json`)를 수정한 뒤 `backend/`에서 아래 명령으로 `demo.json`, `dreaming.json`, `demo_sources.json`을 다시 생성합니다.
 
 ```bash
 python seeds/build_fixture.py
 ```
 
-`demo.json` 출력 경로를 지정하려면 인자로 넘깁니다(`python seeds/build_fixture.py /path/to/out.json`, `dreaming.json`은 같은 폴더에 씀). 같은 입력에 대해 항상 바이트 단위로 동일한 JSON을 출력하며, 인용된 `source_chunk_id`와 `quote_text`가 생성된 청크와 일치하는지 검사합니다.
+`demo.json` 출력 경로를 지정하려면 인자로 넘깁니다(`python seeds/build_fixture.py /path/to/out.json`, 나머지 둘은 같은 폴더에 씀). 같은 입력에 대해 항상 바이트 단위로 동일한 JSON을 출력하며, 인용된 `source_chunk_id`와 `quote_text`가 생성된 청크와 일치하는지 검사합니다.
 
 ## 프리셋 스키마 (`schemas.json`)
 
 `[{"order", "name", "rules_json"}]` 형식의 배열이며 `build_fixture.py`가 `demo.json`에 `wiki_schema` 3건(`mode=preset`, `revision=1`)으로 옮깁니다. `order`가 시드 ID의 `wiki_schema` 순번입니다. 시드 위키 5건의 `wiki_version.schema_id`는 `order` 1인 `개념 위키`입니다.
+
+시드 위키 5건의 소제목(예: `chunking`의 정의·권장 설정·RAG에서의 역할)은 `개념 위키` 목차(개요·핵심 원리·활용 사례·관련 개념)를 따르지 않습니다. 손으로 쓴 시연용 위키라서이며, 목차 반영(FR-05)은 컴파일 결과로 확인합니다. 녹화된 컴파일(`llm_recordings/compile-initial.json`)의 문서는 이 목차를 따릅니다.
 
 ## `content_hash` 계산 기준
 

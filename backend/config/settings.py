@@ -1,5 +1,6 @@
 """Django settings for the Universal LLM Wiki & Dreaming backend."""
 
+import math
 import os
 from pathlib import Path
 
@@ -14,6 +15,17 @@ def _parse_bool(name: str) -> bool:
     return os.environ.get(name, "") == "true"
 
 
+def _parse_float_or_none(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    # NaN·무한대와 비교하면 답이 늘 같아 보류 판정이 꺼지거나 고정되므로 기동 때 막는다
+    if not math.isfinite(value):
+        raise ImproperlyConfigured(f"{name} must be a finite number.")
+    return value
+
+
 def _parse_csv(name: str) -> list[str]:
     raw = os.environ.get(name, "")
     return [item.strip() for item in raw.split(",") if item.strip()]
@@ -24,6 +36,23 @@ if not SECRET_KEY.strip():
     raise ImproperlyConfigured("DJANGO_SECRET_KEY environment variable must be set and non-empty.")
 
 DEBUG = _parse_bool("DJANGO_DEBUG")
+
+# .env.example의 자리표시자를 그대로 둔 운영 배포는 기동하지 않는다. 누구나 아는 값이라 세션 서명과
+# 내부 API(Dreaming 실행·Job 조회)가 열린다. 로컬은 .env.example이 DJANGO_DEBUG=true라 해당 없음
+_ENV_EXAMPLE_PLACEHOLDERS = {
+    "DJANGO_SECRET_KEY": "replace-me-with-a-secure-secret-key",
+    "INTERNAL_API_TOKEN": "replace-me",
+}
+_left_as_placeholder = [
+    name
+    for name, placeholder in _ENV_EXAMPLE_PLACEHOLDERS.items()
+    if os.environ.get(name, "").strip() == placeholder
+]
+if not DEBUG and _left_as_placeholder:
+    raise ImproperlyConfigured(
+        f"{', '.join(_left_as_placeholder)} still hold the .env.example placeholder; "
+        "set real secrets before running with DJANGO_DEBUG=false."
+    )
 ALLOWED_HOSTS = _parse_csv("DJANGO_ALLOWED_HOSTS")
 CORS_ALLOWED_ORIGINS = _parse_csv("CORS_ALLOWED_ORIGINS")
 CSRF_TRUSTED_ORIGINS = _parse_csv("CSRF_TRUSTED_ORIGINS")
@@ -124,18 +153,28 @@ DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
 INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 FERNET_KEY = os.environ.get("FERNET_KEY", "")
 
-# LLM과 임베딩은 공급자가 달라(예: Anthropic · Google) 키를 따로 둔다
-LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "anthropic")
+# 서버 기본 LLM 키 하나 (docs/SPEC.md §5). 사용자가 키를 등록하지 않았을 때만 쓴다.
+# 등록 키와 같은 규칙으로 접두사(S16=GMS, sk-ant-, AIza, sk-proj-)에서 공급자·주소·임베딩을 정한다
+# (wiki/credentials.py). 임베딩 키를 따로 받지 않는다
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
-LLM_MODEL = os.environ.get("LLM_MODEL", "claude-sonnet-5-5")
-LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "claude-haiku-5-5")
-EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER", "google_genai")
-EMBEDDING_API_KEY = os.environ.get("EMBEDDING_API_KEY", "")
-EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "gemini-embedding-2")
+# 모델 이름만 고른다(키는 위 하나). 비우거나 그 키로 부를 수 없는 계열이면 공급자 기본 모델을 쓴다.
+# 다른 파트(토픽 필터 T22, search_rag T16·T17)도 키를 따로 두지 않고 이 설정과 같은 키를 쓴다
+LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
+LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "")  # 경량 호출(토픽 신규성 필터 등)
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
+# 구독 요금제 연동: 서버에 설치·로그인한 공식 CLI를 서브프로세스로 부른다 (docs/adr/0003).
+# 켤 것만 적는다 (claude_cli, codex_cli). 비우면 꺼진다. 운영 서버에서는 비워 둔다
+LLM_SUBSCRIPTION_CLIS = _parse_csv("LLM_SUBSCRIPTION_CLIS")
+CLAUDE_CLI_PATH = os.environ.get("CLAUDE_CLI_PATH", "claude")
+CODEX_CLI_PATH = os.environ.get("CODEX_CLI_PATH", "codex")
 
 SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
 ES_URL = os.environ.get("ES_URL", "http://elasticsearch:9200")
 ES_INDEX_NAME = os.environ.get("ES_INDEX_NAME", "wiki_sections")
+# 챗봇 1차 보류 관문 (docs/SPEC.md §7.3). 비어 있으면 None이고, 챗봇은 모든 질문을 보류한다
+RAG_SCORE_THRESHOLD_KEYWORD = _parse_float_or_none("RAG_SCORE_THRESHOLD_KEYWORD")
+RAG_SCORE_THRESHOLD_VECTOR = _parse_float_or_none("RAG_SCORE_THRESHOLD_VECTOR")
 
-LOCAL_MEDIA_ROOT = os.environ.get("LOCAL_MEDIA_ROOT", "./backend/media")
+# 상대 경로는 .env.example처럼 저장소 루트 기준이다(실행 위치와 무관). 절대 경로는 그대로 쓴다
+LOCAL_MEDIA_ROOT = str(BASE_DIR.parent / os.environ.get("LOCAL_MEDIA_ROOT", "./backend/media"))

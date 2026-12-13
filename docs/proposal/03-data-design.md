@@ -69,7 +69,7 @@
 
 | 기획 항목 | 결정·영향 |
 | --- | --- |
-| 준비 일정 | 12/11 통합 전에 남은 외부 조건은 Notion 토큰과 페이지 접근 확인(T04)입니다. 수집(T04~T07)과 `search_rag` DB Mock은 아직 병합 전입니다 [확인]. 확인이 늦으면 시드로 통합을 리허설합니다(→ 6절(6.3)). arXiv와 GeekNews는 키가 필요 없어 T22(12/16~17)에서 바로 구현할 수 있습니다 [확인]. 피드는 표준 `xml.etree`로 RSS와 Atom을 모두 읽을 수 있습니다(`feedparser`는 `backend/requirements.txt`에 없음) [확인: 샘플 분석]. 실제 LLM은 아직 호출하지 않아 필터·Dreaming 품질은 [미확인]입니다 |
+| 준비 일정 | 12/11 통합 전에 남은 외부 조건은 Notion 토큰과 페이지 접근 확인(T04)입니다. 수집(T04~T07)과 `search_rag` DB Mock은 아직 병합 전입니다 [확인]. 확인이 늦으면 시드로 통합을 리허설합니다(→ 6절(6.3)). arXiv와 GeekNews는 키가 필요 없어 T22(12/16~17)에서 바로 구현할 수 있습니다 [확인]. 피드는 표준 `xml.etree`로 RSS와 Atom을 모두 읽을 수 있습니다(`feedparser`는 `backend/requirements.txt`에 없음) [확인: 샘플 분석]. 실제 LLM은 녹화용으로 4회만 불러(PR #23) 토픽 필터 품질은 [미확인]입니다 |
 | 수집 주기 | `topic_collect`는 UTC 17:00(KST 02:00), `wiki_dreaming`은 UTC 18:00(KST 03:00)에 하루 1회 돕니다(→ 6절 DR18) [확인: `backend/dags/`]. arXiv는 하루 1회면 충분합니다 [확인]. GeekNews는 하루 1회면 하루 글의 약 1/3만 봅니다 [가정: 계산]. 6시간 간격으로 돌릴지는 팀이 정합니다 [미확인] |
 | 최신성 | arXiv 논문은 제출 후 공개까지 1~4일이 걸릴 수 있습니다 [확인]. 공개(KST 10:00)부터 수집(다음 날 02:00)까지 16시간이고 [확인: 계산], 03:00 Dreaming을 거쳐 아침 브리핑(S04)에 나옵니다. KST 일·월 02:00 실행에서 새 건이 0건인 것은 정상입니다 [확인: 계산]. GeekNews는 수집 직전 약 8시간분만 들어옵니다 [가정]. Notion 증분 수집을 누가 언제 부를지는 [미확인]입니다(→ 3.1 D1) |
 | 발표 시점 데이터 양 | 시드는 원문 5건(fixture 2건 + 시연 입력 3건), 위키 5건, ES 섹션 14건입니다 [확인]. Notion 시연 5페이지 수집은 API 호출 약 35회입니다 [가정: 계산]. arXiv 토픽 1개는 첫 실행(최근 7일 창)에 후보 약 33건, 이후 발표일마다 약 6.6건이 필터에 들어갑니다 [확인: 계산]. 필터 통과 수는 [미확인]이고, 하루 증가량·12/17~12/20 합계·전체 크기는 → 4절(4.5)이 기준입니다. 시연하는 밤에 RAG 관련 새 글이 0건일 수 있으므로 Dreaming 시연은 시드 3건으로 준비합니다 [가정] |
@@ -275,7 +275,7 @@ erDiagram
 | --- | --- |
 | 문서 단위 | 각 `wiki_page` 최신 버전의 H2/H3 섹션 1개가 ES 문서 1건입니다 [확인: `docs/SPEC.md` §6.2]. 시드를 적재하고 재색인하면 14건입니다 [확인: 계산] |
 | 검색 필드 (`text`, Nori) | `section_title`, `content` [확인] |
-| 벡터 필드 | `embedding`(`dense_vector`, dims=`EMBEDDING_DIM`=1536, cosine) [확인] |
+| 벡터 필드 | `embedding`(`dense_vector`, dims=`EMBEDDING_DIM`=768, cosine) [확인] |
 | 필터 필드 (`keyword`) | `wiki_page_id`, `version_id` [확인]. `citations.source_chunk_id`도 `keyword`로 두자고 제안합니다 [가정] |
 | 기간 필드 (`date`) | `citations.collected_at` 하나뿐이고 매핑 타입이 아직 없어 `date`로 하자고 제안합니다 [가정]. 검색에서 기간으로 거르라는 요구는 없고, 기간 분석(S09)은 PostgreSQL에서 합니다 [확인] |
 | 표시용 필드 | `citations[]`(`source_chunk_id`, `quote_text`, `original_url`, `collected_at`)는 RAG 출처와 `search_wiki` 반환값으로 쓰입니다 [확인: `docs/SPEC.md` §6.2]. `backend/search_rag/contracts.py`의 반환 예시에는 `collected_at`이 빠져 있어 맞춰야 합니다 [확인] |
@@ -320,7 +320,7 @@ erDiagram
 | DAG가 꺼져 있거나 하룻밤을 건너뜀 | 로컬 환경은 DAG가 일시정지 상태로 생성되므로 직접 켜야 합니다. `catchup=False`라 건너뛴 밤을 소급 실행하지 않지만, Dreaming은 문서별 최신 버전 중 처리하지 않은 것을 모두 고르므로 다음 실행이 밀린 원문을 처리합니다. 밀린 사이 같은 문서에 v1·v2가 쌓였으면 v2만 고르고, v1은 처리 전이라 v1과 같은 문단도 빼지 않고 v2 전체를 대조합니다(이미 처리한 이전 버전과 같은 문단만 뺌) | [확인: `infra/docker-compose.yml`, `backend/dags/`, `backend/wiki/services.py` `select_sources`·`_new_chunks`] |
 | 워커 재시작으로 남은 `queued`·`running` Job | 같은 `job_type`·`input_hash`로 다시 시작할 때 10분 넘게 `queued`이거나 2시간 넘게 `running`인 Job을 `failed`(`INTERNAL_ERROR`)로 정리하고 새 Job을 시작합니다. 조회·정리·생성은 advisory lock으로 묶여 동시 요청도 Job 하나만 만듭니다(컴파일·Dreaming 공통). 다시 요청하지 않으면 그 행은 그대로 남습니다. Dreaming이 도중에 멈춰도 커밋한 원문은 인용이나 `candidate_json.source_version_id`로 처리 기록이 남아 같은 제안이 다시 생기지 않습니다(노이즈 원문은 다시 판정만 함) | [확인: `backend/wiki/jobs.py`(PR #10), `docs/DB_SPEC.md` §10, `docs/SPEC.md` §5·§8.2] |
 | 토픽 삭제 | 이미 모은 원문은 남고 `source_document.topic_id`만 NULL이 됩니다. 그래서 S08에서 그 토픽의 원문으로 묶이지 않습니다 | [확인: `backend/collector/models.py` `on_delete=SET_NULL`] |
-| Job 실패를 알리는 수단 | 아직 정하지 않았습니다(T26, 공동). 브리핑은 최근 성공한 Job만 보여 주므로 실패한 밤은 화면에 드러나지 않습니다 | [미확인] |
+| Job 실패를 알리는 수단 | DAG task가 재시도까지 실패하면 `on_failure_callback`이 `ALERT_WEBHOOK_URL`(Slack·Discord 웹훅)로 알립니다. URL이 비어 있으면 보내지 않습니다. 브리핑은 최근 성공한 Job만 보여 주므로 실패한 밤은 화면에 드러나지 않습니다 | [확인: `docs/SPEC.md` §5, `backend/dags/internal_api.py`, PR #18] |
 | 재색인 실패 | 로그만 남기고 요청은 성공으로 처리합니다(→ 6절 DR9). 위키는 PostgreSQL 기준으로 맞고, ES는 다음 재색인까지 옛 내용을 보여 줍니다 | [확인: `backend/wiki/versions.py`] |
 | ES OOM 반복 | Plan B로 ES를 내리고 `pgvector`로 바꿉니다. 전환 스위치는 `.env.example`의 `SEARCH_BACKEND`(현재 `elasticsearch`)이고 `pgvector` 값은 아직 구현 전입니다 | [확인: `docs/PLAN.md` §4, `.env.example`], [가정: 전환 값] |
 | DB 손실 | 최근 백업으로 복구한 뒤 전체를 재색인하고 미디어를 복원합니다(IT09) | [가정] |

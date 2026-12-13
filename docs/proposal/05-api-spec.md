@@ -80,7 +80,7 @@
 | 17 | `PUT /api/wiki/pages/{page_id}/` | S03 에디터 | `base_version_no`, `body_md`, `change_summary`(선택). `slug`·`title`은 받지 않는다 | 16번과 같은 형식(새 버전) | PR #10 |
 | 18 | `GET /api/wiki/pages/{page_id}/versions/` | S06, S09 | 경로 `page_id`, `page` | 목록: `id`, `version_no`, `body_md`, `change_summary`, `author_type`, `created_at`, `sources[{document_id, title, original_url, collected_at}]`. `sources`는 그 버전에서 새로 인용한 원문 버전이고 이 `collected_at`은 그 원문 버전을 수집한 시각이다(→ 6절(DR16)) | PR #11, PR #14(`sources`) |
 | 19 | `POST /api/wiki/pages/{page_id}/rollback/` | S06 | `version_no` | 16번과 같은 형식(`author_type=rollback`, `change_summary`는 `버전 N으로 되돌리기`) | PR #11 |
-| 20 | `GET /api/proposals/` | S05 | `page` | 목록(`pending`만): `id`, `wiki_page_id`, `base_version_id`, `reason`, `candidate_json{before_text, after_text, citations[{source_chunk_id, quote_text}], op, sentence_id, section_title, change_summary, source_version_id}`, `status`, `wiki_page_title`. `source_version_id`는 제안을 만든 원문 버전으로, `docs/DB_SPEC.md` §9에는 있지만 `api_examples.json` 예시에는 아직 없다 | PR #13 |
+| 20 | `GET /api/proposals/` | S05 | `page` | 목록(`pending`만): `id`, `wiki_page_id`, `base_version_id`, `reason`, `candidate_json{before_text, after_text, citations[{source_chunk_id, quote_text}], op, sentence_id, section_title, change_summary, source_version_id}`, `status`, `wiki_page_title`. `source_version_id`는 제안을 만든 원문 버전이다(`docs/DB_SPEC.md` §9) | PR #13 |
 | 21 | `POST /api/proposals/{proposal_id}/decision/` | S05 | `decision`(accept·reject) | `id`, `status`, `wiki_page_id`, `new_version_no`(reject이면 null) | PR #13 |
 | 22 | `GET /api/briefing/latest/` | S04 | 없음 | `job_id`, `finished_at`, `result_summary{sources_read, pages_updated, proposals_created}`, `updated_pages[{wiki_page_id, title, change_summary}]`, `pending_proposal_count` | PR #13 |
 | 23 | `POST /api/internal/dreaming/run/` | 없음(Airflow `wiki_dreaming`) | `{}`, `X-Internal-Token` | 202, `job_type=dreaming` | PR #12 |
@@ -288,7 +288,7 @@ Job 실패도 HTTP 200이고 `status`가 `failed`다 (api_examples). 버려진 J
 ```json
 {
   "job_id": "00000010-0000-4000-8000-000000000008",
-  "finished_at": "2026-12-07T20:05:12Z",
+  "finished_at": "2026-12-07T18:05:12Z",
   "result_summary": {"sources_read": 2, "pages_updated": 1, "proposals_created": 2},
   "updated_pages": [
     {"wiki_page_id": "00000006-0000-4000-8000-000000000004", "title": "하이브리드 검색", "change_summary": "RRF 순위 결합 원리 보강"}
@@ -296,7 +296,7 @@ Job 실패도 HTTP 200이고 `status`가 `failed`다 (api_examples). 버려진 J
   "pending_proposal_count": 2
 }
 ```
-예시의 `finished_at` 20:05Z는 KST 05:05로, DAG 시각 KST 03:00(UTC 18:00, → 6절(DR18))과 맞춘 값이 아니다. Dreaming이 DAG 폴링 한도인 1시간 안에 끝나면 실제 값은 UTC 18시대다 [가정]. 예시를 고칠지는 5.7에 올렸다.
+예시의 `finished_at` 18:05Z는 KST 03:05로, DAG 시각 KST 03:00(UTC 18:00, → 6절(DR18))에 맞춘 값이다.
 
 Dreaming 이력이 없을 때도 200이다 (api_examples):
 ```json
@@ -426,6 +426,6 @@ ES나 외부 AI API 장애는 503 `SERVICE_UNAVAILABLE`이고 본문은 ⑧ 끝�
 | 제안 수락 409 문구 | 문구는 "기준 버전이 최신 위키 버전과 달라"인데 실제 판정은 대상 문장 단위다(→ 6절(DR11)) [확인] | 문구를 "대상 문장이 제안 이후 바뀌어"처럼 고칠지. 계약 문구라 `api_examples.json`도 함께 고친다 | 홍석진, 검토 김혜현 |
 | 대화형 스키마 응답 방식 | 12번은 계약대로 동기 200이다. `AGENTS.md` §5는 3초 이상 걸릴 수 있는 요청을 202로 하라고 정한다. 실제 LLM에서 3초를 넘기면 202로 바꿀지 통합 때 정하기로 했다 [확인: PR #13 설명] | 12/16 통합 때 실측해 200 유지 또는 202 전환 | 홍석진·김혜현 |
 | 버려진 Job과 폴링 | 버려진 Job은 같은 입력으로 다시 시작할 때만 `failed`로 정리된다 [확인]. 다시 시작하지 않으면 14번이 계속 `queued`·`running`을 돌려준다 | 14번을 조회할 때도 정리할지, 프론트 폴링 상한과 안내 문구(→ 2절(2.7))로 둘지 [가정] | 홍석진·김혜현 |
-| `api_examples.json` 예시 보정 | 브리핑 `finished_at`(20:05Z)이 DAG 시각과 맞지 않고, 20번 예시에 `candidate_json.source_version_id`가 없으며, 6번 예시에 `news` 행이 있다 [확인] | 예시를 시드·스케줄·현재 계약에 맞출지(선택 작업) | 공동 |
+| `api_examples.json` 예시 보정 | 브리핑 `finished_at`과 20번 예시의 `candidate_json.source_version_id`는 PR #27에서 맞췄다. 6번 예시에 `news` 행이 남아 있다 [확인] | `news` 행을 둘지(선택 작업, → 6절(DR19)) | 공동 |
 | 응답에 없는 표시 값 | 5.5 목록(분류 없음, slug 조회 없음, 제안 시각 없음, 브리핑의 새 문서 수 없음, 대화 내역 없음, 현재 사용자 조회 없음) | MVP 범위로 받아들일지, API에 더할지 | 공동 |
 | 다른 앱 URL 연결 | `collector/`·`search_rag/`에 `urls.py`가 없어 1~9·24·25번이 `/api/docs/`에도 나오지 않는다 [확인] | 각 앱 `urls.py` 작성 후 `config/urls.py` 연결 줄 요청 | 최수빈·김혜현 → 홍석진 |

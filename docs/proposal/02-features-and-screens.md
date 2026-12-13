@@ -14,7 +14,7 @@
 | FR-02 | Notion 수집 (+`last_edited` 증분, T19) | S02 | `POST /api/sources/notion/` → `GET /api/jobs/{job_id}/` → `GET /api/sources/` | `source_document`·`source_version`·`source_chunk`·`job` | 수집 Job(`collect`) | 미병합. `backend/collector/`에는 모델만 있고 수집 로직·뷰는 없음 [확인] |
 | FR-03 | URL·PDF·텍스트 단건 입력과 중복 방지 | S02 | `POST /api/sources/upload/` | 위와 같음. `UNIQUE(document_id, content_hash)` | 수집 Job(`collect`) | 미병합 [확인] |
 | FR-05 | 프리셋 스키마 3종 선택 | S02 | `GET /api/schemas/` | `wiki_schema`(`mode=preset`, `revision=1`) | `loaddata demo` fixture 적재(데이터 마이그레이션 없음) [확인: `backend/seeds/README.md`] | main 병합 (T08, PR #8) [확인] |
-| FR-07 | 비동기 컴파일과 출처 코드 검증 | S02 → S03 | `POST /api/wiki/compile/` → `GET /api/jobs/{job_id}/` | `wiki_page`·`wiki_version`·`wiki_citation`·`wiki_relation`·`job` | 컴파일 Job(`compile`) → 재색인 | PR #9·#10 리뷰 중 [확인] |
+| FR-07 | 비동기 컴파일과 출처 코드 검증 | S02 → S03 | `POST /api/wiki/compile/` → `GET /api/jobs/{job_id}/` | `wiki_page`·`wiki_version`·`wiki_citation`·`wiki_relation`·`job` | 컴파일 Job(`compile`) → 재색인 | PR #9·#10 병합 [확인] |
 | FR-09 | 3단 위키 워크스페이스 | S03 | `GET /api/wiki/pages/`, `GET /api/wiki/pages/{page_id}/` | `wiki_page`·`wiki_version`·`proposal`(건수) | 없음 (조회) | API는 PR #10. 화면은 `frontend/src/views/WikiWorkspace.vue` 골격만 있음 [확인] |
 | FR-11 | 마크다운 에디터와 수정 보호 | S03 | `PUT /api/wiki/pages/{page_id}/` | `wiki_version`(`author_type=user`)·`wiki_page.user_edited` | 저장 요청 → 재색인 | API는 PR #10, 화면 미착수 [확인] |
 | FR-12 | 야간 Dreaming | S03 배지·S04·S05·S06 | `POST /api/internal/dreaming/run/` (Airflow 전용) | `wiki_version`(`llm`)·`proposal`·`job` | Dreaming DAG(`wiki_dreaming`) → Dreaming Job(`dreaming`) → 재색인 | PR #12. `search_wiki`가 아직 `NotImplementedError`라 실제 실행에서는 원문마다 실패함. 김혜현의 DB Mock 병합이 선행 조건 [확인: `backend/search_rag/contracts.py`] |
@@ -114,7 +114,7 @@ FR-10(출처 팝오버)과 FR-13(모닝 브리핑)은 P1이지만 1절(1.5)의 3
 - 기존 설명과 모순되지 않는 보강(`add`)은 S06에 `author_type=llm` 새 버전과 `change_summary`로 보입니다. 해당 소제목 끝에 새 문장과 `[n]` 출처가 붙습니다. 소제목의 마지막 줄이 출처 문장이면 그 줄에 이어 쓰고, 아니면 새 단락으로 씁니다.
 - 충돌(`replace`)·삭제(`delete`)와 `user_edited` 문서의 모든 변경은 위키를 바꾸지 않고 S03 배지와 S05 목록에 제안으로만 보입니다 (#10, DR12).
 - Dreaming이 새 문서를 만들 때는 최근 성공한 컴파일의 스키마를 쓰고, 컴파일 이력이 없으면 프리셋 `개념 위키`의 가장 낮은 revision(fixture 시드)을 씁니다 (DR13).
-- 시연 기준: 보강 원문 03은 `hybrid-search` 자동 보강으로, 충돌 원문 04는 `chunking` 제안으로 이어지고, 노이즈 원문 05는 어떤 문서도 바꾸지 않습니다. 이 분기 코드는 미리 정한 LLM 응답으로 시험했습니다 [확인: `backend/wiki/tests/test_dreaming.py`]. 실제 LLM이 세 원문을 이렇게 판단하는지는 [미확인]입니다. 실제 실행은 `search_wiki` Mock이 병합된 뒤에 가능합니다(→ 2.1 FR-12).
+- 시연 기준: 보강 원문 03은 `hybrid-search` 자동 보강으로, 충돌 원문 04는 `chunking` 제안으로 이어지고, 노이즈 원문 05는 어떤 문서도 바꾸지 않습니다. 이 분기 코드는 미리 정한 LLM 응답으로 시험했습니다 [확인: `backend/wiki/tests/test_dreaming.py`]. 실제 LLM 녹화(PR #23)에서는 03이 `hybrid-search` 보강·`rrf` 새 문서·제안 1건, 04가 `chunking` 보강·제안 2건, 05가 무시로 갈렸습니다 [확인]. 실제 실행은 `search_wiki` Mock이 병합된 뒤에 가능합니다(→ 2.1 FR-12).
 - **반영**: Dreaming Job이 성공한 뒤 처음 접속할 때 보입니다.
 
 **M8 · FR-14 변경 제안 수락·거절** (S05, 결정 요청 → 재색인)
@@ -177,7 +177,7 @@ FR-10(출처 팝오버)과 FR-13(모닝 브리핑)은 P1이지만 1절(1.5)의 3
 | 신뢰성: 출처 검증 실패 | 문서 단위로 부분 성공하고, 통과한 문서가 0건일 때만 Job을 실패시키며 위키를 바꾸지 않습니다. 세부 조건은 2.2 M4 | `docs/SPEC.md` §8.1 [확인]. `AGENTS.md` §7.3 문구와 어긋나 팀 합의 대기 (DR5) [미확인] |
 | 신뢰성: Dreaming 재실행 | 원문 1건을 트랜잭션 1개로 처리합니다. 처리한 원문 버전(위키에 인용됨, 그 원문으로 만든 제안이 있음, 성공한 Dreaming의 `source_version_ids`에 있음)은 다시 고르지 않으므로, 도중에 워커가 죽어도 제안이 중복되지 않습니다. 원문 v2는 이미 처리한 이전 버전과 같은 문단만 빼고 대조합니다. 실패한 원문(출처 검증 실패, 붙인 문장이 마커로 다시 읽히지 않음 등)은 `failed_source_version_ids`에 남고 다음 밤에 다시 고릅니다. 원문당 LLM 호출은 최대 4회입니다(→ 4절(4.5)). DAG는 1회 재시도하고 Job을 3초 간격으로 폴링하며 1시간이 지나면 타임아웃합니다 | `docs/SPEC.md` §8.2, `backend/wiki/services.py`, `backend/dags/internal_api.py`, DR12 [확인] |
 | 신뢰성: 이력·백업 | `source_version`·`wiki_version`은 UPDATE·DELETE하지 않고, 롤백도 대상 내용이 현재와 같든 다르든 새 버전을 만듭니다. DB(와 미디어 폴더)를 매일 백업하고 시연 5건 복구를 재현합니다(IT09). ES는 백업하지 않고 PostgreSQL에서 다시 만듭니다 (→ 3절(3.9)) | 불변 이력 [확인], 백업 주기와 미디어 포함 여부는 [가정], 전체 재색인 경로는 [미확인] |
-| 신뢰성: 실패 알림 | 브리핑은 최근 **성공한** Dreaming만 보여 주므로, 실패한 밤은 배치 실패 알림(T26)으로 알려야 합니다 | 알림 수단 [미확인] |
+| 신뢰성: 실패 알림 | 브리핑은 최근 **성공한** Dreaming만 보여 주므로, 실패한 밤은 배치 실패 알림으로 알립니다. DAG task가 재시도까지 실패하면 `ALERT_WEBHOOK_URL`(Slack·Discord 웹훅)로 보냅니다 | `docs/SPEC.md` §5, PR #18 [확인] |
 | 보안: 키·비밀번호 | `LLM_API_KEY`, `NOTION_API_TOKEN`, `GOOGLE_OAUTH_CLIENT_SECRET`, `INTERNAL_API_TOKEN`, `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `FERNET_KEY`는 `.env`에만 두고 커밋하지 않습니다(`.env.example`에는 자리표시자만 둠). 배포 전에 `replace-me` 기본값을 바꿨는지 확인합니다 | `.env.example`, `AGENTS.md` §5 [확인] |
 | 보안: 자격 정보 노출 | 자격 정보는 `metadata_json`·`job.error_message`·로그·API 응답에 넣지 않습니다. 사용자 Notion 토큰을 DB에 저장한다면 Fernet으로 암호화합니다. Notion 토큰 입력칸은 가리고 브라우저에 저장하지 않습니다 | 규칙 [확인], 토큰 저장 위치(컬럼)는 [미확인], 입력칸 처리는 [가정] |
 | 보안: 인증 | 사용자 API는 미인증이면 `401`을 돌려주고, MVP 2부터 Google OAuth + JWT를 씁니다. 내부 엔드포인트는 `X-Internal-Token`이 비었거나 다르면 `401`입니다(상수 시간 비교, DR10). 운영 서버는 `DEV_BYPASS_AUTH=false`로 두고 Nginx HTTPS를 씁니다 | 인증 규칙 [확인: `docs/SPEC.md` §5, `backend/config/authentication.py`], 운영 설정·HTTPS는 T20 전이라 [가정] |

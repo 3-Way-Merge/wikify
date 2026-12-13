@@ -112,9 +112,9 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 - **Dreaming 실행**: 원래 매일 KST 03:00에 도는 배치입니다 [확인: `backend/dags/dreaming_dag.py`, → 6절(DR18)]. 시연에서는 Airflow에서 `wiki_dreaming`을 손으로 실행합니다 [가정]. 로컬 환경은 DAG가 일시정지 상태로 생성되므로 먼저 켜야 합니다 [확인: `infra/docker-compose.yml`].
 - **선행 조건**:
   - Dreaming(4~6행)은 `search_wiki`로 후보 문서를 찾고, 챗봇(9행)은 T16·T17이 필요합니다. 지금 `backend/search_rag/contracts.py`의 두 함수는 `NotImplementedError`라 실제 경로의 Dreaming은 원문마다 실패합니다 [확인: PR #12 "알려진 한계"]. 김혜현의 DB Mock 또는 ES 구현이 병합돼야 이 행들을 시연할 수 있습니다.
-  - fixture 적재는 재색인을 부르지 않습니다 [확인: 재색인은 `backend/wiki/versions.py`에서만 부름]. ES 구현 뒤에는 시드 위키 5건(섹션 14개)을 따로 재색인해야 하는데, 그 절차는 아직 정하지 않았습니다 [미확인].
-- **LLM**: 실제 LLM 호출이 주 경로입니다. `USE_MOCK_LLM=true`의 기계적 Mock은 Dreaming에서 후보 1위 문서에 원문 첫 문장을 `add`만 하므로 충돌 제안(5·6행)을 만들지 못합니다 [확인: `backend/wiki/compiler/mock.py`]. 비상용인 시드 시나리오 녹화 재생은 코드와 `record_llm` 명령이 PR #19로 병합됐고, 녹화 파일은 실제 API 호출(유료) 승인을 기다립니다 [확인: `backend/seeds/llm_recordings/README.md`, → 6절(DR8)].
-- **기대값의 성격**: 생성 문서 5건, 브리핑 수치 3·1·1, 타임라인 원문은 `docs/SPEC.md` §8.2 정책과 시드 구성에서 나온 기대값입니다. 3·1·1은 테스트가 정한 LLM 출력으로 코드 경로를 확인했지만 [확인: `backend/wiki/tests/test_dreaming.py`], 실제 LLM이 같은 판단을 하는지는 [미확인]입니다.
+  - fixture 적재는 재색인을 부르지 않습니다 [확인: 재색인은 `backend/wiki/versions.py`에서만 부름]. ES 구현 뒤에는 시드 위키 5건(섹션 14개)을 `python manage.py reindex_wiki`로 따로 재색인합니다 [확인: `backend/seeds/README.md`, PR #17].
+- **LLM**: 실제 LLM 호출이 주 경로입니다. `USE_MOCK_LLM=true`의 기계적 Mock은 Dreaming에서 후보 1위 문서에 원문 첫 문장을 `add`만 하므로 충돌 제안(5·6행)을 만들지 못합니다 [확인: `backend/wiki/compiler/mock.py`]. 비상용인 시드 시나리오 녹화 재생은 코드와 `record_llm` 명령이 PR #19로 병합됐고, 녹화 4건(컴파일 1·Dreaming 3)도 PR #23으로 병합됐습니다. 재생하려면 동작하는 `search_wiki`(Mock 또는 ES)가 있어야 합니다 [확인: `backend/seeds/llm_recordings/README.md`, → 6절(DR8)].
+- **기대값의 성격**: 생성 문서 6건, 브리핑 수치(읽은 원문 3·자동 보강 2·새 제안 3), 타임라인 원문은 실제 LLM 녹화(PR #23)를 재생한 값입니다 [확인: `backend/wiki/tests/test_llm_recording.py`]. 실제 LLM으로 다시 돌리면 달라질 수 있습니다.
 
 | # | 시간 | 화면 | 사용자 행동 | 확인할 데이터 결과 (합격 기준) | API | 저장 데이터 · 작업 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -122,7 +122,7 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 | 2 | 0:10 | S02 | 원문 01·02를 등록하고 목록을 확인한다. 프리셋 `개념 위키`를 고르고 컴파일한다 | 원문 목록 2건. 진행 상태가 `queued → running → succeeded`로 바뀌고, 끝나면 S03로 자동 진입한다. 좌측 목록에 개념 문서 6건(`rag`·`embedding`·`chunking`·`bm25`·`vector-search`·`hybrid-search`)이 보인다 [확인: 녹화 `compile-initial`, PR #23. 실제 LLM으로 돌리면 달라질 수 있음] | `POST /api/sources/notion/` ×2(`202`), `GET /api/sources/`, `GET /api/schemas/`, `POST /api/wiki/compile/`(`202` + `job_id`), `GET /api/jobs/{job_id}/`(2~3초 폴링) | `source_document`·`source_version`·`source_chunk`, `job`(`collect`, `compile`) → `wiki_page`·`wiki_version`·`wiki_citation`·`wiki_relation` / 수집 Job, 컴파일 Job, 재색인 |
 | 3 | 0:40 | S03 | `하이브리드 검색` 문서를 열고 문장 끝 `[1]`을 누른다. 이어서 본문의 `BM25` 링크를 누른다 | 팝오버에 원문 2~3줄(`body_text`), 원문 제목, 수집일, `original_url`이 보인다. 수집일은 인용한 원문 버전의 수집 시각(`version_collected_at`, KST 표시)이다. 원문을 다시 수집해 v2를 인용했다면 v2의 날짜가 보이고 문서 최초 수집일(`document.collected_at`)은 함께 적는다. 링크를 누르면 `bm25` 문서로 이동한다 | `GET /api/wiki/pages/`, `GET /api/wiki/pages/{page_id}/`, `GET /api/chunks/{chunk_id}/` | 읽기만 한다 |
 | 4 | 1:00 | S02 | 원문 03·04·05를 텍스트로 입력한다. "어젯밤 배치"로 `wiki_dreaming`을 실행한다 | 원문 목록 5건, Dreaming Job이 `succeeded`가 된다 | `POST /api/sources/upload/` ×3(`202`), (Airflow가 호출) `POST /api/internal/dreaming/run/`, `GET /api/jobs/{job_id}/` | `source_*`, `job`(`dreaming`) / Dreaming DAG(`wiki_dreaming`), Dreaming Job(`dreaming`) |
-| 5 | 1:15 | S04 | S03 상단의 브리핑 카드를 본다 | 읽은 원문 3(노이즈 포함), 자동 보강 2(`하이브리드 검색`에 RRF 문장 2개, `청킹`에 문장 3개), 새 제안 3(`청킹` 2·`하이브리드 검색` 1, 승인 대기 배지 합계 3). 카드에는 없지만 새 문서 `RRF`도 목록에 생긴다 [확인: 녹화 `dreaming-03~05`, PR #23] | `GET /api/briefing/latest/` | `job.result_summary`(`sources_read`, `pages_updated`, `proposals_created`) |
+| 5 | 1:15 | S04 | S03 상단의 브리핑 카드를 본다 | 읽은 원문 3(노이즈 포함), 자동 보강 2(`하이브리드 검색`에 RRF 문장 2개, `청킹`에 문장 3개), 새 제안 3(`청킹` 2·`하이브리드 검색` 1, 승인 대기 배지 합계 3). 새 문서 `RRF`는 숫자에는 없지만 카드의 `updated_pages` 목록에는 함께 나오므로 목록 길이가 "자동 보강" 수와 다르다 [확인: 녹화 `dreaming-03~05`, PR #23, `backend/wiki/review/services.py`] | `GET /api/briefing/latest/` | `job.result_summary`(`sources_read`, `pages_updated`, `proposals_created`) |
 | 6 | 1:30 | S05 | `청킹` 제안을 열어 3단 비교를 보고 수락한다 | `청킹`의 교체 제안에서 기존 "500토큰" 문장, 변경안 "200토큰", 근거 원문 04 발췌가 나란히 보인다. 수락하면 새 버전이 생기고 `청킹` 배지가 2에서 1이 된다(남은 1건은 근거를 잃은 실습 문장 삭제 제안) [확인: 녹화 재생으로 제안 3건 모두 수락됨] | `GET /api/proposals/`, `POST /api/proposals/{proposal_id}/decision/` | `proposal.status=accepted`, `wiki_version`(`author_type=proposal_accept`) / 재색인 |
 | 7 | 1:50 | S06 | `청킹`의 두 버전을 Diff로 비교한 뒤 이전 버전으로 되돌린다 | 바뀐 줄이 하이라이트된다. 되돌리면 과거 버전을 고치지 않고 새 버전("버전 N으로 되돌리기")이 추가된다. 대상 내용이 현재와 같아도 롤백 버전은 남는다 | `GET /api/wiki/pages/{page_id}/versions/`, `POST /api/wiki/pages/{page_id}/rollback/` | `wiki_version`(`author_type=rollback`) / 재색인 |
 | 8 | 2:05 | S03 | `임베딩` 문서의 한 문장을 에디터로 고쳐 저장한다 | 새 버전이 생기고 직접 편집 보호 표시(`user_edited=true`)가 붙는다 | `PUT /api/wiki/pages/{page_id}/`(`base_version_no` 포함) | `wiki_version`(`author_type=user`), `wiki_page.user_edited` / 재색인 |
@@ -176,14 +176,14 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 | 스트리밍 | 쓰지 않는다. 원천이 하루 1회 발표(arXiv)되거나 사용자 요청 단위라 이벤트 스트림이 필요 없다 [가정]. 실시간 가공은 요청 시 Job과 저장 직후 재색인으로 한다 (→ 1.7) | — | 해당 없음 |
 | 배치 | Airflow `LocalExecutor`로 `topic_collect`(UTC 17:00 = KST 02:00) 다음에 `wiki_dreaming`(UTC 18:00 = KST 03:00)을 돌린다. DAG는 내부 HTTP 엔드포인트만 부르고 Job을 3초 간격으로 폴링한다. 같은 입력의 Job은 advisory lock 안에서 조회·생성해 하나만 돌고, 10분 넘게 `queued`이거나 2시간 넘게 `running`인 Job은 버려진 것으로 보고 `failed`(`INTERNAL_ERROR`)로 정리한 뒤 새로 시작한다(컴파일·Dreaming 공통) | [확인: `backend/dags/`, `backend/wiki/jobs.py`, `docs/DB_SPEC.md` §10 `job.created_at`, → 6절(DR1·DR18·DR20)]. 버려진 Job은 heartbeat 없이 시간으로만 판정한다 [확인: 코드 주석]. Airflow 2.10.4 이미지에서 두 DAG 모두 파싱을 통과했다 [확인: PR #12·#14 테스트 기록] | 가능 |
 | 추천 | 내부 링크를 자동으로 연결하고(FR-08), 문서 간 관계(`broader`, `prerequisite`, `contrasts`)를 `wiki_relation`에 저장한다. 조회 화면은 Could(O04)다 | 컴파일 코드에 구현됨(PR #9) [확인] | 가능 (화면은 Could) |
-| 검색 | ES 8 `wiki_sections`(H2/H3 섹션 단위, Nori와 `dense_vector` 1536차원 cosine)를 쓰고, `search_wiki`는 `keyword`·`vector`·`hybrid` 세 모드를 지원한다 | ES 8.15.3 컨테이너는 `mem_limit: 2g`, JVM은 `-Xms1g -Xmx1g`이다 [확인: `infra/docker-compose.yml`, `.env.example`]. `backend/search_rag/contracts.py`의 두 함수는 아직 `NotImplementedError`다 [확인]. OOM이 반복되면 `pgvector`로 바꾼다(O05) | 가능 (미구현) |
+| 검색 | ES 8 `wiki_sections`(H2/H3 섹션 단위, Nori와 `dense_vector` 768차원 cosine)를 쓰고, `search_wiki`는 `keyword`·`vector`·`hybrid` 세 모드를 지원한다 | ES 8.15.3 컨테이너는 `mem_limit: 2g`, JVM은 `-Xms1g -Xmx1g`이다 [확인: `infra/docker-compose.yml`, `.env.example`]. `backend/search_rag/contracts.py`의 두 함수는 아직 `NotImplementedError`다 [확인]. OOM이 반복되면 `pgvector`로 바꾼다(O05) | 가능 (미구현) |
 | 보관 | PostgreSQL 16이 원본(SoT)이다. 이력은 불변으로 두고, 이미지는 로컬에 영구 저장하며, DB를 백업한다 (→ 6절(DR2)) | `SourceVersion`·`WikiVersion`은 수정하려 하면 예외를 낸다 [확인: `backend/collector/models.py`, `backend/wiki/models.py`]. 백업(T26)은 아직 없다 [확인] | 가능 |
-| AI | LangChain `init_chat_model`과 `with_structured_output`(Pydantic v2)으로 구조화 출력을 받는다. 응답 해석 실패·응답 거부·출력 잘림은 `LLM_OUTPUT_INVALID`로 기록한다. 출처는 코드로 검증한다: 정규화 후 부분 문자열(10자 이상)이어야 하고, 원문에서 잘라 낸 구간을 저장하며, 출처 마커가 없거나 마커로 끝나지 않는 서술 줄이 있으면 실패다. 검증은 문서 단위 부분 성공이다. Dreaming의 분기는 LLM이 아니라 코드가 정한다 | [확인: `backend/wiki/llm.py`, `docs/SPEC.md` §8.1·§8.2, → 6절(DR3·DR4·DR5·DR7·DR12)]. 부분 성공은 `AGENTS.md` §7.3 문구와 어긋나 팀 합의 대기다 [확인: PR #9]. 테스트는 `USE_MOCK_LLM=true`로 통과했다고 기록돼 있다 [확인: PR #9~#14 테스트 기록, 이번 검토에서 다시 실행하지 않음]. 실제 `gpt-4o-mini`의 출력 품질과 인용 통과율은 [미확인] | 가능 (품질은 미확인) |
+| AI | LangChain `init_chat_model`과 `with_structured_output`(Pydantic v2)으로 구조화 출력을 받는다. 응답 해석 실패·응답 거부·출력 잘림은 `LLM_OUTPUT_INVALID`로 기록한다. 출처는 코드로 검증한다: 정규화 후 부분 문자열(10자 이상)이어야 하고, 원문에서 잘라 낸 구간을 저장하며, 출처 마커가 없거나 마커로 끝나지 않는 서술 줄이 있으면 실패다. 검증은 문서 단위 부분 성공이다. Dreaming의 분기는 LLM이 아니라 코드가 정한다 | [확인: `backend/wiki/llm.py`, `docs/SPEC.md` §8.1·§8.2, → 6절(DR3·DR4·DR5·DR7·DR12)]. 부분 성공은 `AGENTS.md` §7.3 문구와 어긋나 팀 합의 대기다 [확인: PR #9]. 테스트는 `USE_MOCK_LLM=true`로 통과했다고 기록돼 있다 [확인: PR #9~#14 테스트 기록, 이번 검토에서 다시 실행하지 않음]. 실제 `claude-sonnet-5-5`는 녹화 4건에서 출처 검증을 모두 통과했지만(PR #23) 그 밖의 출력 품질과 인용 통과율은 [미확인] | 가능 (품질은 미확인) |
 | 서버 | 8GB 서버 한 대에 PG, ES, Airflow, DRF(gunicorn 2w/4t), Nginx를 함께 올린다 | 동시 구동 메모리를 아직 재지 않았다(T20) [미확인] | 미확인 |
 
 **1.6.3 비용·일정 타당성**
 
-AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=openai`, `LLM_MODEL`·`LLM_LIGHT_MODEL`=`gpt-4o-mini`, `EMBEDDING_MODEL`=`text-embedding-3-small`(1536차원) [확인]. 하루 추정의 기준 → 4절(4.5))
+AI API 호출 (추정 기준 모델: 메인 `claude-sonnet-5-5`, 경량 `claude-haiku-5-5`, 임베딩 `gemini-embedding-2`(768차원). 서버 키는 `LLM_API_KEY` 하나이고 공급자는 키 접두사로 정하며, 모델은 `LLM_MODEL`·`LLM_LIGHT_MODEL`·`EMBEDDING_MODEL`로 고른다 [확인: PR #34]. 하루 추정의 기준 → 4절(4.5))
 
 | 처리 단위 | 모델 | 호출 수 | 근거 |
 | --- | --- | --- | --- |
@@ -195,7 +195,7 @@ AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=openai`, `LLM_MODEL
 | RAG 질문 1건 | `LLM_MODEL`과 `EMBEDDING_MODEL` | 답변 1회(임계값 미만이면 0회)와 질의 임베딩 1회 | [가정: T17 전] |
 
 - **하루 규모**(대표 사용자 1명, `arxiv` 토픽 1개와 `rss` 토픽 1개 기준): 토픽 후보 최대 5~9건, Dreaming 원문 버전 5~14건, 질문 10~20건을 넣으면 메인 모델 15~64회, 경량 모델 5~9회, 임베딩 18~64회입니다 [가정] (→ 4절(4.5)).
-- **토큰**: arXiv 초록은 평균 약 375토큰이므로, 필터 입력은 토픽당 하루 약 2~3천 토큰에 프롬프트가 더해집니다 [가정: 영문 4자를 1토큰으로 봄]. 컴파일·Dreaming 프롬프트의 토큰 수는 실제 LLM을 부르기 전이라 [미확인]입니다.
+- **토큰**: arXiv 초록은 평균 약 375토큰이므로, 필터 입력은 토픽당 하루 약 2~3천 토큰에 프롬프트가 더해집니다 [가정: 영문 4자를 1토큰으로 봄]. 컴파일·Dreaming은 시드 녹화 4건에서 호출당 입력이 약 3.4~4.3천 토큰이었습니다 [확인: `backend/seeds/llm_recordings/README.md`]. 그보다 긴 원문의 토큰 수는 [미확인]입니다.
 - **하루 비용**: 작업별로 (호출 수 × 호출당 토큰 × 모델 단가)를 더한 값입니다. 단가는 공식 가격표 확인 필요 [미확인]이므로 금액은 계산하지 않았습니다. 호출이 하루 수십 회 규모라 2주 개발·시연 범위에서 비용이 결정적인 위험은 아니라고 봅니다 [가정].
 
 일정 (2026-12-10 기준, 상세 → 6절(6.1·6.7))
@@ -204,10 +204,10 @@ AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=openai`, `LLM_MODEL
 | --- | --- |
 | `main`에 병합됨 | T01~T03, T08(프리셋 3종, `GET /api/schemas/`), T28(Job, 인증 우회, 에러 형식) (PR #1~#8) [확인] |
 | 병합(홍석진, 12/10) | PR #9(T09 컴파일·출처 검증) → #10(T10 위키 API, `job.created_at` 마이그레이션) → #11(T18 버전·롤백·스키마 생성) → #12(T15 Dreaming·DAG) → #13(T18 제안·브리핑·대화형 스키마) → #14(T23 타임라인·토픽 DAG), #16(운영 settings), #17(시연 리셋), #18(배치 실패 알림), #19(녹화 재생 Mock), #20(인계 노트), #21(503 장애 응답) [확인] |
-| 리뷰 중(홍석진) | #15(이 기획서), #22(LLM·임베딩 키 분리) [확인] |
-| 아직 병합 전 | 최수빈 T04~T07(수집), 김혜현 T11·T12(화면)와 `search_rag` DB Mock [확인] |
+| 그 뒤 병합·리뷰 중(홍석진) | 병합: #15(이 기획서), #22(LLM·임베딩 키 분리), #23(실제 LLM 녹화), #25(문서 윤문). 리뷰 중: #26(`config/urls.py`에 collector 연결, #24 위에 쌓음) [확인] |
+| 아직 병합 전 | 최수빈 T05·T06(PR #24, 리뷰 수정 요청 5건 대기)과 T07, 김혜현 T11·T12(화면)와 `search_rag` DB Mock [확인] |
 | 화면 | 프론트엔드는 빈 화면 2개(`frontend/src/views/`)뿐이라 S01~S09 9개 화면이 남았다 [확인] |
-| LLM | 실제 API는 아직 호출하지 않았다. `USE_MOCK_LLM=true`로 개발 중이다 [확인] |
+| LLM | 녹화용 실제 호출 4회(PR #23) 말고는 `USE_MOCK_LLM=true`로 개발 중이다 [확인] |
 | 남은 일정 | 12/11 MVP 1 통합, 12/16 MVP 2 통합, 12/18 기능 동결, 12/21 발표 인계 [확인: `docs/PLAN.md` §1] |
 | 컷라인 | 12/13에 늦으면 OAuth를 데모 계정으로 바꾼다. 12/16에 늦으면 토픽 수집을 "뉴스 API 또는 RSS 1종"으로 줄인다. OOM이 반복되면 `pgvector`로 바꾼다 [확인: `docs/PLAN.md` §4] |
 
@@ -251,14 +251,14 @@ AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=openai`, `LLM_MODEL
 
 1. 12/11 1차 통합 게이트: `search_wiki` DB Mock을 언제 병합할지, 수집(T05~T07)·위키 화면(T11·T12)이 늦으면 `loaddata demo` 원문으로 같은 ID 흐름을 대신 리허설할지 — 3인(Mock은 김혜현) — Dreaming 실경로(원문마다 실패), 챗봇, 1절(1.5) 4~6·9행 시연, 6.3 통과 조건
 2. `AGENTS.md` 규칙 수정: §7.3을 문서 단위 부분 성공(DR5) 문구로 고칠지, §6.1 재색인 시점에 롤백·재컴파일을 넣고 `contracts.py` docstring을 맞출지 — 3인 합의(docstring은 김혜현) — PR #9 병합 여부와 그 위 스택(#10~#14), 2.2 M4 수용 조건, 합의가 안 되면 `if not passed` 한 줄 되돌림
-3. 실제 LLM 첫 호출 시점과 유료 호출 승인, 녹화 Mock 생성(기계적 Mock은 충돌 제안을 못 만듦), 기본 모델 교체·LLM/임베딩 키 분리, AI API 한도 확인 — 3인 — 시드 03·04·05 분기와 브리핑 3·1·1 실검증, 3분 시연 시간, 비상 시연 경로, 하루 호출·비용 추정(4.5)
+3. AI API 호출 한도와 운영 키 관리(첫 호출·녹화·기본 모델·키 분리는 12/10에 정함: PR #22·#23) — 3인 — 3분 시연 시간, 비상 시연 경로, 하루 호출·비용 추정(4.5)
 4. FR-10(출처 팝오버)·FR-13(모닝 브리핑) 등급을 P1으로 두고 컷라인에서만 Must처럼 다룰지, P0로 올릴지(DR22) — 3인 — 2.1 MoSCoW, 6.6 등급, 지연 시 미루는 순서, `docs/SPEC.md` §1
-5. 시연 데이터 준비: fixture 전체 적재로 시작할지, 프리셋만 넣고 빈 위키에서 컴파일할지. 원문 03~05를 텍스트로 넣을지 `manifest.json`의 example.com URL을 실제 원문으로 바꿀지. fixture 적재 뒤 ES 전체 재색인 절차 — 홍석진(시드)·최수빈(T04 검수)·김혜현(재색인) — 1절(1.5) 2·4행 기대값, 부록 A.1의 `source_type`, ES 구현 뒤 Dreaming 후보 탐색과 10문항 평가 스냅샷
+5. 시연 데이터 준비: fixture 전체 적재로 시작할지, 프리셋만 넣고 빈 위키에서 컴파일할지. 원문 03~05를 텍스트로 넣을지 `manifest.json`의 example.com URL을 실제 원문으로 바꿀지 — 홍석진(시드)·최수빈(T04 검수) — 1절(1.5) 2·4행 기대값, 부록 A.1의 `source_type`
 6. `news` 채널을 빼고 FR-04를 `rss`(GeekNews)+`arxiv`로 운영할지(DR19, Plan B와 별개인 범위 변경), GeekNews 재사용 허락, `topic_collect` 6시간 간격 여부, RSS 피드 URL 저장 위치 — 3인(최수빈 주관, DAG 주기는 홍석진) — S08 선택지, `topic.channel`·`api_examples.json`, 1.3 문제 정의 문장, T22 범위, GeekNews 약 2/3 누락
 7. Notion 수집 계약: 증분 수집(T19)을 실행하는 주체(DAG·내부 엔드포인트)와 토큰 저장 위치, `last_edited_time` 저장 키, Notion `external_id` 하이픈 규칙과 `pdf`·`text`의 `external_id`, `content_hash` 정규화 순서 — 최수빈 — FR-02 체크포인트 #4, `docs/DB_SPEC.md` 선행 수정, 중복 판정과 시드 해시 불일치
 8. 김혜현 파트 계약: 에디터를 마크다운 소스 모드로 저장할지(DR3), RAG 임계값의 값·환경변수와 `retrieval_mode` 기본값, 10문항 Hit@3 판정 방법·기록 위치 — 김혜현 — `[n]` 마커·`[[slug]]` 보존(M6), FR-19 근거 부족 응답, FR-20 비교표
 9. API 명세 후보 일괄(5.7): 청크 API `version_collected_at` 추가 제안 검토(최수빈 T07 구현·김혜현 팝오버, 이 PR에서 계약 예시에 추가), 503 장애 응답은 PR #21로 정함(챗봇 24번에 같은 클래스 적용은 김혜현), 기본 오류 문구 한국어화(`LANGUAGE_CODE`), 제안 수락 409 문구, 대화형 스키마 200/202, 버려진 Job 폴링 상한, 토픽 중복·`result_summary` 형식 — 홍석진(`config/`·`wiki/`)·최수빈·김혜현, 예시는 공동 — 2.7 화면 문구, S03·S05·S09 날짜, 12/16 통합
-10. 운영 준비: DB 백업 주기·보관 기간과 `LOCAL_MEDIA_ROOT` 포함 여부, 배치 실패 알림 수단(T26), 동결 뒤 서버 DAG 계속 운영과 시연 토픽 키워드, 운영 compose의 Nori ES 이미지와 8GB 메모리 실측(T20) — 3인(T20은 최수빈) — IT08·IT09, 실패한 밤의 가시성, 타임라인·브리핑 누적 데이터
+10. 운영 준비: DB 백업 주기·보관 기간과 `LOCAL_MEDIA_ROOT` 포함 여부, 동결 뒤 서버 DAG 계속 운영과 시연 토픽 키워드, 운영 compose의 Nori ES 이미지와 8GB 메모리 실측(T20) — 3인(T20은 최수빈) — IT08·IT09, 타임라인·브리핑 누적 데이터
 
 ---
 
@@ -291,7 +291,7 @@ AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=openai`, `LLM_MODEL
 | 담당자 | 역할 | 주 사용 폴더 (소유권) | 세부 작업 내용 |
 | --- | --- | --- | --- |
 | **최수빈 (팀원 1)** | 문서 수집 · 인프라 · 인증 | `backend/collector/`<br>`infra/` | - `backend/collector/auth/`: Google OAuth 로그인 · JWT (Plan B: 데모 계정)<br>- `backend/collector/ingest/`: Notion API · 단건 URL/PDF 수집 · 중복 차단<br>- `backend/collector/topic/`: 관심 토픽 자율 수집(뉴스·RSS·arXiv) · LLM 필터<br>- `backend/collector/models.py`: `Topic`, `SourceDocument`, `SourceVersion`, `SourceChunk`<br>- `backend/collector/views.py`: 원문 목록 · 스냅샷 조회 API<br>- `infra/`: Docker Compose(로컬/8GB 운영), Nginx HTTPS, DB 백업 |
-| **홍석진 (팀원 2)** | 핵심 백엔드 · 컴파일 · Dreaming | `backend/wiki/`<br>`backend/dags/`<br>`backend/seeds/`<br>`backend/config/` | - `backend/wiki/models.py`: `WikiSchema`, `WikiPage`, `WikiVersion`, `WikiCitation`, `WikiRelation`, `Proposal`, `Job` (Day 1 11개 모델 통합 마이그레이션 담당)<br>- `backend/wiki/schema/`: 프리셋 3종 · LLM 대화형 스키마<br>- `backend/wiki/compiler/`: 스키마 기반 LLM 컴파일 · 내부 링크<br>- `backend/wiki/validator/`: 출처 코드 검증 · `job_id` 폴링<br>- `backend/wiki/review/`: Proposal 수락/거절, Diff/롤백, 브리핑, 타임라인 API<br>- `backend/wiki/views.py`: 위키 CRUD · 직접 편집(`user_edited`) 보호<br>- `backend/dags/`: Dreaming · 토픽 수집 Airflow DAG (내부 HTTP 엔드포인트 호출 래퍼)<br>- `backend/seeds/`: 가상 원문·위키 시드 5건, 프리셋 스키마 3종<br>- `backend/config/`: Django `settings.py` · `urls.py` 머지 전담 |
+| **홍석진 (팀원 2)** | 핵심 백엔드 · 컴파일 · Dreaming | `backend/wiki/`<br>`backend/dags/`<br>`backend/seeds/`<br>`backend/config/` | - `backend/wiki/models.py`: `WikiSchema`, `WikiPage`, `WikiVersion`, `WikiCitation`, `WikiRelation`, `Proposal`, `Job` (Day 1 12개 모델 통합 마이그레이션 담당)<br>- `backend/wiki/schema/`: 프리셋 3종 · LLM 대화형 스키마<br>- `backend/wiki/compiler/`: 스키마 기반 LLM 컴파일 · 내부 링크<br>- `backend/wiki/validator/`: 출처 코드 검증 · `job_id` 폴링<br>- `backend/wiki/review/`: Proposal 수락/거절, Diff/롤백, 브리핑, 타임라인 API<br>- `backend/wiki/views.py`: 위키 CRUD · 직접 편집(`user_edited`) 보호<br>- `backend/dags/`: Dreaming · 토픽 수집 Airflow DAG (내부 HTTP 엔드포인트 호출 래퍼)<br>- `backend/seeds/`: 가상 원문·위키 시드 5건, 프리셋 스키마 3종<br>- `backend/config/`: Django `settings.py` · `urls.py` 머지 전담 |
 | **김혜현 (팀원 3)** | 프론트엔드 · ES · RAG 챗봇 | `frontend/`<br>`backend/search_rag/` | - `frontend/src/views/`: 3단 위키 워크스페이스(`WikiWorkspace.vue`), 타임라인(`Timeline.vue`)<br>- `frontend/src/components/`: 에디터, 출처 팝오버, 브리핑, Diff, Proposal, 챗봇 패널<br>- `frontend/src/mocks/`, `src/api/`: Day 1 예시 JSON Mock 및 API 연동<br>- `backend/search_rag/contracts.py`: `search_wiki`, `reindex_wiki_page` 공용 계약<br>- `backend/search_rag/models.py`: `ChatLog`<br>- `backend/search_rag/es_client.py`: ES Nori + `dense_vector` 섹션 색인/검색<br>- `backend/search_rag/chatbot.py`: 출처 기반 RAG 챗봇 API · 10문항 평가 |
 | **공동** | 계약 · 프로젝트 공용 설정 | `AGENTS.md`(`CLAUDE.md`), `README.md`<br>`docs/` (`docs/contracts/`)<br>`.env.example`, `.github/`<br>`backend/requirements.txt` | - Day 1 계약(API 예시 JSON, ES 매핑, 함수 시그니처)<br>- 기술·DB·요구사항 명세, 일정, 팀 컨벤션 문서 |
 
@@ -310,7 +310,7 @@ wikify/
 ├── docs/
 │   ├── proposal/               # [공동] 서비스 기획서 2~6절·부록 A (README 1절과 한 묶음)
 │   ├── PLAN.md                 # [공동] 마일스톤 · 역할별 MVP 계획 · 통합 체크포인트 · Plan B
-│   ├── WBS.md                  # [공동] T01~T27 · O01~O05 작업 목록 및 완료 기준
+│   ├── WBS.md                  # [공동] T01~T28 · O01~O05 작업 목록 및 완료 기준
 │   ├── SPEC.md                 # [공동] 요구사항 · 기능 · 테스트 + 아키텍처 · REST API · LLM 출력 · Dreaming 정책
 │   ├── DB_SPEC.md              # [공동] PostgreSQL 12개 테이블 스키마 명세
 │   ├── CONVENTIONS.md          # [공동] Git, 코드 스타일, API, DB 컨벤션

@@ -5,6 +5,19 @@ import uuid
 from django.db import models
 
 
+class ImmutableQuerySet(models.QuerySet):
+    """만든 뒤 바꾸지 않는 위키 이력 행(DB_SPEC 공통 규칙, §12).
+
+    인스턴스 save()의 가드를 비켜 가는 일괄 UPDATE·DELETE도 막는다.
+    """
+
+    def update(self, **kwargs):
+        raise ValueError(f"{self.model.__name__} rows are immutable and cannot be updated.")
+
+    def delete(self):
+        raise ValueError(f"{self.model.__name__} rows are immutable and cannot be deleted.")
+
+
 class WikiSchema(models.Model):
     class Mode(models.TextChoices):
         PRESET = "preset", "preset"
@@ -60,10 +73,15 @@ class WikiVersion(models.Model):
             ),
         ]
 
+    objects = ImmutableQuerySet.as_manager()
+
     def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
         if not self._state.adding or force_update or update_fields is not None:
             raise ValueError("WikiVersion is immutable and cannot be updated.")
         super().save(force_insert=True, using=using)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("WikiVersion is immutable and cannot be deleted.")
 
 
 class WikiCitation(models.Model):
@@ -72,6 +90,8 @@ class WikiCitation(models.Model):
     sentence_id = models.CharField(max_length=64)
     source_chunk = models.ForeignKey("collector.SourceChunk", on_delete=models.PROTECT)
     quote_text = models.TextField()
+
+    objects = ImmutableQuerySet.as_manager()
 
     class Meta:
         db_table = "wiki_citation"
@@ -87,6 +107,8 @@ class WikiRelation(models.Model):
     wiki_version = models.ForeignKey(WikiVersion, on_delete=models.PROTECT)
     target_page = models.ForeignKey(WikiPage, on_delete=models.PROTECT)
     relation_type = models.CharField(max_length=16, choices=RelationType.choices)
+
+    objects = ImmutableQuerySet.as_manager()
 
     class Meta:
         db_table = "wiki_relation"
@@ -146,3 +168,36 @@ class Job(models.Model):
 
     class Meta:
         db_table = "job"
+
+
+class LlmCredential(models.Model):
+    """사용자가 연결한 LLM 공급자 하나 (BYOK·구독 CLI, docs/DB_SPEC.md §13).
+
+    공급자마다 행이 최대 1개다. 기본·라이트 모델은 연결된 공급자 가운데 한 행씩이 맡는다
+    (`main_model`·`light_model`이 채워진 행). 키 원문은 저장하지 않고 Fernet 암호문만 둔다.
+    """
+
+    class Provider(models.TextChoices):
+        OPENAI = "openai", "openai"
+        ANTHROPIC = "anthropic", "anthropic"
+        GEMINI = "gemini", "gemini"
+        GMS = "gms", "gms"
+        CLAUDE_CLI = "claude_cli", "claude_cli"
+        CODEX_CLI = "codex_cli", "codex_cli"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=24, choices=Provider.choices, unique=True)
+    # 구독 CLI(claude_cli·codex_cli)는 키가 없어 NULL이다(로그인은 서버에 설치한 CLI가 가진다)
+    api_key_encrypted = models.TextField(null=True, blank=True)
+    key_hint = models.CharField(max_length=4, null=True, blank=True)
+    # 연결할 때 공급자의 모델 목록 API에서 불러온 채팅 모델.
+    # 목록 API가 없거나 실패하면 NULL(카탈로그)
+    listed_models = models.JSONField(null=True, blank=True)
+    # 이 연결이 기본·라이트 모델을 맡으면 그 모델. 전체에서 각각 한 행만 채운다
+    main_model = models.CharField(max_length=100, null=True, blank=True)
+    light_model = models.CharField(max_length=100, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "llm_credential"

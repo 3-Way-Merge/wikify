@@ -16,6 +16,7 @@ class _DownModel:
         raise openai.APIConnectionError(request=httpx.Request("POST", "https://llm.invalid"))
 
 
+@pytest.mark.django_db
 def test_provider_outage_becomes_service_unavailable(monkeypatch, settings):
     monkeypatch.setattr(llm, "init_chat_model", lambda *a, **k: _DownModel())
 

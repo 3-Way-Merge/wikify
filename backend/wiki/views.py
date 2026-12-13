@@ -4,12 +4,16 @@ from collections import defaultdict
 
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
 from rest_framework import generics, serializers, status
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from config.authentication import HasInternalToken, InternalTokenRequired
+from wiki import llm_settings
 from wiki.compiler.service import load_sources, start_compile
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.services import save_user_edit, start_dreaming
@@ -175,3 +179,81 @@ class DreamingRunView(APIView):
 
     def post(self, request):
         return accepted(start_dreaming())
+
+
+class LlmConnectRequestSerializer(serializers.Serializer):
+    # API 키는 공급자를 접두사로 정한다(wiki/credentials.py).
+    # 오류 문구에 입력값을 되돌려주지 않는다.
+    # 구독 요금제는 키 대신 subscription을 보낸다(둘 중 하나만)
+    api_key = serializers.CharField(write_only=True, required=False, max_length=512)
+    subscription = serializers.ChoiceField(
+        choices=["claude", "codex"],
+        required=False,
+        error_messages={"invalid_choice": "지원하지 않는 구독 요금제입니다."},
+    )
+
+    def validate(self, attrs):
+        if ("api_key" in attrs) == ("subscription" in attrs):
+            raise serializers.ValidationError("api_key와 subscription 중 하나만 보내세요.")
+        return attrs
+
+
+class LlmModelChoiceSerializer(serializers.Serializer):
+    provider = serializers.CharField(max_length=24)
+    model = serializers.CharField(max_length=100)
+
+
+class LlmSelectRequestSerializer(serializers.Serializer):
+    main = LlmModelChoiceSerializer(required=False)
+    light = LlmModelChoiceSerializer(required=False)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("main이나 light 중 하나는 보내야 합니다.")
+        return attrs
+
+
+class _LlmSettingsBase(APIView):
+    """내부 토큰은 받지 않는다(DAG가 키를 바꾸지 못하게). JSON만 받고 내보낸다."""
+
+    permission_classes = [IsAuthenticated]
+    renderer_classes = [JSONRenderer]
+    parser_classes = [JSONParser]
+
+
+class LlmSettingsView(_LlmSettingsBase):
+    """연결한 공급자 목록과 기본·라이트·임베딩 선택."""
+
+    http_method_names = ["get", "patch", "options"]
+
+    def get(self, request):
+        return Response(llm_settings.current())
+
+    # /api/docs/에서 본문을 넣어 시험할 수 있게 요청 형식을 알린다(FR-21: 화면 전까지 등록 경로)
+    @extend_schema(request=LlmSelectRequestSerializer)
+    def patch(self, request):
+        serializer = LlmSelectRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(llm_settings.select(**serializer.validated_data))
+
+
+class LlmProviderListView(_LlmSettingsBase):
+    """공급자 연결(BYOK). 같은 공급자는 교체한다."""
+
+    http_method_names = ["post", "options"]
+
+    @extend_schema(request=LlmConnectRequestSerializer)
+    def post(self, request):
+        serializer = LlmConnectRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if "subscription" in data:
+            return Response(llm_settings.connect_subscription(data["subscription"]))
+        return Response(llm_settings.connect(data["api_key"]))
+
+
+class LlmProviderDetailView(_LlmSettingsBase):
+    http_method_names = ["delete", "options"]
+
+    def delete(self, request, provider):
+        return Response(llm_settings.disconnect(provider))

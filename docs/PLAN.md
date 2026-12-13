@@ -10,7 +10,7 @@
 
 | 기간 | 단계 | 핵심 목표 및 체크포인트 |
 | --- | --- | --- |
-| **Day 1 (12/7)** | **계약 잠금** | Docker Compose 구동, 11개 DB 모델·`snake_case` 예시 JSON·시드 5건·`search_wiki`/`reindex_wiki_page` 계약·`AGENTS.md` 커밋 |
+| **Day 1 (12/7)** | **계약 잠금** | Docker Compose 구동, 12개 DB 모델·`snake_case` 예시 JSON·시드 5건·`search_wiki`/`reindex_wiki_page` 계약·`AGENTS.md` 커밋 |
 | **Day 2~5 (12/8~11)** | **MVP 1 (코어)** | Notion/URL 수집 → 프리셋 컴파일·출처 검증 → 3단 위키 뷰어·마크다운 에디터·출처 팝오버.<br>**12/11 저녁 1차 E2E 통합** |
 | **Day 6~10 (12/12~16)** | **MVP 2 (Dreaming·RAG)** | Google OAuth, Notion 증분 수집, Dreaming Airflow DAG(자동 보강 vs `Proposal`), 모닝 브리핑·Diff·대화형 스키마, ES 하이브리드 색인·검색, RAG 챗봇.<br>**12/16 저녁 2차 E2E 통합** |
 | **Day 11~12 (12/17~18)** | **MVP 3 (자율수집·배포)** | 토픽 자율 수집(뉴스/RSS/arXiv) + LLM 신규성 필터, 이슈 변천사 타임라인, 10문항 검색 평가(키워드 vs 벡터 vs 하이브리드), 8GB HTTPS 배포.<br>**12/18 저녁 기능 동결** |
@@ -27,7 +27,7 @@
 - **MVP 3**: `Topic` CRUD API, 뉴스/RSS/arXiv 정기 수집 + LLM 관련도·신규성 필터, 8GB 실서버 HTTPS 배포·DB 백업·배치 실패 알림.
 
 ### 홍석진 (팀원 2) · 핵심 백엔드 · 컴파일 · Dreaming (`wiki/`, `dags/`, `seeds/`, `config/`)
-- **Day 1**: `config/` 초기 세팅, 11개 모델 통합 마이그레이션, 가상 시드 원문 5건(초기 2·보강 1·충돌 1·노이즈 1) + 가상 위키 5건 + `api_examples.json` 커밋.
+- **Day 1**: `config/` 초기 세팅, 12개 모델 통합 마이그레이션, 가상 시드 원문 5건(초기 2·보강 1·충돌 1·노이즈 1) + 가상 위키 5건 + `api_examples.json` 커밋.
 - **MVP 1**: 공용 백엔드 기반(T28, 12/8에 먼저 병합), 프리셋 스키마 3종(`이슈 브리핑`, `논문 리서치`, `개념 위키`), LLM 컴파일 파이프라인(`USE_MOCK_LLM` 스위치 포함), 출처 코드 검증, `[[slug|표시제목]]` 내부 링크, `job_id` 폴링 및 `WikiPage` CRUD·`user_edited`·`409 Conflict` API.
 - **MVP 2**: Dreaming 증분 대조 로직(연동 전 `icontains` Mock 사용), Airflow HTTP 래퍼 DAG, `Proposal` 수락/거절·Diff·롤백·모닝 브리핑·대화형 스키마 API.
 - **MVP 3**: `WikiVersion` 이슈 변천사 타임라인 API, 자율 수집 → Dreaming 자동 연결, 시연용 골든 데이터 정제.

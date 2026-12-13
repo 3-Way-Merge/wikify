@@ -72,15 +72,19 @@ class LlmCompileResult(BaseModel):
         실패시키므로, 틀린 문서만 떼어 수리 대상으로 넘긴다."""
         if not isinstance(data, dict) or not isinstance(data.get("pages"), list):
             return data
-        valid, invalid = [], []
+        valid, invalid, seen = [], [], set()
         for raw in data["pages"]:
+            slug = raw.get("slug") if isinstance(raw, dict) else getattr(raw, "slug", None)
             try:
                 LlmPage.model_validate(raw)
                 valid.append(raw)
             except ValidationError as exc:
-                invalid.append(
-                    (raw, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()])
-                )
+                # 원래 순서는 여기서만 안다. 앞에 같은 slug가 있었던 오류 사본은 둘째이므로 버린다
+                if slug not in seen:
+                    errors = [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+                    invalid.append((raw, errors))
+            if isinstance(slug, str):
+                seen.add(slug)
         return {**data, "pages": valid, "invalid_pages": invalid}
 
 

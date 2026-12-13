@@ -6,7 +6,9 @@ import pytest
 from django.core.management import call_command
 from rest_framework.test import APIClient
 
+from collector.models import SourceDocument, SourceVersion
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
+from wiki.versions import citations_of, create_version, relations_of
 
 API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 RAG_ID = "00000006-0000-4000-8000-000000000001"
@@ -60,6 +62,21 @@ def test_compile_with_unknown_source_returns_400(api):
     assert response.status_code == 400
     assert response.json()["error_code"] == "INVALID"
     assert "source_document_ids" in response.json()["detail"]
+
+
+def test_compile_with_unknown_schema_or_chunkless_source_returns_400(api):
+    empty = SourceDocument.objects.create(source_type="text", external_id="empty", title="빈 원문")
+    SourceVersion.objects.create(document=empty, version_no=1, content_hash="0" * 64, body_md="")
+
+    unknown_schema = {"source_document_ids": DOC_IDS, "schema_id": RAG_ID}
+    chunkless = {"source_document_ids": [str(empty.id)], "schema_id": SCHEMA_ID}
+
+    for request, field in ((unknown_schema, "schema_id"), (chunkless, "source_document_ids")):
+        response = api.post("/api/wiki/compile/", request, format="json")
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "INVALID"
+        assert field in response.json()["detail"]
+    assert Job.objects.count() == 0
 
 
 def test_list_matches_contract_keys_and_counts_pending_proposals(api):
@@ -171,3 +188,51 @@ def test_compile_job_runs_to_success_and_is_polled(settings):
 
     assert job["status"] == "succeeded", job["error_message"]
     assert job["result_summary"]["pages_created"] == 2
+
+
+def test_put_accept_and_rollback_carry_relations_and_category(api):
+    page = WikiPage.objects.get(pk=RAG_ID)
+    v1 = WikiVersion.objects.get(wiki_page=page, version_no=1)
+    related = {(str(WikiPage.objects.get(slug="bm25").id), "contrasts")}
+    category = {"category": "검색"}
+    create_version(
+        page,
+        schema_id=v1.schema_id,
+        body_md=v1.body_md,
+        sentences=v1.sentences_json,
+        citations=list(citations_of(v1)),
+        relations=related,
+        metadata=category,
+        change_summary="관계 추가",
+        author_type="llm",
+    )
+    body = _rag_body().replace("덕분에 모델이", "덕분에 LLM이")
+    api.put(f"/api/wiki/pages/{RAG_ID}/", {"base_version_no": 2, "body_md": body}, format="json")
+    cited = WikiCitation.objects.filter(wiki_version=v1).first()
+    proposal = Proposal.objects.create(
+        wiki_page=page,
+        base_version=WikiVersion.objects.get(wiki_page=page, version_no=3),
+        reason="conflict",
+        candidate_json={
+            "before_text": "",
+            "after_text": "보강 문장이다.",
+            "citations": [
+                {"source_chunk_id": str(cited.source_chunk_id), "quote_text": cited.quote_text}
+            ],
+            "op": "add",
+            "sentence_id": None,
+            "section_title": None,
+            "change_summary": "보강",
+        },
+    )
+    api.post(f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json")
+    for version_no in (1, 2):
+        api.post(f"/api/wiki/pages/{RAG_ID}/rollback/", {"version_no": version_no}, format="json")
+
+    versions = WikiVersion.objects.filter(wiki_page=page, version_no__gte=3).order_by("version_no")
+    assert [(v.author_type, relations_of(v), v.metadata_json) for v in versions] == [
+        ("user", related, category),
+        ("proposal_accept", related, category),
+        ("rollback", set(), {}),
+        ("rollback", related, category),
+    ]

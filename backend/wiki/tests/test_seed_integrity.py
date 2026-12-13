@@ -75,9 +75,8 @@ def test_build_fixture_is_deterministic_and_matches_committed_demo(tmp_path):
         )
     assert outputs[0].read_bytes() == outputs[1].read_bytes()
     assert outputs[0].read_bytes() == (SEEDS_DIR / "demo.json").read_bytes()
-    assert (outputs[0].parent / "dreaming.json").read_bytes() == (
-        SEEDS_DIR / "dreaming.json"
-    ).read_bytes()
+    for name in ("dreaming.json", "demo_sources.json"):
+        assert (outputs[0].parent / name).read_bytes() == (SEEDS_DIR / name).read_bytes()
 
 
 @pytest.mark.django_db

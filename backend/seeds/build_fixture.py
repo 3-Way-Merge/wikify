@@ -2,6 +2,7 @@
 
 - demo.json: 사용자·프리셋 스키마·초기 원문 2건·위키 5건
 - dreaming.json: Dreaming 시연 때 "밤사이 수집된" 원문 3건(보강·충돌·노이즈)
+- demo_sources.json: demo.json에서 위키만 뺀 것(빈 위키에서 컴파일하는 시연 대본·녹화 재생용)
 """
 
 import hashlib
@@ -18,6 +19,8 @@ MANIFEST_PATH = SEEDS_DIR / "manifest.json"
 SCHEMAS_PATH = SEEDS_DIR / "schemas.json"
 DEFAULT_OUTPUT_PATH = SEEDS_DIR / "demo.json"
 DREAMING_OUTPUT_PATH = SEEDS_DIR / "dreaming.json"
+SOURCES_ONLY_OUTPUT_PATH = SEEDS_DIR / "demo_sources.json"
+WIKI_MODELS = {"wiki.wikipage", "wiki.wikiversion", "wiki.wikicitation", "wiki.wikirelation"}
 # 토픽 수집 DAG가 도는 시각(UTC 17:00 = KST 02:00). 그날 밤 Dreaming(KST 03:00)의 입력이 된다
 DREAMING_COLLECTED_AT = "2026-12-07T17:00:00Z"
 
@@ -247,7 +250,7 @@ def _write(path: Path, records: list[dict[str, Any]]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    """인자로 demo.json 출력 경로를 받을 수 있다. dreaming.json은 같은 폴더에 쓴다."""
+    """인자로 demo.json 출력 경로를 받을 수 있다. 나머지 fixture는 같은 폴더에 쓴다."""
     output_path = Path(argv[1]) if len(argv) > 1 else DEFAULT_OUTPUT_PATH
     try:
         records = build_fixture()
@@ -256,6 +259,8 @@ def main(argv: list[str]) -> int:
         return 1
     _write(output_path, records)
     _write(output_path.with_name(DREAMING_OUTPUT_PATH.name), build_dreaming_fixture())
+    sources_only = [r for r in records if r["model"] not in WIKI_MODELS]
+    _write(output_path.with_name(SOURCES_ONLY_OUTPUT_PATH.name), sources_only)
     return 0
 
 

@@ -49,6 +49,21 @@ def test_succeeded_job_is_returned_by_jobs_endpoint(settings):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_job_is_running_with_started_at_while_func_runs():
+    seen = []
+
+    def work():
+        seen.append(Job.objects.get(input_hash="f" * 64))
+
+    job = start_job("collect", "f" * 64, work)
+    finished = _wait_until_finished(job.pk)
+
+    assert job.status == Job.Status.QUEUED and job.started_at is None
+    assert seen[0].status == Job.Status.RUNNING and seen[0].started_at is not None
+    assert finished.status == Job.Status.SUCCEEDED and finished.started_at == seen[0].started_at
+
+
+@pytest.mark.django_db(transaction=True)
 def test_failed_job_records_generic_error_without_exception_text(caplog):
     def boom():
         raise RuntimeError("secret-xyz")
