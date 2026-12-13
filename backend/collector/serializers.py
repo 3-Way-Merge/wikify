@@ -20,7 +20,8 @@ class UploadSourceRequestSerializer(serializers.Serializer):
     source_type = serializers.ChoiceField(choices=["url", "text", "pdf"])
     title = serializers.CharField(required=False, allow_blank=False, max_length=500)
     url = serializers.CharField(required=False, allow_blank=False, max_length=2048)
-    text = serializers.CharField(required=False, allow_blank=False)
+    # content_hash는 임의 trim 없이 계산하므로(DB_SPEC §3) 앞뒤 공백도 본문으로 받는다
+    text = serializers.CharField(required=False, allow_blank=False, trim_whitespace=False)
     file = serializers.FileField(required=False)
 
     def validate(self, attrs: dict) -> dict:

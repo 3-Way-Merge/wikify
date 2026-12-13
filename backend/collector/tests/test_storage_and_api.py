@@ -192,6 +192,26 @@ def test_upload_text_blocks_duplicate_across_crlf_and_lf():
 
 @override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
 @pytest.mark.django_db(transaction=True)
+def test_upload_text_keeps_leading_and_trailing_whitespace():
+    client = APIClient()
+    for text in ("본문", "  본문\n"):
+        response = client.post(
+            "/api/sources/upload/",
+            {"source_type": "text", "title": "공백", "text": text},
+            format="json",
+        )
+        # content_hash는 임의 trim 없이 계산하므로 앞뒤 공백만 달라도 다른 원문이다(409 아님)
+        assert response.status_code == 202
+        assert _wait_job(response.json()["job_id"]).status == Job.Status.SUCCEEDED
+
+    assert set(SourceVersion.objects.values_list("content_hash", flat=True)) == {
+        compute_content_hash("본문"),
+        compute_content_hash("  본문\n"),
+    }
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
 def test_upload_url_creates_immutable_v2_on_content_change(monkeypatch):
     pages = {
         "v1": b"<html><body><article><p>Initial article body</p></article></body></html>",

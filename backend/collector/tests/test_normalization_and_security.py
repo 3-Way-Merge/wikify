@@ -108,7 +108,7 @@ def test_validate_outbound_url_blocks_ssrf_targets(url, resolved_ips):
 
 def test_safe_fetch_bytes_blocks_redirect_to_private_ip():
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "public.example.com":
+        if request.headers["host"] == "public.example.com":
             return httpx.Response(302, headers={"location": "http://127.0.0.1/admin"})
         return httpx.Response(200, content=b"should-not-reach")
 
@@ -164,6 +164,127 @@ def test_safe_fetch_bytes_raises_fetch_error_on_upstream_500():
                 deadline_seconds=5.0,
                 client=client,
                 resolver=lambda _h, _p: ["93.184.216.34"],
+            )
+    finally:
+        client.close()
+
+
+def test_safe_fetch_bytes_connects_to_the_address_it_checked():
+    seen: list[tuple] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.url.host,
+                request.url.port,
+                request.headers["host"],
+                request.extensions.get("sni_hostname"),
+            )
+        )
+        return httpx.Response(200, content=b"ok", headers={"content-type": "text/plain"})
+
+    # 두 번째로 물으면 내부 주소를 주는 DNS(rebinding). 검증한 주소로 연결해야 한다
+    answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    try:
+        resource = safe_fetch_bytes(
+            "https://public.example.com:8443/a",
+            max_bytes=1024,
+            deadline_seconds=5.0,
+            client=client,
+            resolver=lambda _h, _p: next(answers),
+        )
+    finally:
+        client.close()
+
+    # Host 헤더와 TLS 인증서 검증(SNI)은 원래 호스트 이름으로 한다
+    assert seen == [("93.184.216.34", 8443, "public.example.com:8443", "public.example.com")]
+    assert resource.url == "https://public.example.com:8443/a"
+
+
+@pytest.mark.parametrize("parse", [normalize_url, parse_notion_page_id, validate_outbound_url])
+def test_broken_ipv6_url_is_an_input_error(parse):
+    with pytest.raises(InvalidSourceInputError):
+        parse("https://[::1")
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://a]b/",  # httpx는 받아들이지만 urljoin(urlsplit)은 ValueError를 내는 주소
+        "javascript:alert(1)",  # httpx가 다음 요청을 만들다 InvalidURL을 내는 주소
+        "http://xn--a.com/",  # httpx가 IDNA 오류를 내는 주소
+    ],
+)
+def test_safe_fetch_bytes_rejects_broken_redirect_location(location):
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(302, headers={"location": location})
+        ),
+        follow_redirects=False,
+    )
+    try:
+        with pytest.raises(SourceFetchError):
+            safe_fetch_bytes(
+                "https://public.example.com/start",
+                max_bytes=1024,
+                deadline_seconds=5.0,
+                client=client,
+                resolver=lambda _h, _p: ["93.184.216.34"],
+            )
+    finally:
+        client.close()
+
+
+def test_validate_outbound_url_resolves_the_name_the_request_uses():
+    asked: list[str] = []
+
+    def resolver(host: str, _port: int) -> list[str]:
+        asked.append(host)
+        return ["93.184.216.34"]
+
+    validate_outbound_url("https://straße.de/", resolver=resolver)
+
+    # Host·SNI로 보내는 IDNA2008 이름(xn--strae-oqa.de)과 같은 이름으로 주소를 확인한다
+    assert asked == ["xn--strae-oqa.de"]
+
+
+@pytest.mark.parametrize("url", ["http://a..example.com/", f"http://{'a' * 64}.example.com/"])
+def test_malformed_host_label_is_an_input_error(url):
+    # 기본 resolver가 IDNA 인코딩에서 내는 UnicodeError가 500으로 새지 않는다
+    with pytest.raises(InvalidSourceInputError):
+        validate_outbound_url(url)
+
+
+def test_safe_fetch_bytes_tries_the_next_checked_address_when_one_is_unreachable():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if ":" in request.url.host:  # IPv6 경로가 없는 컨테이너
+            raise httpx.ConnectError("Network is unreachable", request=request)
+        return httpx.Response(200, content=b"ok", headers={"content-type": "text/plain"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    try:
+        resource = safe_fetch_bytes(
+            "https://public.example.com/a",
+            max_bytes=1024,
+            deadline_seconds=5.0,
+            client=client,
+            resolver=lambda _h, _p: ["2606:2800:21f:cb07:6820:80da:af6b:8b2c", "93.184.216.34"],
+        )
+        assert resource.content == b"ok"
+        assert seen == ["2606:2800:21f:cb07:6820:80da:af6b:8b2c", "93.184.216.34"]
+
+        # 모든 주소가 닿지 않으면 502 SourceFetchError
+        with pytest.raises(SourceFetchError):
+            safe_fetch_bytes(
+                "https://public.example.com/a",
+                max_bytes=1024,
+                deadline_seconds=5.0,
+                client=client,
+                resolver=lambda _h, _p: ["2606:2800:21f:cb07:6820:80da:af6b:8b2c"],
             )
     finally:
         client.close()

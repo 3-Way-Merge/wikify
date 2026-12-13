@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from collector.exceptions import InvalidSourceInputError
 
@@ -33,13 +33,21 @@ def compute_job_input_hash(*parts: str) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
+def split_url(raw_url: str) -> SplitResult:
+    """urlsplit이 깨진 IPv6 주소(`http://[::1`) 등에서 내는 ValueError를 400 입력 오류로 바꾼다."""
+    try:
+        return urlsplit(raw_url)
+    except ValueError as exc:
+        raise InvalidSourceInputError("URL 형식이 올바르지 않습니다.") from exc
+
+
 def normalize_url(raw_url: str) -> str:
     """외부 URL을 정규화하고 길이(255자 이하)·스킴·호스트를 검증한다."""
     candidate = raw_url.strip()
     if not candidate:
         raise InvalidSourceInputError("URL은 비어 있을 수 없습니다.")
 
-    parsed = urlsplit(candidate)
+    parsed = split_url(candidate)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         raise InvalidSourceInputError("http 또는 https URL만 지원합니다.")
@@ -95,7 +103,7 @@ def parse_notion_page_id(page_url: str) -> tuple[str, str]:
     if not candidate:
         raise InvalidSourceInputError("Notion 페이지 URL은 비어 있을 수 없습니다.")
 
-    parsed = urlsplit(candidate)
+    parsed = split_url(candidate)
     if parsed.scheme.lower() != "https":
         raise InvalidSourceInputError("Notion 페이지 URL은 https 형식이어야 합니다.")
     if parsed.username or parsed.password:
