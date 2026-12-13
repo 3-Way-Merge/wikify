@@ -23,6 +23,10 @@ EXPECTED_ENDPOINTS = [
     "POST /api/schemas/chat/",
     "POST /api/wiki/compile/",
     "GET /api/jobs/{job_id}/",
+    "GET /api/llm-settings/",
+    "PATCH /api/llm-settings/",
+    "POST /api/llm-settings/providers/",
+    "DELETE /api/llm-settings/providers/{provider}/",
     "GET /api/wiki/pages/",
     "GET /api/wiki/pages/{page_id}/",
     "PUT /api/wiki/pages/{page_id}/",
@@ -104,7 +108,7 @@ def test_link_check_rejects_malformed_links(text):
 
 
 def test_api_examples_has_exactly_spec_endpoints():
-    assert len(EXPECTED_ENDPOINTS) == 25
+    assert len(EXPECTED_ENDPOINTS) == 29
     assert sorted(_load()) == sorted(EXPECTED_ENDPOINTS)
 
 

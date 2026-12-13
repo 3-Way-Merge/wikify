@@ -264,7 +264,7 @@ flowchart TB
     GEEK["GeekNews 피드<br/>rss 채널 · 요약"]
   end
 
-  subgraph AI["AI API · LLM_PROVIDER"]
+  subgraph AI["AI API · LLM_API_KEY"]
     LLM["메인 LLM<br/>LLM_MODEL"]
     LIGHT["경량 LLM<br/>LLM_LIGHT_MODEL"]
     EMB["임베딩<br/>EMBEDDING_MODEL"]

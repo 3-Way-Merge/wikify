@@ -55,8 +55,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$API/wiki/pages/$PAGE/" -H 'Con
 | `USE_MOCK_LLM` | `true`면 LLM 대신 녹화 재생 → 기계적 Mock | 테스트는 항상 `true` |
 | `DEV_BYPASS_AUTH` | `true`면 `demo@local`로 인증 | MVP 1 로컬 |
 | `INTERNAL_API_TOKEN` | DAG가 내부 엔드포인트·Job 조회에 쓰는 토큰. 비면 내부 엔드포인트는 항상 `401` | 운영은 강한 값으로 |
-| `LLM_PROVIDER`·`LLM_MODEL`·`LLM_LIGHT_MODEL`·`LLM_API_KEY` | LangChain `init_chat_model` 공급자·모델·키(LLM 호출 전용) | `.env.example`: `anthropic`·`claude-sonnet-5-5`·`claude-haiku-5-5`, 키는 빈 값 |
-| `EMBEDDING_PROVIDER`·`EMBEDDING_MODEL`·`EMBEDDING_DIM`·`EMBEDDING_API_KEY` | 임베딩 공급자·모델·차원·전용 키(PR #22). 임베딩을 못 만들면 `search_rag`가 키워드 검색으로 내려감(`docs/SPEC.md` §5) | `google_genai`·`gemini-embedding-2`·`768`·빈 값 |
+| `LLM_API_KEY` | 서버 기본 키 하나. 공급자·주소·임베딩 가능 여부는 키 접두사로 정함(`S16` GMS, `sk-ant-` Anthropic, `AIza` Gemini, `sk-proj-` OpenAI). 사용자가 `/api/llm-settings/`에서 공급자를 연결하면 그쪽이 우선(PR #34) | `replace-me` |
+| `LLM_MODEL`·`LLM_LIGHT_MODEL`·`EMBEDDING_MODEL`·`EMBEDDING_DIM` | 모델 이름만 고름(비우면 공급자 기본값). 임베딩을 못 만드는 키면 `search_rag`가 키워드 검색으로 내려감(`docs/SPEC.md` §5) | 빈 값·`768` |
 | `DJANGO_BEHIND_HTTPS_PROXY`·`CSRF_TRUSTED_ORIGINS` | Nginx HTTPS 뒤 절대 URL·CSRF (PR #16) | `false`·빈 값 |
 | `ALERT_WEBHOOK_URL` | DAG 실패 알림 웹훅 (PR #18) | 빈 값(알림 안 함) |
 
@@ -67,6 +67,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$API/wiki/pages/$PAGE/" -H 'Con
 | #9 → #10 → #11 → #12 → #13 → #14 | 컴파일·위키 API·버전·Dreaming·검수·타임라인 (스택) | 병합 |
 | #15~#23, #25 | 기획서, 운영 settings, 시연 데이터·재색인 명령, 배치 실패 알림, 녹화 Mock, 인계 노트, 503, LLM·임베딩 키 분리, 실제 LLM 녹화 4건, 문서 윤문 | 병합 |
 | #26 | `config/urls.py`에 `include("collector.urls")` | 승인. 최수빈 #24 위에 쌓아 #24 병합을 기다림 |
+| #27~#33 | 상태·예시 정정, IT01 스모크 키트, 명세 테스트 보강, 검색 ADR, GMS 게이트웨이, 점검 결함 수정, ADR 보완안 | 병합 |
+| #34 → #35 | BYOK 다중 연결과 모델 선택, 구독 CLI 래퍼 (스택) | 승인. 병합 대기 |
+| #36 | #24 리뷰의 BLOCKER·FOLLOWUP 수정 제안(collector) | 승인. 최수빈 검토 대기, #24 위에 쌓음 |
 
 - 스택 PR은 앞 PR이 병합되면 GitHub이 다음 PR의 base를 바꿉니다. 리뷰 반영은 결함이 생긴 브랜치에서 고친 뒤 위로 merge해 전파했습니다(force-push 없음).
 - 다른 세션의 독립 리뷰가 #9~#13에서 BLOCKER 14건을 지적했고 모두 반영했습니다. #14는 승인됐습니다. 각 PR 댓글에 항목별 대응이 있습니다.

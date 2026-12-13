@@ -84,7 +84,7 @@
       }
     }
     ```
-  - 주요 에러 코드 예시: `UNAUTHORIZED` (401), `NOTION_AUTH_ERROR` (502/400), `DUPLICATE_SOURCE` (409), `VERSION_CONFLICT` (409), `PROPOSAL_NOT_PENDING` (409), `CITATION_VERIFICATION_FAILED` (422), `LLM_OUTPUT_INVALID` (502), `SERVICE_UNAVAILABLE` (503)
+  - 주요 에러 코드 예시: `UNAUTHORIZED` (401), `NOTION_AUTH_ERROR` (502/400), `DUPLICATE_SOURCE` (409), `VERSION_CONFLICT` (409), `PROPOSAL_NOT_PENDING` (409), `CITATION_VERIFICATION_FAILED` (422), `LLM_OUTPUT_INVALID` (502), `LLM_KEY_INVALID` (400, 등록한 LLM 키·모델을 공급자가 거부하거나 키를 복호화할 수 없음), `SERVICE_UNAVAILABLE` (503)
   - **구성요소 장애**: 검색 서버(Elasticsearch)나 외부 AI API에 연결할 수 없거나(연결 실패·시간 초과) 그쪽이 요청을 받지 못하면(요청 한도·서버 오류·과부하) 동기 API는 `503`, `error_code` `SERVICE_UNAVAILABLE`, `message` `검색 서버나 외부 AI 서비스에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.`, `detail` `{}`를 돌려줍니다. 이미 `202`를 돌려준 비동기 Job은 `failed`가 되고 `error_message`에 `SERVICE_UNAVAILABLE: <같은 문구>`를 남깁니다. 예외 클래스는 `config.exceptions.ServiceUnavailable`이며 세 앱이 함께 씁니다(LLM 호출은 `backend/wiki/llm.py`가 변환). 저장 직후 재색인처럼 응답과 분리된 best-effort 호출의 장애는 `503`으로 바꾸지 않고 로그만 남깁니다.
 - **에러 응답 변환 규칙** (`backend/config/exceptions.py`의 `api_exception_handler`, `settings.py`가 연결): DRF가 처리하는 예외를 위 형식으로 바꿉니다.
   - 먼저 DRF와 같은 방식으로 Django의 `Http404`는 `NotFound`로, Django의 `PermissionDenied`는 DRF의 `PermissionDenied`로 바꿉니다. `get_object_or_404`가 내는 예외가 이 경로입니다.
@@ -95,6 +95,6 @@
   - **처리되지 않은 예외**: DRF가 처리하지 않는 예외는 `500`, `error_code` `INTERNAL_ERROR`, `message` `서버 오류가 발생했습니다.`, `detail` `{}`로 바꿉니다. 예외 문구는 응답에 넣지 않고 서버 로그에만 남깁니다.
 
 ### 시간 · 식별자 · DB 규칙
-- **PK**: PostgreSQL 전 테이블 `UUID` 사용 (총 12개 테이블)
+- **PK**: PostgreSQL 전 테이블 `UUID` 사용 (총 13개 테이블)
 - **시간**: DB(`TIMESTAMPTZ`) 및 API(ISO 8601 UTC, 예: `2026-12-07T09:00:00Z`)는 UTC 기준, 프론트엔드 렌더링 시 KST로 변환
 - **불변 테이블**: `source_version`, `wiki_version`은 수정(`UPDATE`) 금지, 변경 시 항상 새 `version_no` 레코드 생성

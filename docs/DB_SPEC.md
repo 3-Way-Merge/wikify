@@ -1,7 +1,7 @@
 # DB 명세서 (`docs/DB_SPEC.md`)
 
 > 원본 산출물: `docs/LLM_Wiki_프로젝트산출물_12월20일계획_v2.xlsx` (`6. DB모델링`, `7. DB명세서` 기준)
-> 단일 진실 공급원(SoT)인 PostgreSQL 16의 **총 12개 테이블** 명세입니다. 모델은 앱별로 나눠 둡니다(`docs/SPEC.md` §6.1): 1~4번은 `backend/collector/models.py`, 5~10번과 12번은 `backend/wiki/models.py`, 11번은 `backend/search_rag/models.py`. Day 1(T02)의 최초 작성과 통합 마이그레이션은 홍석진(팀원 2)이 수행합니다.
+> 단일 진실 공급원(SoT)인 PostgreSQL 16의 **총 13개 테이블** 명세입니다. 모델은 앱별로 나눠 둡니다(`docs/SPEC.md` §6.1): 1~4번은 `backend/collector/models.py`, 5~10번과 12·13번은 `backend/wiki/models.py`, 11번은 `backend/search_rag/models.py`. Day 1(T02)의 최초 작성과 통합 마이그레이션은 홍석진(팀원 2)이 수행합니다.
 
 ## 공통 DB 규칙
 - **PK**: 전 테이블 `UUID`
@@ -112,7 +112,7 @@
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `reindex`, `topic` |
 | `input_hash` | `VARCHAR(64)` | NO | - | 입력·규칙·모델 기반 중복 방지 키 |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
-| `result_summary` | `JSONB` | YES | - | 읽은 원문 수, 보강 수, 제안 수 집계 (모닝 브리핑 데이터 소스). 수집: `{"documents_collected", "versions_created", "source_document_ids"}`, 컴파일: `{"sources_read", "pages_created", "pages_updated", "wiki_page_ids", "failed_pages", "schema_id"}` (`wiki_page_ids`는 이번 결과 문서 전체, `failed_pages`는 `[{"slug", "error_code"}]`), Dreaming: `{"sources_read", "pages_created", "pages_updated", "proposals_created", "source_version_ids", "failed_source_version_ids", "wiki_version_ids", "schema_id"}` (`source_version_ids`는 처리를 마친 원문 버전, `wiki_version_ids`는 자동 반영으로 만든 버전) |
+| `result_summary` | `JSONB` | YES | - | 읽은 원문 수, 보강 수, 제안 수 집계 (모닝 브리핑 데이터 소스). 수집: `{"documents_collected", "versions_created", "source_document_ids"}`, 컴파일: `{"sources_read", "pages_created", "pages_updated", "wiki_page_ids", "failed_pages", "schema_id"}` (`wiki_page_ids`는 이번 결과 문서 전체, `failed_pages`는 `[{"slug", "error_code"}]`), Dreaming: `{"sources_read", "pages_created", "pages_updated", "proposals_created", "source_version_ids", "failed_source_version_ids", "wiki_version_ids", "schema_id"}` (`source_version_ids`는 처리를 마친 원문 버전, `wiki_version_ids`는 자동 반영으로 만든 버전), 재색인: `{"reindexed", "failed", "embedding_model"}` (`failed`는 `"slug: 예외 종류"` 문자열 배열, `embedding_model`은 색인에 쓴 임베딩 모델 또는 `null`) |
 | `error_message` | `TEXT` | YES | - | 실패 사유 코드·설명 (**토큰 등 자격정보 절대 제외**) |
 | `started_at` | `TIMESTAMPTZ` | YES | - | 작업 시작 시각 (UTC) |
 | `finished_at` | `TIMESTAMPTZ` | YES | - | 작업 종료 시각 (UTC) |
@@ -138,3 +138,18 @@
 | `wiki_version_id` | `UUID` | NO | FK | `wiki_version.id` (관계를 가진 문서의 버전) |
 | `target_page_id` | `UUID` | NO | FK | `wiki_page.id` (관계가 가리키는 문서) |
 | `relation_type` | `VARCHAR(16)` | NO | - | `broader`, `prerequisite`, `contrasts` · `UNIQUE(wiki_version_id, target_page_id, relation_type)` |
+
+## 13. `llm_credential` *(사용자가 연결한 LLM 공급자 · BYOK)*
+사용자가 연결한 LLM 공급자 하나가 한 행입니다(FR-21, `docs/SPEC.md` §5·§7.2, ADR 0002). 공급자마다 최대 1행이고, 같은 공급자를 다시 연결하면 키만 바꿉니다. 기본·라이트 모델은 연결 가운데 한 행씩이 맡습니다(`main_model`·`light_model`이 채워진 행이 전체에서 각각 하나). 연결·해제·모델 선택은 advisory lock(`llm_credential`) 안에서 합니다. 행이 없으면 서버 env(`LLM_API_KEY`)를 씁니다. 임베딩 모델은 저장하지 않고 연결된 공급자에서 정합니다(`backend/wiki/credentials.py`).
+
+| 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | NO | PK | 연결 ID |
+| `provider` | `VARCHAR(24)` | NO | UNIQUE | `openai`, `anthropic`, `gemini`, `gms` |
+| `api_key_encrypted` | `TEXT` | NO | - | `FERNET_KEY`로 암호화한 키. 원문은 저장하지 않고, 이 값은 어떤 API 응답·로그·Job에도 내보내지 않음 |
+| `key_hint` | `VARCHAR(4)` | YES | - | 화면 표시용 끝 4자. 16자 미만 키는 `NULL` (자격 정보로 취급하지 않는 마스킹 값) |
+| `listed_models` | `JSONB` | YES | - | 연결할 때 공급자의 모델 목록 API에서 불러온 채팅 모델 이름 배열. 목록 API가 없거나(GMS) 실패하면 `NULL`이고 코드 카탈로그를 씀 |
+| `main_model` | `VARCHAR(100)` | YES | - | 이 연결이 기본 모델을 맡으면 그 모델. 전체에서 한 행만 채움 |
+| `light_model` | `VARCHAR(100)` | YES | - | 이 연결이 라이트 모델을 맡으면 그 모델. 전체에서 한 행만 채움 |
+| `created_at` | `TIMESTAMPTZ` | NO | - | 연결 시각 (UTC). 기본·라이트를 넘길 때 먼저 연결한 순서로 씀 |
+| `updated_at` | `TIMESTAMPTZ` | NO | - | 마지막 변경(키 교체·모델 선택) 시각 (UTC) |

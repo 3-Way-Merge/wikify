@@ -85,6 +85,25 @@ def relations_of(version: WikiVersion) -> set[tuple[str, str]]:
     return {(str(t), r) for t, r in rows.values_list("target_page_id", "relation_type")}
 
 
+def reindex_all() -> dict:
+    """모든 문서를 다시 색인한다(`reindex_wiki` 명령, 임베딩 변경 Job).
+
+    `reindex_wiki_page` 구현이 없으면 NotImplementedError를 그대로 올린다.
+    """
+    done, failed = 0, []
+    for page_id, slug in WikiPage.objects.order_by("slug").values_list("id", "slug"):
+        try:
+            contracts.reindex_wiki_page(str(page_id))
+        except NotImplementedError:
+            raise
+        except Exception as exc:
+            # 예외 문구에는 자격 정보가 섞일 수 있어 종류만 남긴다
+            failed.append(f"{slug}: {type(exc).__name__}")
+        else:
+            done += 1
+    return {"reindexed": done, "failed": failed}
+
+
 def _reindex(page_id) -> None:
     # PostgreSQL이 SoT라 색인 실패로 저장을 되돌리지 않는다. 콜백 예외는 응답을 500으로 만든다
     try:

@@ -183,7 +183,7 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 
 **1.6.3 비용·일정 타당성**
 
-AI API 호출 (모델은 `.env.example` 기준 `LLM_PROVIDER=anthropic`, `LLM_MODEL`=`claude-sonnet-5-5`, `LLM_LIGHT_MODEL`=`claude-haiku-5-5`, `EMBEDDING_PROVIDER=google_genai`, `EMBEDDING_MODEL`=`gemini-embedding-2`(768차원) [확인]. 하루 추정의 기준 → 4절(4.5))
+AI API 호출 (추정 기준 모델: 메인 `claude-sonnet-5-5`, 경량 `claude-haiku-5-5`, 임베딩 `gemini-embedding-2`(768차원). 서버 키는 `LLM_API_KEY` 하나이고 공급자는 키 접두사로 정하며, 모델은 `LLM_MODEL`·`LLM_LIGHT_MODEL`·`EMBEDDING_MODEL`로 고른다 [확인: PR #34]. 하루 추정의 기준 → 4절(4.5))
 
 | 처리 단위 | 모델 | 호출 수 | 근거 |
 | --- | --- | --- | --- |

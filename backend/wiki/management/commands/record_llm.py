@@ -10,17 +10,18 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from collector.models import SourceChunk, SourceVersion
-from wiki import llm
+from wiki import credentials, llm
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import LlmCompileResult, LlmDreamingResult
 from wiki.compiler.service import check_pages, load_sources
+from wiki.errors import LlmKeyInvalid
 from wiki.models import WikiPage, WikiSchema
 from wiki.services import _check_dreaming, new_page_schema
 from wiki.versions import current_version
 
 
 class Command(BaseCommand):
-    help = "실제 LLM 출력을 검증해 녹화한다 (USE_MOCK_LLM=false, LLM_API_KEY 필요, 유료 호출 1회)."
+    help = "실제 LLM 출력을 검증해 녹화한다 (USE_MOCK_LLM=false, LLM 키 필요, 유료 호출 1회)."
 
     def add_arguments(self, parser):
         parser.add_argument("kind", choices=["compile", "dreaming"])
@@ -31,8 +32,15 @@ class Command(BaseCommand):
         parser.add_argument("--candidates", nargs="*", default=[], help="dreaming: 후보 slug")
 
     def handle(self, *args, kind, name, **options):
-        if settings.USE_MOCK_LLM or not settings.LLM_API_KEY:
-            raise CommandError("USE_MOCK_LLM=false와 LLM_API_KEY가 있어야 녹화할 수 있습니다.")
+        # 등록 키(BYOK)가 있으면 그 키로, 없으면 LLM_API_KEY로 호출한다(wiki.credentials)
+        try:
+            ready = not settings.USE_MOCK_LLM and credentials.chat_config().api_key
+        except LlmKeyInvalid:
+            ready = False
+        if not ready:
+            raise CommandError(
+                "USE_MOCK_LLM=false와 LLM 키(등록 키 또는 LLM_API_KEY)가 있어야 녹화할 수 있습니다."
+            )
         pages = list(WikiPage.objects.order_by("title", "id"))
         if kind == "compile":
             sources = load_sources(options["documents"])

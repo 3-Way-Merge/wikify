@@ -180,7 +180,7 @@ def test_dreaming_recording_is_not_replayed_when_target_sentence_differs(seeded,
 
 def test_record_llm_dreaming_saves_target_texts(seeded, recordings, settings, monkeypatch):
     settings.USE_MOCK_LLM = False
-    settings.LLM_API_KEY = "test-key"
+    settings.LLM_API_KEY = "sk-ant-test-key"
     version = _add_source("04-conflict-chunk-size.md")
     quote = version.sourcechunk_set.get(ordinal=2).body_text.split(". ")[0] + "."
     op = {"op": "replace", "sentence_id": "s1", "section_title": None, "text": "바뀐 문장."}
@@ -213,7 +213,7 @@ def test_record_llm_dreaming_saves_target_texts(seeded, recordings, settings, mo
 
 def test_record_llm_saves_only_verified_output(seeded, recordings, settings, monkeypatch):
     settings.USE_MOCK_LLM = False
-    settings.LLM_API_KEY = "test-key"
+    settings.LLM_API_KEY = "sk-ant-test-key"
     good = mock.compile_result(load_sources(DOC_IDS), {"sections": ["개요"]})
     monkeypatch.setattr(llm, "invoke_structured", lambda messages, schema: good)
 
@@ -236,5 +236,5 @@ def test_record_llm_saves_only_verified_output(seeded, recordings, settings, mon
 
 
 def test_record_llm_refuses_mock_mode(db):
-    with pytest.raises(CommandError, match="LLM_API_KEY"):
+    with pytest.raises(CommandError, match="LLM 키"):
         call_command("record_llm", "compile", "--name", "x")

@@ -9,7 +9,7 @@ from django.db.models import Max
 from pydantic import ValidationError
 
 from collector.models import SourceChunk, SourceDocument, SourceVersion
-from wiki import llm
+from wiki import credentials, llm
 from wiki.compiler import mock, prompt
 from wiki.compiler.links import link_titles, title_terms
 from wiki.compiler.output import CompileOutput, LlmCompileResult
@@ -33,7 +33,7 @@ def start_compile(source_document_ids, schema_id) -> Job:
     schema_id = str(schema_id)
     latest = SourceVersion.objects.filter(document_id__in=document_ids).values_list("document_id")
     versions = sorted(f"{d}:{n}" for d, n in latest.annotate(n=Max("version_no")))
-    key = [schema_id, versions, settings.LLM_PROVIDER, settings.LLM_MODEL, settings.USE_MOCK_LLM]
+    key = [schema_id, versions, *credentials.chat_identity(), settings.USE_MOCK_LLM]
     input_hash = hashlib.sha256(json.dumps(key).encode()).hexdigest()
     return start_job_once(
         Job.JobType.COMPILE, input_hash, lambda: compile_sources(document_ids, schema_id)

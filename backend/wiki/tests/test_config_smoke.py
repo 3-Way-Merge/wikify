@@ -76,18 +76,7 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
     assert absolute.LOCAL_MEDIA_ROOT == "/app/media"
 
 
-KEY_VARS = [
-    "LLM_PROVIDER",
-    "LLM_API_KEY",
-    "LLM_BASE_URL",
-    "LLM_MODEL",
-    "LLM_LIGHT_MODEL",
-    "EMBEDDING_PROVIDER",
-    "EMBEDDING_API_KEY",
-    "EMBEDDING_BASE_URL",
-    "EMBEDDING_MODEL",
-    "EMBEDDING_DIM",
-]
+KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "LLM_LIGHT_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
 
 
 def _fresh_settings(monkeypatch, **env):
@@ -110,27 +99,11 @@ def _fresh_settings(monkeypatch, **env):
     return module
 
 
-def test_llm_and_embedding_keys_load_independently(monkeypatch):
-    only_llm = _fresh_settings(monkeypatch, LLM_API_KEY="llm-key")
-    assert (only_llm.LLM_API_KEY, only_llm.EMBEDDING_API_KEY) == ("llm-key", "")
-
-    only_embedding = _fresh_settings(monkeypatch, EMBEDDING_API_KEY="embedding-key")
-    assert (only_embedding.LLM_API_KEY, only_embedding.EMBEDDING_API_KEY) == ("", "embedding-key")
-
-    both = _fresh_settings(monkeypatch, LLM_API_KEY="llm-key", EMBEDDING_API_KEY="embedding-key")
-    assert (both.LLM_API_KEY, both.EMBEDDING_API_KEY) == ("llm-key", "embedding-key")
-
-
-def test_llm_and_embedding_defaults(monkeypatch):
-    s = _fresh_settings(monkeypatch)
-    assert (s.LLM_PROVIDER, s.LLM_MODEL, s.LLM_LIGHT_MODEL) == (
-        "anthropic",
-        "claude-sonnet-5-5",
-        "claude-haiku-5-5",
-    )
-    assert (s.EMBEDDING_PROVIDER, s.EMBEDDING_MODEL, s.EMBEDDING_DIM) == (
-        "google_genai",
-        "gemini-embedding-2",
-        768,
-    )
-    assert (s.LLM_BASE_URL, s.EMBEDDING_BASE_URL) == ("", "")  # 게이트웨이는 명시할 때만
+def test_server_llm_config_is_one_key(monkeypatch):
+    # 서버 기본값도 키 하나다. 공급자·주소·임베딩 키는 키 접두사로 정한다(wiki/credentials.py)
+    s = _fresh_settings(monkeypatch, LLM_API_KEY="S16-server-key")
+    assert (s.LLM_API_KEY, s.EMBEDDING_DIM) == ("S16-server-key", 768)
+    assert (s.LLM_MODEL, s.LLM_LIGHT_MODEL, s.EMBEDDING_MODEL) == ("", "", "")  # 모델 이름만, 선택
+    removed = ["LLM_PROVIDER", "LLM_BASE_URL", "EMBEDDING_PROVIDER"]
+    removed += ["EMBEDDING_API_KEY", "EMBEDDING_BASE_URL"]
+    assert [name for name in removed if hasattr(s, name)] == []

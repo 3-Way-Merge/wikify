@@ -146,3 +146,33 @@ class Job(models.Model):
 
     class Meta:
         db_table = "job"
+
+
+class LlmCredential(models.Model):
+    """사용자가 연결한 LLM 공급자 하나 (BYOK, docs/DB_SPEC.md §13).
+
+    공급자마다 행이 최대 1개다. 기본·라이트 모델은 연결된 공급자 가운데 한 행씩이 맡는다
+    (`main_model`·`light_model`이 채워진 행). 키 원문은 저장하지 않고 Fernet 암호문만 둔다.
+    """
+
+    class Provider(models.TextChoices):
+        OPENAI = "openai", "openai"
+        ANTHROPIC = "anthropic", "anthropic"
+        GEMINI = "gemini", "gemini"
+        GMS = "gms", "gms"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=24, choices=Provider.choices, unique=True)
+    api_key_encrypted = models.TextField()
+    key_hint = models.CharField(max_length=4, null=True, blank=True)
+    # 연결할 때 공급자의 모델 목록 API에서 불러온 채팅 모델.
+    # 목록 API가 없거나 실패하면 NULL(카탈로그)
+    listed_models = models.JSONField(null=True, blank=True)
+    # 이 연결이 기본·라이트 모델을 맡으면 그 모델. 전체에서 각각 한 행만 채운다
+    main_model = models.CharField(max_length=100, null=True, blank=True)
+    light_model = models.CharField(max_length=100, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "llm_credential"

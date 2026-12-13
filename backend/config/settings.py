@@ -136,17 +136,15 @@ DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
 INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 FERNET_KEY = os.environ.get("FERNET_KEY", "")
 
-# LLM과 임베딩은 공급자가 달라(예: Anthropic · Google) 키를 따로 둔다
-LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "anthropic")
+# 서버 기본 LLM 키 하나 (docs/SPEC.md §5). 사용자가 키를 등록하지 않았을 때만 쓴다.
+# 등록 키와 같은 규칙으로 접두사(S16=GMS, sk-ant-, AIza, sk-proj-)에서 공급자·주소·임베딩을 정한다
+# (wiki/credentials.py). 임베딩 키를 따로 받지 않는다
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
-# 비우면 공급자 기본 주소. 사내 게이트웨이(예: SSAFY GMS)를 거칠 때만 채운다
-LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "")
-LLM_MODEL = os.environ.get("LLM_MODEL", "claude-sonnet-5-5")
-LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "claude-haiku-5-5")
-EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER", "google_genai")
-EMBEDDING_API_KEY = os.environ.get("EMBEDDING_API_KEY", "")
-EMBEDDING_BASE_URL = os.environ.get("EMBEDDING_BASE_URL", "")
-EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "gemini-embedding-2")
+# 모델 이름만 고른다(키는 위 하나). 비우거나 그 키로 부를 수 없는 계열이면 공급자 기본 모델을 쓴다.
+# 다른 파트(토픽 필터 T22, search_rag T16·T17)도 키를 따로 두지 않고 이 설정과 같은 키를 쓴다
+LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
+LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "")  # 경량 호출(토픽 신규성 필터 등)
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
 
 SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
