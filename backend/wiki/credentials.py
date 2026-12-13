@@ -41,13 +41,20 @@ CHAT_MODELS = {
     Provider.ANTHROPIC: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
     Provider.GEMINI: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
     Provider.GMS: ["claude-haiku-5-5", "claude-sonnet-5-5", "gpt-6-luna", "gemini-3.8-flash"],
+    # 구독 요금제 CLI. 목록 API가 없어 카탈로그만 쓴다. Codex 구독 모델 이름은 [미확인]
+    Provider.CLAUDE_CLI: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+    Provider.CODEX_CLI: ["gpt-6-luna", "gpt-6-sol"],
 }
+# 서버에 설치·로그인한 공식 CLI로 부르는 구독 요금제 (wiki/llm_cli.py). 키도 임베딩도 없다
+CLI_PROVIDERS = {Provider.CLAUDE_CLI, Provider.CODEX_CLI}
 # 경량 호출(토픽 신규성 필터 등) 기본 모델. env `LLM_LIGHT_MODEL`로 바꿀 수 있다
 LIGHT_MODELS = {
     Provider.OPENAI: "gpt-6-luna",
     Provider.ANTHROPIC: "claude-haiku-5-5",
     Provider.GEMINI: "gemini-3.5-flash-lite",
     Provider.GMS: "claude-haiku-5-5",
+    Provider.CLAUDE_CLI: "claude-haiku-5-5",
+    Provider.CODEX_CLI: "gpt-6-luna",
 }
 # 키로 만들 수 있는 임베딩의 기본 모델. env `EMBEDDING_MODEL`로 바꿀 수 있다.
 # 여기에 없는 공급자는 키워드 검색으로 간다(ADR 0001 A′)
@@ -171,6 +178,10 @@ def chat_config(light: bool = False) -> ModelConfig:
         row = next((r for r in rows if getattr(r, field)), None)
         if row is None:  # 연결은 있는데 맡은 모델이 없다(불변식이 깨짐)
             raise LlmKeyInvalid()
+        if row.provider in CLI_PROVIDERS:
+            if row.provider not in settings.LLM_SUBSCRIPTION_CLIS:  # 연결 뒤 운영자가 껐다
+                raise LlmKeyInvalid()
+            return ModelConfig(row.provider, getattr(row, field), "")
         return _chat(row.provider, _decrypt(row), getattr(row, field))
     server = server_key()
     if server is None:  # 연결한 공급자도 서버 키도 없다

@@ -151,7 +151,7 @@ SCHEMA = {
         "columns": {
             "id": False,
             "provider": False,
-            "api_key_encrypted": False,
+            "api_key_encrypted": True,
             "key_hint": True,
             "listed_models": True,
             "main_model": True,

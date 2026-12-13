@@ -17,7 +17,8 @@ from langchain_core.exceptions import (
 from pydantic import BaseModel
 
 from config.exceptions import ServiceUnavailable
-from wiki.credentials import OFFICIAL_URLS, ModelConfig, chat_config
+from wiki import llm_cli
+from wiki.credentials import CLI_PROVIDERS, OFFICIAL_URLS, ModelConfig, chat_config
 from wiki.errors import LlmKeyInvalid, LlmOutputInvalid
 
 # 공급자에 닿지 못했거나(연결·시간 초과) 공급자 쪽이 받지 못한 경우(요청 한도·서버 오류·과부하).
@@ -75,6 +76,8 @@ def invoke_structured(
     경량 호출(토픽 신규성 필터 등)은 `light=True`로 `LLM_LIGHT_MODEL`을 쓴다.
     """
     config = chat_config(light=light)
+    if config.provider in CLI_PROVIDERS:
+        return llm_cli.invoke(config.provider, config.model, messages, schema)
     model = init_chat_model(config.model, model_provider=config.provider, **_client_options(config))
     # 공급자 네이티브 구조화 출력이 기본이다. Sonnet 5.5 등은 도구 강제(tool_choice)를 받지 않아
     # function_calling이면 모델이 글로 답할 수 있다. 모델 프로필이 구조화 출력을 지원하지 않는다고

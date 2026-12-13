@@ -312,6 +312,108 @@ def test_missing_fernet_key_refuses_to_store(client, settings):
     assert response.status_code == 500 and not LlmCredential.objects.exists()
 
 
+@pytest.fixture
+def cli_login(monkeypatch, settings):
+    from wiki import llm_cli
+
+    settings.LLM_SUBSCRIPTION_CLIS = ["claude_cli", "codex_cli"]
+    checked = []
+    monkeypatch.setattr(llm_cli, "check_login", checked.append)
+    # 테스트가 설치된 codex를 실제로 실행하지 않게 한다
+    monkeypatch.setattr(llm_cli, "codex_tools_safe", lambda: True)
+    return checked
+
+
+def _subscribe(client, subscription, **extra):
+    return client.post(PROVIDERS, {"subscription": subscription, **extra}, format="json")
+
+
+def test_subscription_cli_connects_without_a_key_or_embedding(client, cli_login):
+    body = _subscribe(client, "claude").json()
+
+    assert cli_login == ["claude_cli"]  # 로그인 상태만 확인하고 모델은 부르지 않는다
+    assert body["providers"] == [
+        {
+            "provider": "claude_cli",
+            "key_hint": None,
+            "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+            "embedding_model": None,
+        }
+    ]
+    assert body["main"] == {"provider": "claude_cli", "model": "claude-haiku-5-5"}
+    assert body["embedding"] is None  # 구독 CLI는 임베딩이 없어 키워드 검색
+    assert LlmCredential.objects.get().api_key_encrypted is None
+
+
+def test_subscription_and_api_key_connections_mix_for_main_and_light(client, cli_login):
+    _subscribe(client, "claude")
+    _connect(client, GMS_KEY)
+    body = client.patch(
+        URL,
+        {
+            "main": {"provider": "claude_cli", "model": "claude-sonnet-5-5"},
+            "light": {"provider": "gms", "model": "claude-haiku-5-5"},
+        },
+        format="json",
+    ).json()
+    assert body["main"] == {"provider": "claude_cli", "model": "claude-sonnet-5-5"}
+    assert body["light"] == {"provider": "gms", "model": "claude-haiku-5-5"}
+    assert body["embedding"] == {"provider": "gms", "model": "gemini-embedding-2"}
+
+
+def test_subscription_cli_refuses_pasted_tokens_and_disabled_clis(client, cli_login, settings):
+    pasted = _subscribe(client, "codex", api_key="oauth-token-0000000000")
+    assert pasted.status_code == 400 and b"oauth-token" not in pasted.content
+
+    settings.LLM_SUBSCRIPTION_CLIS = []
+    disabled = _subscribe(client, "claude")
+    assert disabled.status_code == 400 and not LlmCredential.objects.exists()
+    assert cli_login == []
+
+
+def test_unknown_subscription_is_refused_without_echoing_it(client, cli_login):
+    response = _subscribe(client, "gemini-oauth-0000")
+    assert response.status_code == 400 and b"gemini-oauth" not in response.content
+
+
+def test_codex_whose_tools_cannot_be_turned_off_is_refused(client, cli_login, monkeypatch):
+    from wiki import llm_cli
+
+    monkeypatch.setattr(llm_cli, "codex_tools_safe", lambda: False)
+    response = _subscribe(client, "codex")
+    assert response.status_code == 400 and not LlmCredential.objects.exists()
+    assert cli_login == []  # 도구 검사에서 멈추고 로그인 확인까지 가지 않는다
+
+
+def test_disabled_cli_hands_its_roles_over_and_cannot_be_chosen(client, cli_login, settings):
+    _subscribe(client, "claude")
+    settings.LLM_SUBSCRIPTION_CLIS = ["codex_cli"]  # 운영자가 Claude 연동을 끔
+
+    body = _connect(client, GMS_KEY).json()
+    assert body["main"] == {"provider": "gms", "model": "claude-haiku-5-5"}
+    assert body["light"]["provider"] == "gms"
+
+    choice = {"provider": "claude_cli", "model": "claude-sonnet-5-5"}
+    assert client.patch(URL, {"main": choice}, format="json").status_code == 400
+
+    settings.LLM_SUBSCRIPTION_CLIS = ["claude_cli"]  # 다시 켜면 고를 수 있다
+    assert client.patch(URL, {"main": choice}, format="json").json()["main"] == choice
+
+
+def test_subscription_cli_not_logged_in_is_refused(client, settings, monkeypatch):
+    settings.LLM_SUBSCRIPTION_CLIS = ["claude_cli"]
+    from wiki import llm_cli
+    from wiki.errors import LlmKeyInvalid
+
+    def not_logged_in(provider):
+        raise LlmKeyInvalid()
+
+    monkeypatch.setattr(llm_cli, "check_login", not_logged_in)
+    response = _subscribe(client, "claude")
+    assert response.status_code == 400 and response.json()["error_code"] == "LLM_KEY_INVALID"
+    assert not LlmCredential.objects.exists()
+
+
 @pytest.mark.django_db(transaction=True)
 def test_concurrent_first_connections_leave_one_main_and_one_light(settings, monkeypatch):
     # gunicorn 워커 둘이 동시에 첫 연결을 받아도 기본·라이트는 각각 한 연결만 맡는다(advisory lock)

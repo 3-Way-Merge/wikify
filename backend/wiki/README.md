@@ -57,6 +57,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$API/wiki/pages/$PAGE/" -H 'Con
 | `INTERNAL_API_TOKEN` | DAG가 내부 엔드포인트·Job 조회에 쓰는 토큰. 비면 내부 엔드포인트는 항상 `401` | 운영은 강한 값으로 |
 | `LLM_API_KEY` | 서버 기본 키 하나. 공급자·주소·임베딩 가능 여부는 키 접두사로 정함(`S16` GMS, `sk-ant-` Anthropic, `AIza` Gemini, `sk-proj-` OpenAI). 사용자가 `/api/llm-settings/`에서 공급자를 연결하면 그쪽이 우선(PR #34) | `replace-me` |
 | `LLM_MODEL`·`LLM_LIGHT_MODEL`·`EMBEDDING_MODEL`·`EMBEDDING_DIM` | 모델 이름만 고름(비우면 공급자 기본값). 임베딩을 못 만드는 키면 `search_rag`가 키워드 검색으로 내려감(`docs/SPEC.md` §5) | 빈 값·`768` |
+| `LLM_SUBSCRIPTION_CLIS` | 구독 CLI(`claude_cli`·`codex_cli`) 연결을 운영자가 켬(PR #35). 배포 서버에서는 비워 둠(ADR 0003) | 빈 값(끔) |
 | `DJANGO_BEHIND_HTTPS_PROXY`·`CSRF_TRUSTED_ORIGINS` | Nginx HTTPS 뒤 절대 URL·CSRF (PR #16) | `false`·빈 값 |
 | `ALERT_WEBHOOK_URL` | DAG 실패 알림 웹훅 (PR #18) | 빈 값(알림 안 함) |
 

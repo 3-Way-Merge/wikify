@@ -139,14 +139,14 @@
 | `target_page_id` | `UUID` | NO | FK | `wiki_page.id` (관계가 가리키는 문서) |
 | `relation_type` | `VARCHAR(16)` | NO | - | `broader`, `prerequisite`, `contrasts` · `UNIQUE(wiki_version_id, target_page_id, relation_type)` |
 
-## 13. `llm_credential` *(사용자가 연결한 LLM 공급자 · BYOK)*
+## 13. `llm_credential` *(사용자가 연결한 LLM 공급자 · BYOK·구독 CLI)*
 사용자가 연결한 LLM 공급자 하나가 한 행입니다(FR-21, `docs/SPEC.md` §5·§7.2, ADR 0002). 공급자마다 최대 1행이고, 같은 공급자를 다시 연결하면 키만 바꿉니다. 기본·라이트 모델은 연결 가운데 한 행씩이 맡습니다(`main_model`·`light_model`이 채워진 행이 전체에서 각각 하나). 연결·해제·모델 선택은 advisory lock(`llm_credential`) 안에서 합니다. 행이 없으면 서버 env(`LLM_API_KEY`)를 씁니다. 임베딩 모델은 저장하지 않고 연결된 공급자에서 정합니다(`backend/wiki/credentials.py`).
 
 | 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | NO | PK | 연결 ID |
-| `provider` | `VARCHAR(24)` | NO | UNIQUE | `openai`, `anthropic`, `gemini`, `gms` |
-| `api_key_encrypted` | `TEXT` | NO | - | `FERNET_KEY`로 암호화한 키. 원문은 저장하지 않고, 이 값은 어떤 API 응답·로그·Job에도 내보내지 않음 |
+| `provider` | `VARCHAR(24)` | NO | UNIQUE | `openai`, `anthropic`, `gemini`, `gms`, `claude_cli`, `codex_cli` |
+| `api_key_encrypted` | `TEXT` | YES | - | `FERNET_KEY`로 암호화한 키. 원문은 저장하지 않고, 이 값은 어떤 API 응답·로그·Job에도 내보내지 않음. 구독 CLI(`claude_cli`·`codex_cli`)는 키가 없어 `NULL` |
 | `key_hint` | `VARCHAR(4)` | YES | - | 화면 표시용 끝 4자. 16자 미만 키는 `NULL` (자격 정보로 취급하지 않는 마스킹 값) |
 | `listed_models` | `JSONB` | YES | - | 연결할 때 공급자의 모델 목록 API에서 불러온 채팅 모델 이름 배열. 목록 API가 없거나(GMS) 실패하면 `NULL`이고 코드 카탈로그를 씀 |
 | `main_model` | `VARCHAR(100)` | YES | - | 이 연결이 기본 모델을 맡으면 그 모델. 전체에서 한 행만 채움 |

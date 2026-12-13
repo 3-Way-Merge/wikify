@@ -794,6 +794,52 @@
         }
       },
       {
+        "name": "Claude 구독(공식 CLI) 추가 연결: 키 없음, 서버의 CLI 로그인만 확인, 임베딩은 GMS 연결이 계속 맡음",
+        "request": {
+          "subscription": "claude"
+        },
+        "status": 200,
+        "body": {
+          "source": "user",
+          "providers": [
+            {
+              "provider": "gms",
+              "key_hint": "wxyz",
+              "models": [
+                "claude-haiku-5-5",
+                "claude-sonnet-5-5",
+                "gpt-6-luna",
+                "gemini-3.8-flash"
+              ],
+              "embedding_model": "gemini-embedding-2"
+            },
+            {
+              "provider": "claude_cli",
+              "key_hint": null,
+              "models": [
+                "claude-haiku-5-5",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5"
+              ],
+              "embedding_model": null
+            }
+          ],
+          "main": {
+            "provider": "gms",
+            "model": "claude-haiku-5-5"
+          },
+          "light": {
+            "provider": "gms",
+            "model": "claude-haiku-5-5"
+          },
+          "embedding": {
+            "provider": "gms",
+            "model": "gemini-embedding-2"
+          },
+          "reindex_job_id": null
+        }
+      },
+      {
         "name": "공급자를 알 수 없는 키 (지원하는 접두사가 아님)",
         "request": {
           "api_key": "replace-me-unknown-key"

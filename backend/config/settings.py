@@ -146,6 +146,11 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
 LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "")  # 경량 호출(토픽 신규성 필터 등)
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
+# 구독 요금제 연동: 서버에 설치·로그인한 공식 CLI를 서브프로세스로 부른다 (docs/adr/0003).
+# 켤 것만 적는다 (claude_cli, codex_cli). 비우면 꺼진다. 운영 서버에서는 비워 둔다
+LLM_SUBSCRIPTION_CLIS = _parse_csv("LLM_SUBSCRIPTION_CLIS")
+CLAUDE_CLI_PATH = os.environ.get("CLAUDE_CLI_PATH", "claude")
+CODEX_CLI_PATH = os.environ.get("CODEX_CLI_PATH", "codex")
 
 SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
 ES_URL = os.environ.get("ES_URL", "http://elasticsearch:9200")

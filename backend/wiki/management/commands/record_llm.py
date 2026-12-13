@@ -34,7 +34,11 @@ class Command(BaseCommand):
     def handle(self, *args, kind, name, **options):
         # 등록 키(BYOK)가 있으면 그 키로, 없으면 LLM_API_KEY로 호출한다(wiki.credentials)
         try:
-            ready = not settings.USE_MOCK_LLM and credentials.chat_config().api_key
+            config = credentials.chat_config()
+            # 구독 CLI는 키가 없다(로그인은 CLI가 가진다)
+            ready = not settings.USE_MOCK_LLM and (
+                config.api_key or config.provider in credentials.CLI_PROVIDERS
+            )
         except LlmKeyInvalid:
             ready = False
         if not ready:
