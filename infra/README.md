@@ -9,6 +9,8 @@ docker compose -f infra/docker-compose.yml up -d --build
 
 - `orca.yaml`의 `infra up`(`docker compose -f infra/docker-compose.yml up -d`)과 `--env-file .env` 실행 방식 모두 동일한 `.env.example` → `.env` 계층으로 동작합니다.
 - **기존 `.env` 보유 팀원 안내**: `.env`가 `.env.example`을 덮어쓰므로, T03 이전에 만든 `.env`를 유지하는 경우 `DJANGO_ALLOWED_HOSTS`에 Docker 내부 호스트 `backend`를 추가하세요(`DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend`).
+- **MVP 1 시연본(`feat/T21-mvp1-demo`) 이후 기존 `.env` 갱신**: `RAG_SCORE_THRESHOLD_KEYWORD=1.0`을 넣습니다. 비어 있으면 챗봇이 모든 질문을 보류합니다(백엔드 로그에 경고가 남음). Google 로그인을 쓰려면 `GOOGLE_OAUTH_CLIENT_ID`·`GOOGLE_OAUTH_CLIENT_SECRET`·`VITE_GOOGLE_OAUTH_CLIENT_ID`·`AUTH_ALLOWED_EMAILS`도 채웁니다(`.env.example` 주석).
+- **프론트엔드 의존성이 바뀐 뒤**(`frontend/package.json`)에는 `docker compose -f infra/docker-compose.yml up -d --build -V`로 띄웁니다. compose는 이전 컨테이너의 익명 `node_modules` 볼륨을 다시 쓰므로, `-V` 없이는 새 패키지가 없어 Vite가 import 오류를 냅니다. `postgres_data` 같은 이름 있는 볼륨은 `-V`의 영향을 받지 않습니다.
 - 종료 시 데이터 볼륨을 유지하려면 `-v` 없이 내립니다:
   ```bash
   docker compose -f infra/docker-compose.yml down
