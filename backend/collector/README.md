@@ -18,7 +18,7 @@
 - 허용 이메일: `AUTH_ALLOWED_EMAILS`(쉼표 구분). 비어 있으면 아무도 로그인하지 못합니다. 목록 밖 계정은 `403 FORBIDDEN`이고, 요청마다 다시 확인하므로 목록에서 빼면 기존 토큰도 바로 막힙니다.
 - 토큰: `django.core.signing`으로 서명한 `{"uid": ...}`, 12시간(`ACCESS_TOKEN_TTL_SECONDS`). 새 의존성은 없습니다.
 - 설정: `.env`에 `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `AUTH_ALLOWED_EMAILS`, `VITE_GOOGLE_OAUTH_CLIENT_ID`(앞 ID와 같은 값)를 적습니다. Google Cloud 콘솔 절차는 `.env.example`의 주석에 있습니다. 실제 Google로 끝까지 로그인해 본 적은 아직 없습니다(테스트는 Google 응답을 가짜로 바꿔 확인).
-- `DEV_BYPASS_AUTH=true`면 지금처럼 `demo@local`로 통과합니다. 공개 서버에서는 반드시 `false`로 둡니다.
+- `DEV_BYPASS_AUTH=true`면 지금처럼 `demo@local`로 통과합니다. `DJANGO_DEBUG=false`인데 켜져 있으면 서버가 기동하지 않습니다(`config/settings.py`). 그래서 운영 서버에서는 "데모 모드로 들어가기"를 쓸 수 없고 Google 로그인만 됩니다.
 
 ## 3. 남은 일 (최수빈)
 

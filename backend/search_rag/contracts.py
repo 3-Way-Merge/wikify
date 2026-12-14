@@ -129,7 +129,8 @@ def search_wiki(
 
     반환 항목(§6.2 필드명): `wiki_page_id`, `version_id`, `section_title`, `content`, `score`,
     `citations`(`source_chunk_id`, `quote_text`, `original_url`, `collected_at`).
-    임베딩이 없으므로 `vector`·`hybrid`도 keyword BM25로 계산한다(§5 폴백). `score`는 BM25 점수다.
+    임베딩이 없으므로 `vector`·`hybrid`도 keyword BM25로 계산한다. `score`는 BM25 점수다.
+    §5는 임베딩이 없을 때 `vector`는 오류, `hybrid`는 경고 뒤 keyword라고 정한다(T16에서 맞춤).
     """
     terms = set(tokenize(query))
     sections = _all_sections()

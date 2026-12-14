@@ -18,8 +18,8 @@
 
 | 임시 구현 (`shortcut:` 주석) | 바꿀 때 |
 | --- | --- |
-| DB BM25 검색 (형태소 분석 없이 조사만 뗌, 임베딩 없음) | T16 ES Nori + `dense_vector`: `contracts.py`의 두 함수 **안만** 바꿉니다. 시그니처·반환 필드는 그대로 둡니다(`wiki/`가 이 함수만 부릅니다, AGENTS.md §6.1) |
-| `vector`·`hybrid`도 keyword로 계산 | ES 하이브리드를 붙이면 `chatbot._passes_score_gate`가 `vector`·`hybrid`에 `RAG_SCORE_THRESHOLD_VECTOR`를 쓰게 바꿉니다. `hybrid` 판정에 쓸 vector 점수를 결과에 함께 실어야 합니다(SPEC §7.3) |
+| DB BM25 검색 (형태소 분석 없이 토큰 원형과 조사를 뗀 형태를 함께 셈, 임베딩 없음) | T16 ES Nori + `dense_vector`: `contracts.py`의 두 함수 **안만** 바꿉니다. 시그니처·반환 필드는 그대로 둡니다(`wiki/`가 이 함수만 부릅니다, AGENTS.md §6.1) |
+| `vector`·`hybrid`도 keyword로 계산(SPEC §5는 임베딩이 없을 때 `vector`는 오류, `hybrid`는 경고 로그 뒤 keyword라고 정함. 지금은 둘 다 말없이 keyword) | ES 하이브리드를 붙이면 `chatbot._passes_score_gate`가 `vector`·`hybrid`에 `RAG_SCORE_THRESHOLD_VECTOR`를 쓰게 바꿉니다. `hybrid` 판정에 쓸 vector 점수를 결과에 함께 실어야 합니다(SPEC §7.3) |
 | `reindex_wiki_page`가 빈 함수 | ES 색인을 넣을 때 구현합니다. 시드 위키를 처음 넣은 뒤에는 `python manage.py reindex_wiki`로 한 번 다시 색인합니다 |
 | 인용 섹션마다 첫 인용 하나만 응답에 실음 | 문장 단위로 정확한 인용을 보이고 싶으면 `chatbot._cite`를 바꿉니다 |
 
@@ -34,7 +34,7 @@
 ## 4. 테스트
 
 ```bash
-cd backend && pytest search_rag    # 검색 계약 3개 + 챗봇 API 16개
+cd backend && pytest search_rag    # 검색 계약 4개 + 챗봇 API 16개
 ```
 
 `wiki/tests/test_demo_path.py`는 실제 `search_wiki`로 시연 대본 2·4·5행을 돌립니다. 검색을 바꾼 뒤에도 이 테스트가 통과해야 Dreaming이 돕니다.
