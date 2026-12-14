@@ -19,6 +19,11 @@ from wiki.versions import create_version, current_version, relations_of
 STALE_PROPOSAL = "제안의 기준 버전이 최신 위키 버전과 달라 수락할 수 없습니다."
 
 
+def _ro(n: int) -> str:
+    """숫자 뒤 조사. 끝자리 0·3·6(영·삼·육)만 받침이 있어 '으로'(일·칠·팔은 ㄹ이라 '로')."""
+    return "으로" if n % 10 in (0, 3, 6) else "로"
+
+
 def rollback(page_id, version_no: int) -> WikiPage:
     """대상 버전의 내용을 복사한 새 버전을 만든다. 과거 버전은 그대로 둔다 (AGENTS.md §7.2).
 
@@ -41,7 +46,7 @@ def rollback(page_id, version_no: int) -> WikiPage:
             ],
             relations=relations_of(target),
             metadata=target.metadata_json,
-            change_summary=f"버전 {version_no}으로 되돌리기",
+            change_summary=f"버전 {version_no}{_ro(version_no)} 되돌리기",
             author_type=WikiVersion.AuthorType.ROLLBACK,
             # 사용자가 요청한 되돌리기는 내용이 같아도 이력과 재색인을 남긴다
             skip_unchanged=False,
