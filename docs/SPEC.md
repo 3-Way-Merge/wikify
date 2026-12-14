@@ -188,47 +188,47 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 개인 원문의 수집·저장·검색·Compile·Dreaming은 사용자 PC의 로컬 엔진에서 돌립니다(Local-first 실행). Azure에는 공용 토픽 수집, 사용자 계정 인증·관리, 업데이트 배포만 둡니다. 개인 문서를 Azure로 올려 작업을 대신 실행하는 경로는 만들지 않습니다. 결정 근거는 `docs/adr/0004-local-first-execution.md`, 용어는 `GLOSSARY.md`입니다.
 
 ```text
-                 Azure Cloud
-        ┌─────────────────────────┐
-        │ 공용 토픽 수집           │
-        │ 사용자 계정 인증 및 관리 │
-        │ 업데이트 배포           │
-        └────────────┬────────────┘
-                     │
-        ┌────────────▼────────────┐
-        │ Local Wikify Engine     │
-        │                         │
-        │ 원문 수집 모듈          │
-        │ ├─ Notion               │
-        │ ├─ 뉴스 및 논문         │
-        │ └─ Local Folder         │
-        │          ↓              │
-        │ LLM API Backend         │
-        │ ├─ Compile              │
-        │ ├─ Dreaming             │
-        │ └─ Citation Validation  │
-        │          ↓              │
-        │ PostgreSQL + ES         │
-        │          ↓              │
-        │ ├─ RAG Chatbot          │
-        │ └─ Markdown Editor      │
-        └────────────┬────────────┘
-                     │
-              Vue Web Frontend
-                     │
-              Desktop WebView
-                 (향후)
+                 Azure Cloud (경량 공용 서버)
+        ┌──────────────────────────────────────┐
+        │ 공용 토픽 수집 (멀티스텝 Airflow DAG) │
+        │ 사용자 계정 인증 및 관리              │
+        │ 업데이트 배포                         │
+        └──────────────────┬───────────────────┘
+                           │ 커서 동기화
+        ┌──────────────────▼───────────────────┐
+        │ Local Wikify Engine (모노레포 배포)   │
+        │                                      │
+        │ 원문 수집 모듈                        │
+        │ ├─ Notion / URL·PDF·텍스트           │
+        │ └─ Local Folder (.md)                │
+        │          ↓                           │
+        │ 핵심 엔진 (DRF + 내장 경량 스케줄러)  │
+        │ ├─ LLM Compile (+ 출처 코드 검증)    │
+        │ ├─ Dreaming (증분 패치 · 토큰 스코핑) │
+        │ └─ Compaction (재구성 · Diff 승인)   │
+        │          ↓                           │
+        │ PostgreSQL (SoT) + ES Nori (파생색인) │
+        │          ↓                           │
+        │ ├─ Wiki RAG Chatbot (하이브리드 검색) │
+        │ └─ Markdown Editor & Diff Review     │
+        └──────────────────┬───────────────────┘
+                           │ localhost
+                    Vue Web Frontend
+                           │
+                    Desktop WebView
+                       (향후)
 ```
 
-**Local-first의 뜻**
+**Local-first의 뜻 (2026-12-14 재점검 반영, ADR 0004·0005)**
 
 | 항목 | 기준 |
 | --- | --- |
-| 실행 위치 | 사용자 PC |
-| 데이터 기준 | PostgreSQL (단일 진실 공급원) |
-| 검색 색인 | Elasticsearch (언제든 다시 만들 수 있는 파생 색인) |
-| 배치 실행 | Airflow |
-| 사용자 인터페이스 | Vue 웹 |
+| 실행 위치 | 사용자 PC (Azure는 인증 + 공용 토픽 수집만 담당) |
+| 데이터 기준 | PostgreSQL 16 (단일 진실 공급원, SoT) |
+| 검색 색인 | Elasticsearch + Nori (재구축 가능한 파생 색인, `contracts.py` 경계 유지) |
+| 배치 실행 | **로컬**: 내장 경량 스케줄러 + `Job` 테이블 (Phase 2 전환, 절전 복귀 병합 실행)<br>**Azure**: 공용 토픽 수집 멀티스텝 Airflow DAG |
+| 저장소 구조 | 모노레포 1개 유지 (`docker-compose.local.yml` / `docker-compose.server.yml` 분리) |
+| 사용자 인터페이스 | Vue 웹 (추후 Desktop WebView) |
 | 원문 입력 | Markdown과 외부 수집 모듈 |
 
 SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 않습니다. Markdown 파일은 입력과 선택적 출력 형식으로만 씁니다. 원문 버전과 위키 승인본의 기준은 로컬 PostgreSQL입니다.
@@ -292,73 +292,10 @@ SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 �
 
 #### 로컬 폴더 수집 (`local_file`)
 
-허용 폴더의 Markdown 파일을 원문으로 가져옵니다. 사용자와 클라이언트는 경로가 아니라 폴더 ID로만 가리킵니다. 두 엔드포인트의 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따르고 `AllowAny`를 붙이지 않습니다. 새 오류 코드는 없습니다.
-
-- **설정** (`backend/config/settings.py`):
-
-  ```python
-  # 로컬 폴더 수집 (docs/SPEC.md §7.1). "<폴더ID>=<컨테이너 안 절대 경로>"를 쉼표로 잇는다. 비우면 꺼짐
-  LOCAL_SOURCE_ROOTS: dict[str, str]          # 예: {"inbox": "/data/wikify/inbox"}. 입력 순서 유지
-  LOCAL_SOURCE_MAX_FILES = 100                # 한 번의 가져오기에서 읽을 파일 수 상한
-  LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한
-  ```
-
-  - 환경 변수 형식은 `LOCAL_SOURCE_ROOTS=inbox=/data/wikify/inbox`입니다. 폴더 ID는 `^[a-z0-9][a-z0-9_-]{0,31}$`이고 경로는 절대 경로입니다.
-  - 형식이 틀리면 기동할 때 `ImproperlyConfigured`를 냅니다. 메시지에는 경로 값을 넣지 않고 몇 번째 항목이 틀렸는지만 적습니다.
-  - 파일당 상한은 `collector.ingest.extractors.MAX_TEXT_BYTES`(1MiB)를 씁니다.
-  - 기능을 켜는 것은 `.env`의 `LOCAL_SOURCE_ROOTS`입니다. 호스트 폴더는 `infra/docker-compose.yml`이 `backend`의 `/data/wikify/inbox`에 읽기 전용으로 마운트합니다(호스트 경로 `WIKIFY_INBOX_DIR`, 기본 `../wikify/inbox`). 마운트만으로는 켜지지 않습니다.
-- **수집 엔진** (`backend/collector/ingest/local_folder.py`):
-
-  ```python
-  @dataclass(frozen=True)
-  class LocalFolder:
-      id: str      # 폴더 ID. API에 나가는 유일한 식별자
-      name: str    # 표시 이름. 지금은 id와 같다
-      root: str    # 절대 경로. API 응답·Job·로그에 절대 싣지 않는다
-
-  def allowed_folders() -> list[LocalFolder]: ...
-      # settings.LOCAL_SOURCE_ROOTS 순서. 비어 있으면 []
-
-  def get_folder(folder_id: str) -> LocalFolder: ...
-      # 없으면 InvalidSourceInputError("등록되지 않은 로컬 폴더입니다.")
-
-  def collect_local_folder(folder: LocalFolder) -> dict: ...
-      # 폴더를 한 번 훑어 수집하고 result_summary(docs/DB_SPEC.md §10)를 돌려준다. Job 함수로 쓰인다
-  ```
-
-  서비스 `collector.services.start_local_folder_collect(*, folder_id: str) -> Job`은 `get_folder`로 폴더를 찾고(없으면 `400 INVALID_SOURCE_INPUT`), `compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)`를 키로 `start_job_once(Job.JobType.COLLECT, ...)`를 부릅니다. 같은 폴더의 가져오기가 대기·실행 중이면 그 Job을 돌려줘 같은 파일의 동시 저장을 막습니다.
-- **파일 정체성**:
-  - `relative_path`는 허용 루트 기준 상대 경로를 POSIX 구분자(`/`)로 쓰고 Unicode NFC로 정규화한 문자열입니다(macOS는 파일 이름을 NFD로 줍니다).
-  - `external_id = "local:" + sha256(f"{folder.id}/{relative_path}".encode("utf-8")).hexdigest()`. 길이는 70자로 고정입니다(`docs/DB_SPEC.md` §2).
-  - `title = relative_path`(최상위 파일이면 파일명, 하위 폴더면 `notes/a.md`), `original_url = None`.
-  - `metadata_json = {"folder_id": ..., "relative_path": ..., "chunk_count": n}`. 절대 경로는 넣지 않습니다.
-  - 본문은 `normalize_newlines`·`compute_content_hash`·`split_paragraphs_to_chunks`로 만듭니다(`extract_text_source`와 같은 규칙). `source_type`만 `local_file`입니다.
-- **분류 규칙**: 탐색 항목 하나는 정확히 한 결과를 받고, 위에서부터 처음 맞는 규칙을 씁니다.
-
-  | 순서 | 판정 | 결과 | 사유 코드 |
-  |---|---|---|---|
-  | 1 | 심볼릭 링크(파일이든 디렉터리든, 가리키는 곳과 상관없이) | 제외 | `symlink` |
-  | 2 | 이름(파일·디렉터리)이 UTF-8로 디코딩되지 않음(디렉터리면 안으로 내려가지 않는다) | 제외 | `invalid_name` |
-  | 3 | 이름이 `.`으로 시작(파일, 디렉터리. 숨김 디렉터리 안으로는 내려가지 않는다) | 제외 | `hidden` |
-  | 4 | 일반 파일도 디렉터리도 아님 | 제외 | `not_regular_file` |
-  | 5 | 확장자가 `.md`가 아님(대소문자 무시) | 제외 | `not_markdown` |
-  | 6 | 크기(`lstat`)가 1MiB 초과 | 제외 | `too_large` |
-  | 7 | 1~6을 통과한 파일 가운데 `relative_path`(NFC)가 같은 파일이 둘 이상임. 그 파일 모두를 내용을 읽기 전에, 정렬·상한(8)보다 먼저 판정한다 | 제외 | `name_conflict` |
-  | 8 | 1~7을 통과한 파일을 `relative_path` 오름차순으로 정렬해, 앞에서부터 개수 100개와 합계 20MiB 안에 드는 동안 받는다. 처음으로 넘는 파일부터 뒤는 모두 | 제외 | `scan_limit` |
-  | 9 | `os.open(..., O_RDONLY \| O_NOFOLLOW)`로 열고 읽는 중 오류. 열린 파일이 일반 파일이 아니거나 1MiB를 넘거나, 실제 경로가 허용 루트 밖인 경우도 포함 | 실패 | `read_error` |
-  | 10 | `utf-8-sig` strict로 디코딩되지 않음 | 실패 | `not_utf8` |
-  | 11 | 줄바꿈 정규화 뒤 공백뿐임 | 실패 | `empty` |
-  | 12 | 같은 `(local_file, external_id)` 문서가 없음 → 저장 | 신규 | |
-  | 13 | 문서의 최신 버전 `content_hash`와 같음 | 변경 없음 | |
-  | 14 | 최신이 아닌 과거 버전 중 같은 `content_hash`가 있음. 저장하지 않는다 | 복원(미지원) | `restored_unsupported` |
-  | 15 | 그 밖 → 저장(새 `version_no`) | 변경 | |
-  | 16 | 12·15의 저장에서 예외 | 실패 | `save_error` |
-
-  - "탐색 항목"은 허용 루트 아래에서 만난 파일 항목, 그리고 내려가지 않은 디렉터리(심볼릭 링크·UTF-8이 아닌 이름·숨김) 하나하나입니다. 일반 디렉터리는 항목으로 세지 않고 안으로 내려갑니다.
-  - 이름 충돌(규칙 7)로 제외된 경로에 이미 수집된 문서가 있어도 그 문서와 버전은 바꾸지 않습니다.
-  - 이름이 UTF-8로 디코딩되지 않는 항목(규칙 2)은 `issues`의 `relative_path`에 깨진 바이트를 대체 문자(U+FFFD)로 바꿔 싣습니다.
-  - 저장은 `save_source_version(draft)`가 파일마다 자기 트랜잭션으로 합니다. 한 파일이 실패해도 다른 파일은 계속합니다.
-  - 이 모듈은 파일마다 로그를 남기지 않습니다. 예외가 나면 `type(exc).__name__`과 사유 코드만 남기고, 경로·본문·예외 문구는 남기지 않습니다(예외 문구에 경로가 들어 있을 수 있음, 예: `OSError`).
+허용 폴더(`LOCAL_SOURCE_ROOTS`, 예: `inbox=/data/wikify/inbox`)의 `.md` 파일을 원문으로 가져옵니다. 클라이언트는 경로가 아니라 폴더 ID로만 가리킵니다.
+- **제한**: 파일당 1MiB(`MAX_TEXT_BYTES`), 스캔당 100개·합계 20MiB.
+- **규칙**: 허용 루트 밖 경로·심볼릭 링크·숨김 파일/디렉터리·비-`.md` 파일·크기 초과 항목은 제외하고, UTF-8로 읽은 본문을 LF 정규화 후 `content_hash`로 신규/변경/미변경/복원(미지원)을 판정합니다.
+- **비노출**: 절대 경로와 파일 본문은 응답·Job·로그에 싣지 않습니다. *(저빈도 OS 보안 엣지케이스 규칙은 `docs/ARCHIVE_POST_MVP.md` §3 참조)*
 
 ### 7.2 스키마 · 컴파일 · 위키 · Dreaming (`wiki/`)
 | Method | Endpoint | 설명 | 비고 |
@@ -369,14 +306,15 @@ SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 �
 | `POST` | `/api/wiki/compile/` | 선택 원문 + 스키마 기반 비동기 컴파일 시작 | `202` + `job_id`. 같은 입력(스키마·원문 최신 버전·모델)의 Job이 대기·실행 중이면 그 `job_id`를 돌려줌. 없는 스키마·청크 없는 원문은 `400` |
 | `GET` | `/api/jobs/{job_id}/` | 비동기 작업 상태 및 `result_summary` 폴링 | 2~3초 간격. 사용자 인증 또는 `X-Internal-Token`(DAG용) |
 | `GET/PATCH` | `/api/llm-settings/` | 연결한 공급자 목록과 기본·라이트·임베딩 선택 / 기본·라이트 모델 고르기 (FR-21) | 사용자 인증만(내부 토큰 불가, 아래 둘도 같음). 응답은 `source`(`user`·`server`·`none`)·`providers`(`provider`·`key_hint`·`models`·`embedding_model`)·`main`·`light`·`embedding`(`{provider, model}` 또는 `null`)·`reindex_job_id`이고 키 원문·암호문은 없음. `key_hint`는 16자 이상 키의 끝 4자. `PATCH {main?: {provider, model}, light?: {provider, model}}`는 연결한 공급자의 모델 목록 안에서만 고름(아니면 `400 INVALID`, 연결이 없으면 `404`) |
-| `POST` | `/api/llm-settings/providers/` | 공급자 연결(BYOK·구독 CLI) | `{api_key}` 또는 구독 요금제 `{subscription: "claude" | "codex"}` 중 하나(둘 다 보내면 `400`). 구독은 로그인 상태만 확인(15초)하고, 켜지 않은 구독이나 도구를 끌 수 없는 Codex는 `400 INVALID`, 로그인이 안 됐으면 `400 LLM_KEY_INVALID`. API 키는 공급자는 키 접두사로 정하고, 같은 공급자는 키만 교체. 그 공급자의 모델 목록 API를 한 번 부름(5초, 리다이렉트 안 따름) 뒤 동기 `200`(응답은 위 `GET`과 같은 모양). 지원하지 않는 키 형식은 `400 INVALID`, 공급자가 키를 거부하면(401·403, Gemini 400) `400 LLM_KEY_INVALID`. 임베딩 모델이 바뀌면 `reindex` Job을 시작하고 그 id를 `reindex_job_id`에 담음 |
+| `POST` | `/api/llm-settings/providers/` | 공급자 연결(BYOK API 키) | `{api_key}`. 키 접두사로 공급자(OpenAI·Anthropic·Gemini·GMS)를 식별하고 같은 공급자는 키만 교체, Fernet 암호화 저장 후 내장 모델 카탈로그로 기본·라이트 모델을 채움. 지원하지 않는 키 형식은 `400 INVALID`. 임베딩 모델이 바뀌면 `reindex` Job을 시작해 `reindex_job_id`에 담음 *(구독 CLI·동적 `/models` 조회는 `docs/ARCHIVE_POST_MVP.md`로 이연)* |
 | `DELETE` | `/api/llm-settings/providers/{provider}/` | 공급자 연결 해제 | 그 연결이 맡던 기본·라이트는 남은 연결로 넘김(응답은 `GET`과 같은 모양, 재색인 규칙 같음). 연결하지 않은 공급자는 `404` |
 | `GET` | `/api/wiki/pages/` | 위키 문서 목록 및 승인 대기 `proposal` 건수 | `title`, `id` 오름차순 |
 | `GET/PUT` | `/api/wiki/pages/{page_id}/` | 위키 상세 조회(출처 포함) / 직접 편집 저장 | `base_version_no` 불일치 시 `409`(`detail`은 `current_version_no`, `latest_version_id`, `latest_body_md`), 저장 시 `user_edited=True` + 재색인 |
 | `GET` | `/api/wiki/pages/{page_id}/versions/` | 버전 목록, Diff 비교, 이슈 변천사 타임라인 | MVP 2~3. `version_no` 내림차순. Diff는 서버가 계산하지 않고 프론트엔드가 두 버전의 `body_md`로 만듦. 타임라인용 `sources`는 그 버전에서 **새로** 인용된 원문 버전 목록(`document_id`, `title`, `original_url`, `collected_at`=인용한 `SourceVersion`의 생성 시각, 날짜순)이며, 직전 버전에도 있던 원문은 넣지 않음 |
 | `POST` | `/api/wiki/pages/{page_id}/rollback/` | 특정 `version_no`로 되돌리기 | 새 버전 생성 + 재색인(대상 내용이 현재와 같아도 `rollback` 버전을 남김). 대상 버전의 본문·문장·출처·관계·`category`를 복사하고 `change_summary`는 `버전 N(으)로 되돌리기`(숫자 끝자리 0·3·6이면 으로). `user_edited`는 대상 버전이 `author_type=user`이거나 `user_edited` 문장이 있으면 `true`, 아니면 `false`. 없는 버전은 `404` |
+| `POST` | `/api/wiki/pages/{page_id}/compact/` | 문서 다듬기·재구성(Compaction) 비동기 시작 | `202` + `job_id`(`job_type=compact`). 선택 바디 `{schema_id?}`(생략 시 현재 버전 스키마). 현재 버전에 연결된 원문 청크들을 바탕으로 문서를 한 번에 다시 정리해 출처 코드 검증(실패 시 1회 수리, 재실패 시 `CITATION_VERIFICATION_FAILED`) 후 자동 덮어쓰기 없이 `Proposal(reason="compaction", op="compact")`로 생성. 인용된 원문 청크가 없거나 없는 스키마면 `400 INVALID` |
 | `GET` | `/api/proposals/` | 승인 대기 제안 목록 | `pending`만, 기준 버전이 최근인 순서 |
-| `POST` | `/api/proposals/{proposal_id}/decision/` | 제안 `accept` 또는 `reject` | `accept` 시 새 버전(`author_type=proposal_accept`, `change_summary`는 `candidate_json.change_summary`) + 재색인. `candidate_json.op`대로 문장을 바꾸거나(`replace`) 지우거나(`delete`) 소제목 끝에 붙임(`add`). 대상 문장이 제안 당시와 다르면(공백 하나라도) `409 VERSION_CONFLICT`, 이미 처리된 제안은 `409 PROPOSAL_NOT_PENDING`. `reject` 응답의 `new_version_no`는 `null` |
+| `POST` | `/api/proposals/{proposal_id}/decision/` | 제안 `accept` 또는 `reject` | `accept` 시 새 버전(`author_type=proposal_accept`, `change_summary`는 `candidate_json.change_summary`) + 재색인. 문장 단위 제안(`add`·`replace`·`delete`)은 대상 문장이 제안 당시와 다르면 `409 VERSION_CONFLICT`. 문서 재구성 제안(`op=compact`, `reason=compaction`)은 기준 버전(`base_version_id`)이 최신 버전과 다르면 `409 VERSION_CONFLICT`이고, 수락 시 검증된 전체 본문·인용·관계로 새 버전(`metadata_json.compacted=true`) 생성. 이미 처리된 제안은 `409 PROPOSAL_NOT_PENDING`. `reject` 응답의 `new_version_no`는 `null` |
 | `GET` | `/api/briefing/latest/` | 최근 야간 Dreaming 모닝 브리핑 요약 | 최근 성공한 Dreaming Job의 `result_summary`(3키만)와 `wiki_version_ids`로 만든 `updated_pages`. `pending_proposal_count`는 현재 전체 대기 건수. Dreaming 이력이 없으면 `200`에 `job_id`·`finished_at`·`result_summary`는 `null`, `updated_pages`는 `[]` |
 | `POST` | `/api/internal/dreaming/run/` | Airflow 전용 Dreaming 실행 트리거 | `X-Internal-Token` 필수. 대기·실행 중인 Dreaming Job이 있으면 그 `job_id`를 돌려줌 |
 
@@ -457,13 +395,17 @@ SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 �
     - 동의는 원문 문서(`SourceDocument`) 단위로 받고, 같은 문서의 이후 버전에도 적용합니다. 철회할 수 있고, 새 문서에는 기존 동의를 자동으로 적용하지 않습니다.
     - 최초 컴파일을 이후 자동 전송에 대한 묵시적 동의로 보지 않습니다.
     - 컴파일할 때 "이후 수정본을 Dreaming에 자동 반영" 옵션을 따로 주고, 기본값은 꺼짐입니다. 켤 때 수정본이 설정한 외부 LLM으로 전송될 수 있다고 안내합니다.
-- **대조 방법**: 원문마다 제목과 앞 청크 3개로 `search_wiki`를 불러 후보 위키 문서 3개를 고르고, LLM에 후보 문서의 문장 목록(`s{n}`)과 원문 청크를 함께 줍니다. 출력은 §8.4 형식이며, 분기는 LLM이 아니라 코드가 `op`로 정합니다.
+- **대조 방법 (토큰 최적화)**: 원문마다 제목과 앞 청크 3개로 `search_wiki`를 불러 후보 위키 문서 3개와 매칭된 소제목 목록을 고릅니다. LLM 문맥에는 기존처럼 `body_md`와 `sentences_json`을 이중으로 넣지 않고 섹션별 문장 목록(`s{n}: ...`) 단일 표현으로 전달하며, 문서 본문이 기준 길이(`WIKI_DREAMING_MAX_CANDIDATE_CHARS`, 기본 2000자)를 넘으면 전체 소제목 목차와 매칭된 섹션만 넣어 입력 토큰 폭발을 막습니다. 출력은 §8.4 형식이며, 분기는 LLM이 아니라 코드가 `op`로 정합니다.
   - `add` → 자동 반영(그 소제목 끝에 `문장[n]`을 붙인 새 버전, `author_type=llm`). 소제목의 마지막 줄이 출처 마커로 끝나는 문장이면 그 줄에 이어 쓰고, 코드 블록·하위 소제목·출처 없는 글로 끝나면 새 단락으로 씁니다. 소제목이 없으면 본문 끝에 새 `##` 소제목을 만듭니다. 새 번호는 본문 마커와 문장 ID 중 가장 큰 번호 + 1입니다. 붙인 문장이 마커로 다시 읽히지 않으면 그 원문을 실패로 처리합니다.
   - `replace` → `Proposal(reason="conflict")`, `delete` → `Proposal(reason="delete")`
   - `user_edited=True` 문서(LLM 응답을 기다리는 동안 켜진 경우 포함)는 `add`를 포함한 모든 변경을 `Proposal(reason="user_edited")`로 만듭니다.
   - 한 문서에 자동 반영과 제안이 함께 있으면 자동 버전을 먼저 만들고, 제안의 `base_version_id`는 그 새 버전입니다.
   - `new_pages`는 이미 있는 slug가 아니면 컴파일과 같은 규칙(§8.1)으로 새 문서를 만듭니다. 새 문서의 스키마는 Job을 시작할 때 한 번 정합니다: 최근 성공한 컴파일 Job의 `result_summary.schema_id`, 없으면 프리셋 `개념 위키`.
-- **실패 처리**: 원문 하나를 트랜잭션 하나로 처리합니다. 출처 검증에 실패하면 오류 목록으로 1회 다시 쓰게 하고, 그래도 실패한 원문은 반영하지 않고 `failed_source_version_ids`에 남겨 다음 실행에서 다시 고릅니다. 처리할 원문이 있었는데 성공이 0건이면 Job을 실패로 기록합니다. 다음 경우도 그 원문을 실패로 보고 트랜잭션을 되돌려 다음 실행에서 다시 고릅니다: LLM을 기다리는 동안 직접 편집으로 `replace`·`delete`의 대상 문장이 사라진 경우, 새 문서가 최종 마커 검증이나 버전 충돌로 저장되지 못한 경우.
+- **문서 다듬기·재구성 분리 (Re-compile / Compaction)**: 일상 Dreaming은 문장 단위 패치(`add`·`replace`·`delete`)로 안전하게 지식을 누적하고, 패치가 쌓여 문서 일관성이 떨어지거나 문서가 길어졌을 때의 전체 재구성은 Compaction 단계로 분리합니다.
+  - **트리거**: ① 수동 실행(`POST /api/wiki/pages/{page_id}/compact/`) 또는 ② Dreaming으로 갱신된 문서의 누적 버전 수(`versions_since_compaction` ≥ `WIKI_COMPACTION_VERSION_THRESHOLD`, 기본 5) 또는 본문 길이(≥ `WIKI_COMPACTION_CHAR_THRESHOLD`, 기본 4000자)가 임계값에 도달하고 대기 중인 compaction 제안이 없을 때 자동 제안 생성.
+  - **입력·검증**: 현재 버전(`WikiCitation`)에 연결된 원문 청크들만 모아 스키마 규칙과 현재 본문과 함께 LLM에 전달하고, 컴파일과 동일한 출처 코드 검증(`verify_page`, 실패 시 1회 수리 재프롬프트, 내부 링크 후 마커 재검증)을 통과해야 합니다.
+  - **사람 승인**: 검증을 통과해도 문서를 자동 덮어쓰지 않고 `Proposal(reason="compaction", status="pending", candidate_json.op="compact")`를 생성합니다. 사용자는 전체 본문 Diff(`before_body_md` vs `after_body_md`)와 근거 원문을 비교해 수락 또는 거절합니다. 수락 시 기준 버전 불일치는 `409 VERSION_CONFLICT`, 통과 시 새 `WikiVersion`(`author_type=proposal_accept`, `metadata_json.compacted=true`)을 생성하고 ES를 재색인합니다.
+- **실패 처리**: 원문 하나를 트랜잭션 하나로 처리합니다. 출처 검증에 실패하면 오류 목록으로 1회 다시 쓰게 하고, 그래도 실패한 원문은 반영하지 않고 `failed_source_version_ids`에 남겨 다음 실행에서 다시 고릅니다. 처리할 원문이 있었는데 성공이 0건이면 Job을 실패로 기록합니다. 다음 경우도 그 원문을 실패로 보고 트랜잭션을 되돌려 다음 실행에서 다시 고릅니다: LLM을 기다리는 동안 직접 편집으로 `replace`·`delete`의 대상 문장이 사라진 경우, 새 문서가 최종 마커 검증이나 버전 충돌로 저장되지 못한 경우. Dreaming 말미의 자동 Compaction 제안 생성 실패는 이미 커밋된 Dreaming 증분 갱신을 되돌리지 않고 로그만 남깁니다.
 
 ### 8.3 `WikiSchema.rules_json` 구조
 사용자가 정하는 정리 규칙입니다. 프리셋 선택(`FR-05`)이나 LLM과의 대화(`FR-06`)로 만들고, 컴파일·Dreaming 프롬프트에 넣습니다.
