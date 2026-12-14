@@ -6,6 +6,8 @@ from collector.views import (
     ChunkDetailView,
     NotionCollectView,
     SourceListView,
+    TopicDetailView,
+    TopicListView,
     UploadSourceView,
 )
 
@@ -14,4 +16,6 @@ urlpatterns = [
     path("sources/notion/", NotionCollectView.as_view(), name="sources-notion"),
     path("sources/upload/", UploadSourceView.as_view(), name="sources-upload"),
     path("chunks/<uuid:chunk_id>/", ChunkDetailView.as_view(), name="chunk-detail"),
+    path("topics/", TopicListView.as_view(), name="topic-list"),
+    path("topics/<uuid:topic_id>/", TopicDetailView.as_view(), name="topic-detail"),
 ]

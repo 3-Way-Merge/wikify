@@ -5,7 +5,8 @@ from __future__ import annotations
 from rest_framework import serializers
 
 from collector.ingest.extractors import MAX_PDF_BYTES
-from collector.models import SourceChunk, SourceDocument
+from collector.models import SourceChunk, SourceDocument, Topic
+from collector.services import create_topic
 
 
 class NotionCollectRequestSerializer(serializers.Serializer):
@@ -101,3 +102,15 @@ class SourceChunkSerializer(serializers.ModelSerializer):
             "ordinal",
             "document",
         ]
+
+
+class TopicSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Topic
+        fields = ["id", "keyword", "channel", "exclude_rules", "is_active", "created_at"]
+        read_only_fields = ["id", "is_active", "created_at"]
+        # 유니크 제약 자동 검증기는 중복을 400으로 돌려주므로 끄고 create_topic의 409를 쓴다
+        validators = []
+
+    def create(self, validated_data):
+        return create_topic(**validated_data)

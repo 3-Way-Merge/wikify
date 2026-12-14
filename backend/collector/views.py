@@ -1,4 +1,4 @@
-"""F02 · F03: Notion·단건(URL/PDF/텍스트) 수집, 원문 목록·청크 조회 REST API 뷰."""
+"""F02 · F03 · F04: Notion·단건(URL/PDF/텍스트) 수집, 원문 목록·청크 조회, 관심 토픽 REST API 뷰."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ from rest_framework.views import APIView
 
 from collector.exceptions import InvalidSourceInputError
 from collector.ingest.extractors import MAX_PDF_BYTES
-from collector.models import SourceChunk, SourceDocument
+from collector.models import SourceChunk, SourceDocument, Topic
 from collector.serializers import (
     JobAcceptedResponseSerializer,
     NotionCollectRequestSerializer,
     SourceChunkSerializer,
     SourceDocumentSerializer,
+    TopicSerializer,
     UploadSourceRequestSerializer,
 )
 from collector.services import start_notion_collect, start_upload_collect
@@ -95,3 +96,18 @@ class ChunkDetailView(generics.RetrieveAPIView):
     serializer_class = SourceChunkSerializer
     queryset = SourceChunk.objects.select_related("source_version__document")
     lookup_url_kwarg = "chunk_id"
+
+
+class TopicListView(generics.ListCreateAPIView):
+    """GET/POST /api/topics/ — 관심 토픽 목록 (등록 순)·등록."""
+
+    serializer_class = TopicSerializer
+    queryset = Topic.objects.order_by("created_at", "id")
+
+
+class TopicDetailView(generics.DestroyAPIView):
+    """DELETE /api/topics/{topic_id}/ — 관심 토픽 삭제 (수집된 원문의 topic_id는 NULL이 된다)."""
+
+    serializer_class = TopicSerializer  # 응답 본문은 없지만 drf-spectacular가 뷰를 빼지 않게 둔다
+    queryset = Topic.objects.all()
+    lookup_url_kwarg = "topic_id"

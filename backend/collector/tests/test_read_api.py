@@ -1,4 +1,4 @@
-"""F02 · F06: 원문 목록·청크 조회 API 테스트 (응답 모양은 docs/contracts/api_examples.json 기준)."""
+"""F02 · F04 · F06: 원문 목록·청크·관심 토픽 API 테스트 (응답 모양은 api_examples.json 기준)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from rest_framework.test import APIClient
 
-from collector.models import SourceChunk, SourceDocument, SourceVersion
+from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 
 API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 
@@ -111,11 +111,93 @@ def test_chunk_detail_unknown_id_returns_404(api):
     assert response.json()["detail"] == {}
 
 
-@pytest.mark.parametrize("path", ["/api/sources/", f"/api/chunks/{uuid.uuid4()}/"])
-def test_read_endpoints_require_authentication(db, settings, path):
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/sources/"),
+        ("get", f"/api/chunks/{uuid.uuid4()}/"),
+        ("get", "/api/topics/"),
+        ("post", "/api/topics/"),
+        ("delete", f"/api/topics/{uuid.uuid4()}/"),
+    ],
+)
+def test_endpoints_require_authentication(db, settings, method, path):
     settings.DEV_BYPASS_AUTH = False
 
-    response = APIClient().get(path)
+    response = getattr(APIClient(), method)(path)
 
     assert response.status_code == 401
     assert response.json()["error_code"] == "UNAUTHORIZED"
+
+
+def test_topic_create_and_list_match_examples(api):
+    request = {"keyword": "RRF 하이브리드 검색", "channel": "rss", "exclude_rules": "광고 제외"}
+
+    first = api.post("/api/topics/", request, format="json")
+    second = api.post(
+        "/api/topics/", {"keyword": "문서 청킹 전략", "channel": "news"}, format="json"
+    )
+    Topic.objects.filter(pk=first.json()["id"]).update(
+        created_at=datetime(2026, 12, 7, 9, 5, tzinfo=UTC)
+    )
+    Topic.objects.filter(pk=second.json()["id"]).update(
+        created_at=datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    )
+    listed = api.get("/api/topics/")
+
+    assert first.status_code == 201
+    assert _keys(first.json()) == _keys(_example_body("POST /api/topics/", status=201))
+    assert first.json()["is_active"] is True
+    assert second.json()["exclude_rules"] is None
+    assert listed.status_code == 200
+    assert _keys(listed.json()) == _keys(_example_body("GET /api/topics/"))
+    assert [t["id"] for t in listed.json()["results"]] == [second.json()["id"], first.json()["id"]]
+
+
+@pytest.mark.parametrize(
+    ("request_body", "field"),
+    [
+        ({"keyword": "  ", "channel": "rss"}, "keyword"),
+        ({"channel": "rss"}, "keyword"),
+        ({"keyword": "RAG", "channel": "blog"}, "channel"),
+        ({"keyword": "가" * 121, "channel": "rss"}, "keyword"),
+    ],
+)
+def test_topic_create_rejects_invalid_input(api, request_body, field):
+    response = api.post("/api/topics/", request_body, format="json")
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID"
+    assert field in response.json()["detail"]
+    assert not Topic.objects.exists()
+
+
+def test_topic_create_duplicate_keyword_channel_returns_409(api):
+    request = {"keyword": "RAG", "channel": "arxiv"}
+    api.post("/api/topics/", request, format="json")
+
+    duplicate = api.post("/api/topics/", request, format="json")
+    other_channel = api.post("/api/topics/", {**request, "channel": "rss"}, format="json")
+
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error_code"] == "DUPLICATE_TOPIC"
+    assert duplicate.json()["detail"] == {}
+    assert other_channel.status_code == 201
+    assert Topic.objects.count() == 2
+
+
+def test_topic_delete_returns_204_and_keeps_collected_documents(api):
+    topic = Topic.objects.create(keyword="RAG", channel=Topic.Channel.ARXIV)
+    document = _document("a", collected_at=datetime(2026, 12, 7, 9, 0, tzinfo=UTC))
+    SourceDocument.objects.filter(pk=document.pk).update(topic=topic)
+
+    response = api.delete(f"/api/topics/{topic.id}/")
+    again = api.delete(f"/api/topics/{topic.id}/")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert again.status_code == 404
+    assert again.json()["error_code"] == "NOT_FOUND"
+    assert not Topic.objects.exists()
+    document.refresh_from_db()
+    assert document.topic_id is None

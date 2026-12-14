@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from collector.exceptions import DuplicateSourceError, InvalidSourceInputError
+from django.db import IntegrityError, transaction
+
+from collector.exceptions import (
+    DuplicateSourceError,
+    DuplicateTopicError,
+    InvalidSourceInputError,
+)
 from collector.ingest.extractors import (
     extract_pdf_source,
     extract_text_source,
@@ -15,7 +21,7 @@ from collector.ingest.storage import (
     find_duplicate_document,
     save_source_version,
 )
-from collector.models import SourceDocument
+from collector.models import SourceDocument, Topic
 from wiki.jobs import start_job
 from wiki.models import Job
 
@@ -84,3 +90,15 @@ def start_upload_collect(
         return build_collect_result_summary([result])
 
     return start_job(Job.JobType.COLLECT, input_hash, _save)
+
+
+def create_topic(*, keyword: str, channel: str, exclude_rules: str | None = None) -> Topic:
+    """관심 토픽을 등록한다. 같은 (keyword, channel)이 있으면 409를 낸다."""
+    # 사전 조회만으로는 두 워커의 동시 등록을 못 막으므로 DB 유니크 제약 위반으로 판정한다
+    try:
+        with transaction.atomic():
+            return Topic.objects.create(
+                keyword=keyword, channel=channel, exclude_rules=exclude_rules
+            )
+    except IntegrityError as exc:
+        raise DuplicateTopicError() from exc

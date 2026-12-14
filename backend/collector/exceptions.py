@@ -31,3 +31,9 @@ class SourceFetchError(ApiError):
     status_code = 502
     default_code = "source_fetch_error"
     default_detail = "외부 원문을 가져오는 중 오류가 발생했습니다."
+
+
+class DuplicateTopicError(ApiError):
+    status_code = 409
+    default_code = "duplicate_topic"
+    default_detail = "같은 키워드와 채널의 관심 토픽이 이미 등록되어 있습니다."
