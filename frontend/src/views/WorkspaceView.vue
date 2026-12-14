@@ -18,10 +18,11 @@ import {
   Library,
   PenLine,
   Quote,
+  RefreshCw,
   Save,
   Sparkles,
 } from "lucide-vue-next";
-import { api, ApiError, errorText } from "@/api/client";
+import { api, ApiError, errorText, waitForJob } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
 import cover from "@/assets/cover-book.jpg";
@@ -132,13 +133,47 @@ const saveError = ref("");
 const notice = ref("");
 const noticeProposalLink = ref(false);
 const compacting = ref(false);
+const dreaming = ref(false);
+const briefingKey = ref(0);
 let compactTimer = null;
+let dreamController = null;
 const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
 
 function stopCompactPoll() {
   if (compactTimer) {
     clearTimeout(compactTimer);
     compactTimer = null;
+  }
+}
+
+async function runDreamingNow() {
+  if (dreaming.value) return;
+  dreaming.value = true;
+  saveError.value = "";
+  notice.value = "";
+  noticeProposalLink.value = false;
+  dreamController = new AbortController();
+  try {
+    const { job_id: jobId } = await api("/wiki/dreaming/run/", { method: "POST", body: {} });
+    const job = await waitForJob(jobId, () => {}, dreamController.signal);
+    if (job.status === "succeeded") {
+      const s = job.result_summary || {};
+      const read = s.sources_read ?? 0;
+      const updated = (s.pages_updated ?? 0) + (s.pages_created ?? 0);
+      const proposals = s.proposals_created ?? 0;
+      notice.value = `Dreaming 완료: 원문 ${read}건 처리, 위키 ${updated}건 반영, 제안 ${proposals}건`;
+      noticeProposalLink.value = proposals > 0;
+      await pages.load();
+      briefingKey.value += 1;
+      if (currentSlug()) await open(currentSlug());
+    } else {
+      saveError.value = job.error_message || "Dreaming 실행에 실패했습니다.";
+    }
+  } catch (e) {
+    if (e?.name !== "AbortError") saveError.value = errorText(e);
+  } finally {
+    dreaming.value = false;
+    dreamController = null;
   }
 }
 
@@ -261,7 +296,9 @@ onBeforeRouteUpdate((to, from) => {
   noticeProposalLink.value = false;
   saveError.value = "";
   stopCompactPoll();
+  dreamController?.abort();
   compacting.value = false;
+  dreaming.value = false;
 });
 
 function onBeforeUnload(e) {
@@ -272,6 +309,7 @@ function onBeforeUnload(e) {
 onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
 onBeforeUnmount(() => {
   stopCompactPoll();
+  dreamController?.abort();
   window.removeEventListener("beforeunload", onBeforeUnload);
 });
 </script>
@@ -302,33 +340,44 @@ onBeforeUnmount(() => {
           <Save :size="16" aria-hidden="true" />{{ saving ? "저장 중" : "저장" }}
         </button>
       </template>
-      <template v-else-if="pageReady">
-        <button
-          type="button"
-          class="subtle compact-btn"
-          :class="{ recommended: page.needs_compaction }"
-          :disabled="compacting"
-          @click="startCompaction"
-        >
-          <Sparkles :size="16" aria-hidden="true" />{{
-            compacting ? "다듬는 중…" : page.needs_compaction ? "문서 다듬기 권장" : "문서 다듬기"
+      <template v-else>
+        <button type="button" class="subtle" :disabled="dreaming" @click="runDreamingNow">
+          <RefreshCw :size="16" :class="{ spin: dreaming }" aria-hidden="true" />{{
+            dreaming ? "Dreaming 중…" : "Dreaming 실행"
           }}
         </button>
-        <RouterLink
-          class="subtle history-link"
-          :to="{ name: 'history', params: { slug: page.slug } }"
-        >
-          <History :size="16" aria-hidden="true" />버전 기록
-        </RouterLink>
-        <button type="button" class="primary" @click="startEdit">
-          <PenLine :size="16" aria-hidden="true" />문서 편집
-        </button>
+        <template v-if="pageReady">
+          <button
+            type="button"
+            class="subtle compact-btn"
+            :class="{ recommended: page.needs_compaction }"
+            :disabled="compacting"
+            @click="startCompaction"
+          >
+            <Sparkles :size="16" aria-hidden="true" />{{
+              compacting
+                ? "다듬는 중…"
+                : page.needs_compaction
+                  ? "문서 다듬기 권장"
+                  : "문서 다듬기"
+            }}
+          </button>
+          <RouterLink
+            class="subtle history-link"
+            :to="{ name: 'history', params: { slug: page.slug } }"
+          >
+            <History :size="16" aria-hidden="true" />버전 기록
+          </RouterLink>
+          <button type="button" class="primary" @click="startEdit">
+            <PenLine :size="16" aria-hidden="true" />문서 편집
+          </button>
+        </template>
       </template>
     </template>
 
     <div class="pages">
       <main class="reader">
-        <BriefingCard @open-page="openPage" />
+        <BriefingCard :key="briefingKey" @open-page="openPage" />
         <template v-if="page">
           <div class="cover">
             <div class="cover-title">

@@ -4,6 +4,7 @@ import vue from "@vitejs/plugin-vue";
 
 export default defineConfig({
   plugins: [vue()],
+  css: { postcss: { plugins: [] } },
   // 저장소 루트 .env 하나에서 VITE_ 변수(예: VITE_GOOGLE_OAUTH_CLIENT_ID)를 읽는다
   envDir: "..",
   resolve: {
