@@ -12,7 +12,7 @@ import {
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { BookMarked, ChevronRight, History, Library, PenLine, Quote, Save } from "lucide-vue-next";
-import { api, ApiError } from "@/api/client";
+import { api, ApiError, errorText } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
 import cover from "@/assets/cover-book.jpg";
@@ -73,7 +73,7 @@ async function open(slug) {
     if (currentSlug() !== slug) return;
     page.value = null;
     problem.value = "error";
-    errorMessage.value = e.message;
+    errorMessage.value = errorText(e);
   }
 }
 watch(currentSlug, (slug) => slug !== null && open(slug), { immediate: true });
@@ -123,7 +123,11 @@ const saveError = ref("");
 const notice = ref("");
 const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
 
+// 다음 문서를 불러오는 동안에는 화면의 page가 아직 이전 문서다
+const pageReady = computed(() => !!page.value && page.value.slug === currentSlug());
+
 function startEdit() {
+  if (!pageReady.value) return;
   draft.value = page.value.version.body_md;
   conflict.value = null;
   saveError.value = notice.value = "";
@@ -133,6 +137,11 @@ function startEdit() {
 function cancelEdit() {
   if (dirty.value && !window.confirm("저장하지 않은 변경 사항을 버릴까요?")) return;
   editing.value = false;
+  // 409 뒤라면 화면의 버전은 이미 다른 저장에 밀린 옛 버전이다
+  if (conflict.value) {
+    conflict.value = null;
+    open(currentSlug());
+  }
 }
 
 async function save() {
@@ -148,14 +157,15 @@ async function save() {
         change_summary: "직접 편집",
       },
     });
+    pages.load().catch(() => {});
+    if (data.slug !== currentSlug()) return; // 저장하는 사이 다른 문서로 옮겼다
     show(data);
     editing.value = false;
     conflict.value = null;
     notice.value = `저장했습니다 (버전 ${data.current_version_no}).`;
-    pages.load().catch(() => {});
   } catch (e) {
     if (e instanceof ApiError && e.code === "VERSION_CONFLICT") conflict.value = e.detail;
-    else saveError.value = e.message;
+    else saveError.value = errorText(e);
   } finally {
     saving.value = false;
   }
@@ -166,12 +176,14 @@ async function loadLatest() {
     return;
   try {
     // 새 기준 버전 번호와 문장·출처까지 함께 받는다
-    show(await api(`/wiki/pages/${page.value.id}/`));
+    const data = await api(`/wiki/pages/${page.value.id}/`);
+    if (data.slug !== currentSlug()) return;
+    show(data);
     draft.value = page.value.version.body_md;
     conflict.value = null;
     editorKey.value += 1;
   } catch (e) {
-    saveError.value = e.message;
+    saveError.value = errorText(e);
   }
 }
 
@@ -221,7 +233,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           <Save :size="16" aria-hidden="true" />{{ saving ? "저장 중" : "저장" }}
         </button>
       </template>
-      <template v-else-if="page">
+      <template v-else-if="pageReady">
         <RouterLink
           class="subtle history-link"
           :to="{ name: 'history', params: { slug: page.slug } }"
