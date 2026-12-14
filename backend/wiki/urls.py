@@ -9,6 +9,7 @@ from wiki.review.views import (
 )
 from wiki.schema.views import SchemaChatView, WikiSchemaListView
 from wiki.views import (
+    CompactView,
     CompileView,
     DreamingRunView,
     JobDetailView,
@@ -35,6 +36,7 @@ urlpatterns = [
     path("wiki/pages/<uuid:page_id>/", WikiPageDetailView.as_view(), name="wiki-page-detail"),
     path("wiki/pages/<uuid:page_id>/versions/", VersionListView.as_view(), name="wiki-versions"),
     path("wiki/pages/<uuid:page_id>/rollback/", RollbackView.as_view(), name="wiki-rollback"),
+    path("wiki/pages/<uuid:page_id>/compact/", CompactView.as_view(), name="wiki-compact"),
     path("proposals/", ProposalListView.as_view(), name="proposal-list"),
     path(
         "proposals/<uuid:proposal_id>/decision/",

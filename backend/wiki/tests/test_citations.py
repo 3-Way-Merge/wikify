@@ -89,10 +89,9 @@ def test_page_without_any_marker_or_with_uncited_line_is_rejected():
     assert any("마커로 끝나지 않는 줄" in e for e in verify_page(uncited, {chunk_id: CHUNK}))
 
 
-def test_quote_in_nfd_text_is_stored_as_original_substring():
+def test_quote_in_nfd_text_matches_after_nfc_normalization():
     body = unicodedata.normalize("NFD", CHUNK)
 
     span = match_quote("권장 청크 크기는 500토큰이다.", body)
 
-    assert span is not None and span in body
-    assert unicodedata.normalize("NFC", span) == "권장 청크 크기는 500토큰이다."
+    assert span == "권장 청크 크기는 500토큰이다."

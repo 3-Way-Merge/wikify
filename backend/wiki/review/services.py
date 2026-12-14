@@ -78,8 +78,11 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
 def _accept(proposal: Proposal, page: WikiPage) -> None:
     current = current_version(page)
     candidate = proposal.candidate_json
-    texts = {s["sentence_id"]: s["text"] for s in current.sentences_json}
     op = candidate.get("op", "replace")
+    if op == "compact":
+        _accept_compaction(proposal, page, current, candidate)
+        return
+    texts = {s["sentence_id"]: s["text"] for s in current.sentences_json}
     sid = candidate.get("sentence_id")
     if op != "add":
         # op 키가 없는 이전 형식은 기존 문장 텍스트로 대상을 찾는다
@@ -127,6 +130,48 @@ def _accept(proposal: Proposal, page: WikiPage) -> None:
         metadata=current.metadata_json,
         change_summary=candidate.get("change_summary") or f"제안 수락: {proposal.reason}",
         author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
+    )
+
+
+def _accept_compaction(
+    proposal: Proposal, page: WikiPage, current: WikiVersion, candidate: dict
+) -> None:
+    """문서 다듬기(Compaction) 제안 수락: 기준 버전 일치 검증 후 전체 본문 새 버전 생성."""
+    if proposal.base_version_id != current.id:
+        raise VersionConflict(STALE_PROPOSAL)
+    body = candidate["after_body_md"]
+    sentences = build_sentences(body)
+    citations = [
+        (c["sentence_id"], str(c["source_chunk_id"]), c["quote_text"])
+        for c in candidate.get("citations", [])
+    ]
+    raw_relations = candidate.get("relations", [])
+    existing_ids = {
+        str(pk)
+        for pk in WikiPage.objects.filter(
+            pk__in=[r["target_page_id"] for r in raw_relations]
+        ).values_list("id", flat=True)
+    }
+    relations = {
+        (str(r["target_page_id"]), r["relation_type"])
+        for r in raw_relations
+        if str(r["target_page_id"]) in existing_ids and str(r["target_page_id"]) != str(page.id)
+    }
+    metadata = {
+        **(candidate.get("metadata") or {}),
+        "compacted_version": page.current_version_no + 1,
+    }
+    create_version(
+        page,
+        schema_id=candidate.get("schema_id") or current.schema_id,
+        body_md=body,
+        sentences=sentences,
+        citations=citations,
+        relations=relations,
+        metadata=metadata,
+        change_summary=candidate.get("change_summary") or "문서 다듬기(Compaction) 수락",
+        author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
+        skip_unchanged=False,
     )
 
 

@@ -28,7 +28,7 @@ def _normalize(text: str) -> tuple[str, list[int]]:
 
 
 def match_quote(quote: str, body_text: str) -> str | None:
-    """인용문이 원문에 있으면 원문에서 잘라낸 그 구간을, 없거나 너무 짧으면 None."""
+    """인용문이 원문에 있으면 NFC 정규화 원문에서 잘라낸 그 구간을, 없거나 너무 짧으면 None."""
     needle = _normalize(unicodedata.normalize("NFC", quote))[0].strip()
     if len(needle) < MIN_QUOTE_LEN:
         return None
@@ -38,21 +38,7 @@ def match_quote(quote: str, body_text: str) -> str | None:
     if found < 0:
         return None
     start, end = positions[found], positions[found + len(needle) - 1] + 1
-    if body != body_text:
-        start, end = _original_span(body_text, start, end)
-    return body_text[start:end]
-
-
-def _original_span(text: str, start: int, end: int) -> tuple[int, int]:
-    """NFC 문자열의 [start, end) 구간에 해당하는 원문(NFD 등) 구간.
-
-    k글자 접두사를 NFC로 바꾼 길이가 처음 start를 넘는 곳이 시작, end 이하인 마지막 곳이 끝이다.
-    shortcut: 접두사마다 정규화해 O(n^2)이다. 청크는 문단 하나라 짧다. 긴 원문을 다루면 바꾼다.
-    """
-    lengths = [len(unicodedata.normalize("NFC", text[:k])) for k in range(len(text) + 1)]
-    first = next(k for k, n in enumerate(lengths) if n > start) - 1
-    last = max(k for k, n in enumerate(lengths) if n <= end)
-    return first, last
+    return body[start:end]
 
 
 SKIPPED_LINE = re.compile(r"\s*(?:#{1,6}\s.*|\|?[\s:|-]+\|?|(?:-{3,}|\*{3,}|_{3,}))?\s*")

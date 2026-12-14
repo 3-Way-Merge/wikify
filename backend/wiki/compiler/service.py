@@ -141,26 +141,10 @@ def check_pages(result: LlmCompileResult, chunk_texts, passed) -> list[tuple]:
 
 
 def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, str]:
-    """내부 링크를 넣은 최종 본문. 링크를 풀면서 출처 마커가 바뀐 문서는 실패로 뺀다.
-
-    예: 없는 slug 링크 `[[[ghost|7]]]`를 표시제목으로 풀면 검증하지 않은 마커 `[7]`이 생긴다.
-    """
-    keep = dict(passed)
+    """기존 위키와 이번 결과 문서의 제목을 찾아 내부 링크(`[[slug|제목]]`)를 삽입한다."""
     existing = dict(WikiPage.objects.values_list("slug", "title"))
-    while True:
-        titles = {**{slug: out.title for slug, out in keep.items()}, **existing}
-        bodies = {slug: link_titles(out.body_md, titles, slug) for slug, out in keep.items()}
-        broken = [
-            slug
-            for slug, body in bodies.items()
-            if {s["sentence_id"] for s in build_sentences(body)}
-            != {s.sentence_id for s in keep[slug].sentences}
-        ]
-        if not broken:
-            return bodies
-        for slug in broken:
-            codes[slug] = UNVERIFIED
-            del keep[slug]
+    titles = {**{slug: out.title for slug, out in passed.items()}, **existing}
+    return {slug: link_titles(out.body_md, titles, slug) for slug, out in passed.items()}
 
 
 def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, codes) -> dict:

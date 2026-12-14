@@ -36,3 +36,11 @@ class LlmKeyInvalid(ApiError):
     status_code = 400
     default_code = "llm_key_invalid"
     default_detail = "LLM 키나 모델 설정이 올바르지 않습니다. 설정에서 다시 등록하세요."
+
+
+class CompactionNotReady(ApiError):
+    """연결된 원문 청크가 없어 문서 다듬기(Compaction)를 시작할 수 없음 (docs/SPEC.md §7.2)."""
+
+    status_code = 400
+    default_code = "invalid"
+    default_detail = "재구성에 사용할 연결된 원문 청크가 없습니다."

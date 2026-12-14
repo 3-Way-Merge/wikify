@@ -69,6 +69,27 @@ def carry_sentences(old_sentences: list[dict], body: str) -> list[dict]:
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M)
 
 
+def split_sections(body: str) -> list[tuple[str | None, list[tuple[str, str]]]]:
+    """본문을 H2/H3 소제목 구간으로 나누고 각 구간의 `(sentence_id, text)` 목록을 돌려준다."""
+    masked = mask_code(body)
+    headings = [h for h in HEADING.finditer(masked) if len(h.group(1)) in (2, 3)]
+    spans: list[tuple[str | None, int, int]] = []
+    first_start = headings[0].start() if headings else len(body)
+    if first_start > 0:
+        spans.append((None, 0, first_start))
+    for i, h in enumerate(headings):
+        title = (HEADING.match(body, h.start()) or h).group(2).strip()
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(body)
+        spans.append((title, h.end(), end))
+    markers = parse_markers(body)
+    sections: list[tuple[str | None, list[tuple[str, str]]]] = []
+    for title, start, end in spans:
+        items = [(f"s{n}", text) for n, text, s_start, _ in markers if start <= s_start < end]
+        if title is not None or items:
+            sections.append((title, items))
+    return sections
+
+
 def next_marker_no(body: str, sentence_ids) -> int:
     """새 출처 마커 번호. 본문 마커와 문장 ID 중 가장 큰 번호 + 1 (지운 번호를 다시 쓰지 않는다)."""
     numbers = [n for n, *_ in parse_markers(body)]

@@ -125,6 +125,7 @@ class Proposal(models.Model):
         CONFLICT = "conflict", "conflict"
         DELETE = "delete", "delete"
         USER_EDITED = "user_edited", "user_edited"
+        COMPACTION = "compaction", "compaction"
 
     class Status(models.TextChoices):
         PENDING = "pending", "pending"
@@ -147,6 +148,7 @@ class Job(models.Model):
         COLLECT = "collect", "collect"
         COMPILE = "compile", "compile"
         DREAMING = "dreaming", "dreaming"
+        COMPACT = "compact", "compact"
         REINDEX = "reindex", "reindex"
         TOPIC = "topic", "topic"
 
@@ -171,7 +173,7 @@ class Job(models.Model):
 
 
 class LlmCredential(models.Model):
-    """사용자가 연결한 LLM 공급자 하나 (BYOK·구독 CLI, docs/DB_SPEC.md §13).
+    """사용자가 연결한 LLM 공급자 하나 (BYOK, docs/DB_SPEC.md §13).
 
     공급자마다 행이 최대 1개다. 기본·라이트 모델은 연결된 공급자 가운데 한 행씩이 맡는다
     (`main_model`·`light_model`이 채워진 행). 키 원문은 저장하지 않고 Fernet 암호문만 둔다.
@@ -182,16 +184,11 @@ class LlmCredential(models.Model):
         ANTHROPIC = "anthropic", "anthropic"
         GEMINI = "gemini", "gemini"
         GMS = "gms", "gms"
-        CLAUDE_CLI = "claude_cli", "claude_cli"
-        CODEX_CLI = "codex_cli", "codex_cli"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     provider = models.CharField(max_length=24, choices=Provider.choices, unique=True)
-    # 구독 CLI(claude_cli·codex_cli)는 키가 없어 NULL이다(로그인은 서버에 설치한 CLI가 가진다)
     api_key_encrypted = models.TextField(null=True, blank=True)
     key_hint = models.CharField(max_length=4, null=True, blank=True)
-    # 연결할 때 공급자의 모델 목록 API에서 불러온 채팅 모델.
-    # 목록 API가 없거나 실패하면 NULL(카탈로그)
     listed_models = models.JSONField(null=True, blank=True)
     # 이 연결이 기본·라이트 모델을 맡으면 그 모델. 전체에서 각각 한 행만 채운다
     main_model = models.CharField(max_length=100, null=True, blank=True)

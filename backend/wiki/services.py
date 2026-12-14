@@ -14,6 +14,7 @@ from django.shortcuts import get_object_or_404
 from collector.models import SourceChunk, SourceVersion
 from search_rag import contracts
 from wiki import llm
+from wiki.compaction import compact_page, needs_compaction
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import (
     LlmCompileResult,
@@ -125,7 +126,36 @@ def run_dreaming() -> dict:
     summary["sources_read"] = len(summary["source_version_ids"])
     if first_error is not None and not summary["source_version_ids"]:
         raise first_error
+    _trigger_auto_compaction(summary)
     return summary
+
+
+def _trigger_auto_compaction(summary: dict) -> None:
+    """이번 Dreaming으로 갱신된 문서 중 패치 누적이 임계값을 넘으면 Compaction 제안을 만든다.
+
+    자동 반영하지 않고 Proposal(reason="compaction")로만 남기며, 실패해도 이미 커밋된
+    Dreaming 갱신은 되돌리지 않는다.
+    """
+    version_ids = summary.get("wiki_version_ids") or []
+    if not version_ids:
+        return
+    page_ids = list(
+        WikiVersion.objects.filter(pk__in=version_ids)
+        .values_list("wiki_page_id", flat=True)
+        .distinct()
+    )
+    for page in WikiPage.objects.filter(pk__in=page_ids):
+        if not needs_compaction(page):
+            continue
+        try:
+            compacted = compact_page(page.id)
+        except Exception as exc:
+            logger.warning(
+                "Auto compaction failed for page %s with %s", page.id, type(exc).__name__
+            )
+            continue
+        if compacted.get("proposal_id"):
+            summary["proposals_created"] += 1
 
 
 def processed_source_versions() -> set[str]:
@@ -202,22 +232,27 @@ def _new_chunks(version: SourceVersion, done: set[str]) -> list[SourceChunk]:
     return [c for c in chunks if " ".join(c.body_text.split()) not in seen]
 
 
-def _candidates(document, chunks) -> list[tuple[WikiPage, WikiVersion]]:
-    """원문과 관련된 위키 문서 상위 3개와 그 현재 버전 (`search_wiki` 결과 순서)."""
+def _candidates(
+    document, chunks
+) -> tuple[list[tuple[WikiPage, WikiVersion]], dict[str, list[str]]]:
+    """원문과 관련된 위키 문서 상위 3개, 현재 버전, 그리고 매칭된 소제목 목록."""
     query = " ".join([document.title, *(c.body_text for c in chunks[:3])])
     hits = contracts.search_wiki(query, top_k=CANDIDATE_PAGES * 3)
     ids = list(dict.fromkeys(str(hit["wiki_page_id"]) for hit in hits))[:CANDIDATE_PAGES]
+    matched_sections: dict[str, list[str]] = {}
+    for hit in hits:
+        pid = str(hit["wiki_page_id"])
+        section = hit.get("section_title")
+        if pid in ids and section:
+            matched_sections.setdefault(pid, []).append(section)
     pages = {str(p.pk): p for p in WikiPage.objects.filter(pk__in=ids)}
-    return [(pages[i], current_version(pages[i])) for i in ids if i in pages]
+    return [(pages[i], current_version(pages[i])) for i in ids if i in pages], matched_sections
 
 
-def _generate_dreaming(
-    messages, document, chunks, candidates, rules, repair=False
-) -> LlmDreamingResult:
+def _generate_dreaming(messages, document, chunks, candidates, rules) -> LlmDreamingResult:
     if settings.USE_MOCK_LLM:
-        # 녹화가 지금 DB와 맞지 않아 수리 단계에 왔다면 같은 녹화를 다시 틀지 않는다
         pages = [page for page, _ in candidates]
-        return mock.dreaming_result(document, chunks, pages, rules, use_recording=not repair)
+        return mock.dreaming_result(document, chunks, pages, rules)
     try:
         return llm.invoke_structured(messages, LlmDreamingResult)
     except LlmOutputInvalid:
@@ -230,24 +265,25 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
     if not chunks:
         return stats
     chunk_texts = {str(c.id): c.body_text for c in chunks}
-    candidates = _candidates(version.document, chunks)
+    candidates, matched_sections = _candidates(version.document, chunks)
     pages = list(WikiPage.objects.order_by("title", "id"))
     messages = prompt.build_dreaming_messages(
-        schema.rules_json, version.document, chunks, candidates, pages
+        schema.rules_json,
+        version.document,
+        chunks,
+        candidates,
+        pages,
+        matched_sections=matched_sections,
+        max_candidate_chars=settings.WIKI_DREAMING_MAX_CANDIDATE_CHARS,
     )
     rules = schema.rules_json
     result = _generate_dreaming(messages, version.document, chunks, candidates, rules)
-    if settings.USE_MOCK_LLM:
-        # 녹화 재생은 녹화 당시 후보를 쓰므로, 지금 검색 결과에 없는 문서도 후보로 넣는다
-        known = {page.slug for page, _ in candidates}
-        extra = WikiPage.objects.filter(slug__in={u.slug for u in result.updates} - known)
-        candidates += [(page, current_version(page)) for page in extra]
     errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
     if errors:
         repair = prompt.build_repair_messages(
             messages, [(result.model_dump(), errors)], prompt.DREAMING_REPAIR
         )
-        result = _generate_dreaming(repair, version.document, chunks, candidates, rules, True)
+        result = _generate_dreaming(repair, version.document, chunks, candidates, rules)
         errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
         if errors:
             raise CitationVerificationFailed()

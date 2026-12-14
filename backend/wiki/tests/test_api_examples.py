@@ -34,6 +34,7 @@ EXPECTED_ENDPOINTS = [
     "PUT /api/wiki/pages/{page_id}/",
     "GET /api/wiki/pages/{page_id}/versions/",
     "POST /api/wiki/pages/{page_id}/rollback/",
+    "POST /api/wiki/pages/{page_id}/compact/",
     "GET /api/proposals/",
     "POST /api/proposals/{proposal_id}/decision/",
     "GET /api/briefing/latest/",
@@ -110,7 +111,7 @@ def test_link_check_rejects_malformed_links(text):
 
 
 def test_api_examples_has_exactly_spec_endpoints():
-    assert len(EXPECTED_ENDPOINTS) == 31
+    assert len(EXPECTED_ENDPOINTS) == 32
     assert sorted(_load()) == sorted(EXPECTED_ENDPOINTS)
 
 

@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from config.authentication import HasInternalToken, InternalTokenRequired
 from wiki import llm_settings
+from wiki.compaction import needs_compaction, start_compaction, versions_since_compaction
 from wiki.compiler.service import load_sources, start_compile
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.services import save_user_edit, start_dreaming
@@ -136,6 +137,8 @@ class WikiVersionSerializer(serializers.ModelSerializer):
 
 class WikiPageDetailSerializer(serializers.ModelSerializer):
     version = serializers.SerializerMethodField()
+    versions_since_compaction = serializers.SerializerMethodField()
+    needs_compaction = serializers.SerializerMethodField()
 
     class Meta:
         model = WikiPage
@@ -145,12 +148,46 @@ class WikiPageDetailSerializer(serializers.ModelSerializer):
             "title",
             "current_version_no",
             "user_edited",
+            "versions_since_compaction",
+            "needs_compaction",
             "updated_at",
             "version",
         ]
 
+    def _current(self, page):
+        cache = getattr(self, "_current_cache", None)
+        if cache is None:
+            cache = self._current_cache = {}
+        if page.pk not in cache:
+            cache[page.pk] = current_version(page)
+        return cache[page.pk]
+
     def get_version(self, page):
-        return WikiVersionSerializer(current_version(page)).data
+        return WikiVersionSerializer(self._current(page)).data
+
+    def get_versions_since_compaction(self, page):
+        return versions_since_compaction(page, self._current(page))
+
+    def get_needs_compaction(self, page):
+        return needs_compaction(page, self._current(page))
+
+
+class CompactRequestSerializer(serializers.Serializer):
+    schema_id = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_schema_id(self, value):
+        if value is not None and not WikiSchema.objects.filter(pk=value).exists():
+            raise serializers.ValidationError("없는 스키마입니다.")
+        return value
+
+
+class CompactView(APIView):
+    """문서 다듬기·재구성(Compaction) 비동기 실행 (docs/SPEC.md §7.2, §8.2)."""
+
+    def post(self, request, page_id):
+        serializer = CompactRequestSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        return accepted(start_compaction(page_id, serializer.validated_data.get("schema_id")))
 
 
 class WikiPageUpdateSerializer(serializers.Serializer):
@@ -182,20 +219,8 @@ class DreamingRunView(APIView):
 
 
 class LlmConnectRequestSerializer(serializers.Serializer):
-    # API 키는 공급자를 접두사로 정한다(wiki/credentials.py).
-    # 오류 문구에 입력값을 되돌려주지 않는다.
-    # 구독 요금제는 키 대신 subscription을 보낸다(둘 중 하나만)
-    api_key = serializers.CharField(write_only=True, required=False, max_length=512)
-    subscription = serializers.ChoiceField(
-        choices=["claude", "codex"],
-        required=False,
-        error_messages={"invalid_choice": "지원하지 않는 구독 요금제입니다."},
-    )
-
-    def validate(self, attrs):
-        if ("api_key" in attrs) == ("subscription" in attrs):
-            raise serializers.ValidationError("api_key와 subscription 중 하나만 보내세요.")
-        return attrs
+    # API 키는 접두사로 공급자를 정한다(wiki/credentials.py). 입력값은 오류에 되싣지 않는다.
+    api_key = serializers.CharField(write_only=True, max_length=512)
 
 
 class LlmModelChoiceSerializer(serializers.Serializer):
@@ -246,10 +271,7 @@ class LlmProviderListView(_LlmSettingsBase):
     def post(self, request):
         serializer = LlmConnectRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-        if "subscription" in data:
-            return Response(llm_settings.connect_subscription(data["subscription"]))
-        return Response(llm_settings.connect(data["api_key"]))
+        return Response(llm_settings.connect(serializer.validated_data["api_key"]))
 
 
 class LlmProviderDetailView(_LlmSettingsBase):

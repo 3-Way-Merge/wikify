@@ -191,11 +191,6 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
 LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "")  # 경량 호출(토픽 신규성 필터 등)
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
-# 구독 요금제 연동: 서버에 설치·로그인한 공식 CLI를 서브프로세스로 부른다 (docs/adr/0003).
-# 켤 것만 적는다 (claude_cli, codex_cli). 비우면 꺼진다. 운영 서버에서는 비워 둔다
-LLM_SUBSCRIPTION_CLIS = _parse_csv("LLM_SUBSCRIPTION_CLIS")
-CLAUDE_CLI_PATH = os.environ.get("CLAUDE_CLI_PATH", "claude")
-CODEX_CLI_PATH = os.environ.get("CODEX_CLI_PATH", "codex")
 
 SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
 ES_URL = os.environ.get("ES_URL", "http://elasticsearch:9200")
@@ -212,3 +207,8 @@ LOCAL_MEDIA_ROOT = str(BASE_DIR.parent / os.environ.get("LOCAL_MEDIA_ROOT", "./b
 LOCAL_SOURCE_ROOTS = _parse_local_source_roots("LOCAL_SOURCE_ROOTS")  # 입력 순서 유지
 LOCAL_SOURCE_MAX_FILES = 100  # 한 번의 가져오기에서 읽을 파일 수 상한
 LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한
+
+# Dreaming 후보 문맥 토큰 예산 & 문서 다듬기(Compaction) 임계값 (docs/SPEC.md §8.2)
+WIKI_DREAMING_MAX_CANDIDATE_CHARS = int(os.environ.get("WIKI_DREAMING_MAX_CANDIDATE_CHARS", "2000"))
+WIKI_COMPACTION_VERSION_THRESHOLD = int(os.environ.get("WIKI_COMPACTION_VERSION_THRESHOLD", "5"))
+WIKI_COMPACTION_CHAR_THRESHOLD = int(os.environ.get("WIKI_COMPACTION_CHAR_THRESHOLD", "4000"))
