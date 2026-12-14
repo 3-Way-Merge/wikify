@@ -1,9 +1,18 @@
 <script setup>
-// S03 위키 워크스페이스: 좌측 문서 목록·목차, 가운데 본문(브리핑·표지), 우측 출처 노트·질문하기
-import { computed, nextTick, reactive, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
-import { BookMarked, ChevronRight, History, Library, PenLine, Quote } from "lucide-vue-next";
-import { api } from "@/api/client";
+// S03 위키 워크스페이스: 좌측 문서 목록·목차, 가운데 본문(브리핑·표지·직접 편집), 우측 출처 노트·질문하기
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
+import { BookMarked, ChevronRight, History, Library, PenLine, Quote, Save } from "lucide-vue-next";
+import { api, ApiError } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
 import cover from "@/assets/cover-book.jpg";
@@ -12,6 +21,9 @@ import BriefingCard from "@/components/BriefingCard.vue";
 import CitationInspector from "@/components/CitationInspector.vue";
 import LibraryNav from "@/components/LibraryNav.vue";
 import WikiReader from "@/components/WikiReader.vue";
+
+// CodeMirror는 편집할 때만 받는다
+const WikiEditor = defineAsyncComponent(() => import("@/components/WikiEditor.vue"));
 
 const route = useRoute();
 const router = useRouter();
@@ -100,6 +112,87 @@ function onChatCitation({ wiki_page_id, section_title }) {
   if (slug === page.value?.slug) scrollToSection();
   else go(slug);
 }
+
+// FR-11 직접 편집
+const editing = ref(false);
+const draft = ref("");
+const editorKey = ref(0);
+const saving = ref(false);
+const conflict = ref(null); // 409 VERSION_CONFLICT의 detail
+const saveError = ref("");
+const notice = ref("");
+const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
+
+function startEdit() {
+  draft.value = page.value.version.body_md;
+  conflict.value = null;
+  saveError.value = notice.value = "";
+  editing.value = true;
+}
+
+function cancelEdit() {
+  if (dirty.value && !window.confirm("저장하지 않은 변경 사항을 버릴까요?")) return;
+  editing.value = false;
+}
+
+async function save() {
+  if (saving.value || !dirty.value) return;
+  saving.value = true;
+  saveError.value = "";
+  try {
+    const data = await api(`/wiki/pages/${page.value.id}/`, {
+      method: "PUT",
+      body: {
+        base_version_no: page.value.current_version_no,
+        body_md: draft.value,
+        change_summary: "직접 편집",
+      },
+    });
+    show(data);
+    editing.value = false;
+    conflict.value = null;
+    notice.value = `저장했습니다 (버전 ${data.current_version_no}).`;
+    pages.load().catch(() => {});
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "VERSION_CONFLICT") conflict.value = e.detail;
+    else saveError.value = e.message;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function loadLatest() {
+  if (!window.confirm("지금 초안을 버리고 최신본을 불러올까요? 남길 내용은 먼저 복사해 두세요."))
+    return;
+  try {
+    // 새 기준 버전 번호와 문장·출처까지 함께 받는다
+    show(await api(`/wiki/pages/${page.value.id}/`));
+    draft.value = page.value.version.body_md;
+    conflict.value = null;
+    editorKey.value += 1;
+  } catch (e) {
+    saveError.value = e.message;
+  }
+}
+
+const confirmLeave = () =>
+  !dirty.value || window.confirm("저장하지 않은 변경 사항이 있습니다. 이 화면을 떠날까요?");
+onBeforeRouteLeave(confirmLeave);
+// 문서 사이 이동은 같은 화면의 slug만 바뀌므로 여기서도 막는다
+onBeforeRouteUpdate((to, from) => {
+  if (to.params.slug === from.params.slug) return;
+  if (!confirmLeave()) return false;
+  editing.value = false;
+  notice.value = "";
+});
+
+function onBeforeUnload(e) {
+  if (!dirty.value) return;
+  e.preventDefault();
+  e.returnValue = "";
+}
+onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
 </script>
 
 <template>
@@ -109,7 +202,7 @@ function onChatCitation({ wiki_page_id, section_title }) {
         :pages="pages.pages"
         :active-slug="page?.slug || ''"
         :bodies="bodies"
-        :headings="page ? doc.headings : []"
+        :headings="page && !editing ? doc.headings : []"
         @navigate="go"
       />
     </template>
@@ -122,13 +215,22 @@ function onChatCitation({ wiki_page_id, section_title }) {
       </template>
     </template>
     <template #actions>
-      <template v-if="page">
+      <template v-if="editing">
+        <button type="button" class="subtle" @click="cancelEdit">취소</button>
+        <button type="button" class="primary" :disabled="saving || !dirty" @click="save">
+          <Save :size="16" aria-hidden="true" />{{ saving ? "저장 중" : "저장" }}
+        </button>
+      </template>
+      <template v-else-if="page">
         <RouterLink
           class="subtle history-link"
           :to="{ name: 'history', params: { slug: page.slug } }"
         >
           <History :size="16" aria-hidden="true" />버전 기록
         </RouterLink>
+        <button type="button" class="primary" @click="startEdit">
+          <PenLine :size="16" aria-hidden="true" />문서 편집
+        </button>
       </template>
     </template>
 
@@ -150,7 +252,27 @@ function onChatCitation({ wiki_page_id, section_title }) {
               ><PenLine :size="14" aria-hidden="true" />직접 편집됨</span
             >
           </div>
-          <WikiReader :doc="doc" :slug="page.slug" :selected="selected" @cite="onCite" />
+          <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+          <template v-if="editing">
+            <div class="edit-state" role="status">
+              <i aria-hidden="true"></i>{{ dirty ? "저장하지 않은 변경 사항" : "편집 중" }}
+              <small>Ctrl/⌘ + S로 저장</small>
+            </div>
+            <div v-if="conflict" class="save-error" role="alert">
+              다른 곳에서 이 문서가 먼저 저장되어(현재 버전 {{ conflict.current_version_no }})
+              저장하지 못했습니다. 내 초안은 편집기에 그대로 있습니다. 남길 내용을 복사한 뒤
+              최신본을 불러와 다시 고쳐 주세요.
+              <button type="button" @click="loadLatest">최신본 불러오기</button>
+            </div>
+            <details v-if="conflict" class="conflict-copy">
+              <summary>최신 저장본 보기 (버전 {{ conflict.current_version_no }})</summary>
+              <pre tabindex="0">{{ conflict.latest_body_md }}</pre>
+            </details>
+            <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
+            <WikiEditor :key="editorKey" v-model="draft" @save="save" @cite="onCite" />
+          </template>
+          <WikiReader v-else :doc="doc" :slug="page.slug" :selected="selected" @cite="onCite" />
         </template>
 
         <div v-else-if="problem === 'missing'" class="empty state">
@@ -193,6 +315,10 @@ function onChatCitation({ wiki_page_id, section_title }) {
 }
 .history-link:hover {
   background: var(--blue-wash);
+}
+.primary:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .state {
   margin-top: 24px;
