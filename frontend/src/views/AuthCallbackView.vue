@@ -1,7 +1,7 @@
 <script setup>
 // Google이 돌려보낸 인가 코드를 백엔드 JWT로 바꾼다. 코드는 로그·URL에 남기지 않는다.
 import { onMounted, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { api, ApiError, clearSession, saveSession } from "@/api/client";
 import LoginCard from "@/components/LoginCard.vue";
 
@@ -12,6 +12,10 @@ const error = ref("");
 // 내부 경로만 허용한다: 외부 주소(//host, /\host)로 가는 open redirect와 로그인 화면 되돌이를 막는다
 const safeNext = (path) =>
   typeof path === "string" && /^\/(?![/\\]|login|auth\/)/.test(path) ? path : "/wiki";
+
+// shortcut: main.js의 401 처리기가 /login?next=…로 보내 아래 실패 문구를 가린다.
+// 처리기가 auth-callback 화면을 건너뛰게 되면 이 줄을 지운다
+onBeforeRouteLeave((to) => !(to.name === "login" && to.query.next));
 
 onMounted(async () => {
   const { code, state, error: denied } = route.query;
