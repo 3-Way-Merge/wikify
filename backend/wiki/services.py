@@ -152,10 +152,15 @@ def processed_source_versions() -> set[str]:
 
 
 def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
-    """아직 처리하지 않은 원문 최신 버전 (`processed_source_versions`에 없는 것)."""
+    """아직 처리하지 않은 원문 최신 버전 (`processed_source_versions`에 없는 것).
+
+    `local_file` 문서는 동의 없이 외부 LLM으로 보내지 않도록 컴파일 여부와 상관없이 뺀다
+    (docs/SPEC.md §8.2).
+    """
     done = processed_source_versions() if done is None else done
     latest = (
         SourceVersion.objects.select_related("document")
+        .exclude(document__source_type="local_file")
         .order_by("document_id", "-version_no")
         .distinct("document_id")
     )

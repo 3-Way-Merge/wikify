@@ -19,6 +19,17 @@ def test_production_refuses_env_example_placeholders(monkeypatch, env, named):
         _fresh_settings(monkeypatch, DJANGO_DEBUG="false", **env)
 
 
+def test_production_refuses_dev_bypass_auth(monkeypatch):
+    with pytest.raises(ImproperlyConfigured, match="DEV_BYPASS_AUTH"):
+        _fresh_settings(
+            monkeypatch,
+            DJANGO_DEBUG="false",
+            INTERNAL_API_TOKEN="a-real-internal-token",
+            DEV_BYPASS_AUTH="true",
+        )
+    assert _fresh_settings(monkeypatch, DJANGO_DEBUG="true", DEV_BYPASS_AUTH="true").DEV_BYPASS_AUTH
+
+
 def test_local_debug_and_real_secrets_still_start(monkeypatch):
     # 로컬은 .env.example 그대로(DJANGO_DEBUG=true) 뜬다
     local = _fresh_settings(

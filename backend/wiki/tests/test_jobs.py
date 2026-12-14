@@ -79,6 +79,18 @@ def test_failed_job_records_generic_error_without_exception_text(caplog):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_failed_job_log_has_no_absolute_source_path(caplog, settings):
+    def boom():
+        raise RuntimeError("x")
+
+    finished = _wait_until_finished(start_job("collect", "8" * 64, boom).pk)
+
+    assert finished.status == Job.Status.FAILED
+    assert "wiki/tests/test_jobs.py:" in caplog.text
+    assert str(settings.BASE_DIR) not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
 def test_failed_job_records_domain_error_code_and_fixed_text():
     def fail():
         raise CitationVerificationFailed({"secret": "secret-xyz"})
@@ -90,6 +102,18 @@ def test_failed_job_records_domain_error_code_and_fixed_text():
     assert finished.error_message == (
         "CITATION_VERIFICATION_FAILED: 인용문이 원문 구간과 일치하지 않아 위키 반영을 중단했습니다."
     )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_job_whose_result_cannot_be_saved_fails_with_fixed_text():
+    """완료 기준 21: 성공 결과 저장이 예외면 running으로 남지 않고 고정 문구로 실패한다."""
+    job = start_job("collect", "9" * 64, lambda: {"x": "\udcff"})
+    finished = _wait_until_finished(job.pk)
+
+    assert finished.status == Job.Status.FAILED
+    assert finished.error_message == "INTERNAL_ERROR: 작업 중 오류가 발생했습니다."
+    assert "\udcff" not in finished.error_message
+    assert finished.finished_at is not None
 
 
 @pytest.mark.django_db

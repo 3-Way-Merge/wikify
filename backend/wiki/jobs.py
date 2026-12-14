@@ -1,11 +1,13 @@
 """202로 응답하는 엔드포인트가 쓰는 비동기 Job 실행 (docs/SPEC.md §5 공용 백엔드 기반)."""
 
 import logging
+import os
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -58,12 +60,24 @@ def _failure_message(exc: Exception) -> str:
     return FAILURE_MESSAGE
 
 
+def _source(filename: str) -> str:
+    # 절대 경로는 호스트 구조를 드러낸다. 프로젝트 파일은 backend/ 기준 상대 경로, 밖은 파일 이름만
+    relative = os.path.relpath(filename, settings.BASE_DIR)
+    return os.path.basename(filename) if relative.startswith("..") else relative
+
+
 def _run(job_id, func: Callable[[], dict | None]) -> None:
     jobs = Job.objects.filter(pk=job_id)
     try:
         jobs.update(status=Job.Status.RUNNING, started_at=timezone.now())
         try:
             result = func()
+            # 결과를 저장하지 못해도(예: JSON에 실을 수 없는 값) running으로 남기지 않는다
+            jobs.update(
+                status=Job.Status.SUCCEEDED,
+                result_summary=result,
+                finished_at=timezone.now(),
+            )
         except Exception as exc:
             # 예외 문구에는 자격 정보가 섞일 수 있다
             # DB에는 고정 문구만, 로그에는 종류와 위치만 남긴다
@@ -72,18 +86,13 @@ def _run(job_id, func: Callable[[], dict | None]) -> None:
                 job_id,
                 type(exc).__name__,
                 " <- ".join(
-                    f"{f.filename}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
+                    f"{_source(f.filename)}:{f.lineno}"
+                    for f in traceback.extract_tb(exc.__traceback__)
                 ),
             )
             jobs.update(
                 status=Job.Status.FAILED,
                 error_message=_failure_message(exc),
-                finished_at=timezone.now(),
-            )
-        else:
-            jobs.update(
-                status=Job.Status.SUCCEEDED,
-                result_summary=result,
                 finished_at=timezone.now(),
             )
     finally:

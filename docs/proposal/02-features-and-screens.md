@@ -29,7 +29,7 @@
 
 | FR | 기능 | 화면 | API | 저장 데이터 | 만드는 작업 | 현황 (12/10) |
 | --- | --- | --- | --- | --- | --- | --- |
-| FR-01 | Google OAuth 로그인 | S01 | `POST /api/auth/google/` | Django 사용자 (12개 테이블 밖) | 없음 | MVP 2 미착수. 12/13에 늦어지면 데모 계정으로 대체(Plan B) [확인] |
+| FR-01 | Google OAuth 로그인 | S01 | `POST /api/auth/google/` | Django 사용자 (13개 테이블 밖) | 없음 | MVP 2 미착수. 12/13에 늦어지면 데모 계정으로 대체(Plan B) [확인] |
 | FR-04 | 관심 토픽 자동 수집 | S08 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/`, `POST /api/internal/topics/collect/` | `topic`·`source_document`(`topic_auto`) | 토픽 수집 DAG(`topic_collect`) → 토픽 Job(`topic`) → 다음 Dreaming | DAG는 PR #14. 수집·필터 로직(T22)은 미착수. `news` 채널을 둘지는 DR19 [확인] |
 | FR-06 | 대화형 스키마 설정 | S07 | `POST /api/schemas/chat/`, `POST /api/schemas/` | `wiki_schema`(`mode=chat`, `revision`) | 요청 시 LLM 호출 (턴당 1~2회) | API는 PR #11·#13 [확인] |
 | FR-10 | 출처 인라인 스니펫 미리보기 | S03 우측 팝오버 | `GET /api/chunks/{chunk_id}/` | `source_chunk`·`source_document` | 없음 | API 미병합 (T07) [확인] |
@@ -180,7 +180,7 @@ FR-10(출처 팝오버)과 FR-13(모닝 브리핑)은 P1이지만 1절(1.5)의 3
 | 신뢰성: 실패 알림 | 브리핑은 최근 **성공한** Dreaming만 보여 주므로, 실패한 밤은 배치 실패 알림으로 알립니다. DAG task가 재시도까지 실패하면 `ALERT_WEBHOOK_URL`(Slack·Discord 웹훅)로 보냅니다 | `docs/SPEC.md` §5, PR #18 [확인] |
 | 보안: 키·비밀번호 | `LLM_API_KEY`, `NOTION_API_TOKEN`, `GOOGLE_OAUTH_CLIENT_SECRET`, `INTERNAL_API_TOKEN`, `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `FERNET_KEY`는 `.env`에만 두고 커밋하지 않습니다(`.env.example`에는 자리표시자만 둠). 배포 전에 `replace-me` 기본값을 바꿨는지 확인합니다 | `.env.example`, `AGENTS.md` §5 [확인] |
 | 보안: 자격 정보 노출 | 자격 정보는 `metadata_json`·`job.error_message`·로그·API 응답에 넣지 않습니다. 사용자 Notion 토큰을 DB에 저장한다면 Fernet으로 암호화합니다. Notion 토큰 입력칸은 가리고 브라우저에 저장하지 않습니다 | 규칙 [확인], 토큰 저장 위치(컬럼)는 [미확인], 입력칸 처리는 [가정] |
-| 보안: 인증 | 사용자 API는 미인증이면 `401`을 돌려주고, MVP 2부터 Google OAuth + JWT를 씁니다. 내부 엔드포인트는 `X-Internal-Token`이 비었거나 다르면 `401`입니다(상수 시간 비교, DR10). 운영 서버는 `DEV_BYPASS_AUTH=false`로 두고 Nginx HTTPS를 씁니다 | 인증 규칙 [확인: `docs/SPEC.md` §5, `backend/config/authentication.py`], 운영 설정·HTTPS는 T20 전이라 [가정] |
+| 보안: 인증 | 사용자 API는 미인증이면 `401`을 돌려주고, MVP 2부터 Google OAuth + 서명된 Bearer 토큰을 씁니다(허용 이메일 1개). 내부 엔드포인트는 `X-Internal-Token`이 비었거나 다르면 `401`입니다(상수 시간 비교, DR10). 운영 서버는 `DEV_BYPASS_AUTH=false`로 두고 Nginx HTTPS를 씁니다 | 인증 규칙 [확인: `docs/SPEC.md` §5, `backend/config/authentication.py`], 운영 설정·HTTPS는 T20 전이라 [가정] |
 | 확장성: 수집원 추가 | 새 수집원은 `source_document.source_type` 값 하나와 `backend/collector/` 수집 함수 하나만 더하면 됩니다. `source_version → source_chunk` 구조와 컴파일·Dreaming·인용 검증·색인은 그대로입니다. 토픽 채널은 `topic.channel` 값만 늘립니다 | `docs/DB_SPEC.md` §1~4 [확인] |
 | 확장성: 검색 백엔드 | `search_wiki`·`reindex_wiki_page` 시그니처는 고정입니다. `pgvector`로 바꿔도 호출부는 그대로입니다. 임베딩 모델을 바꾸면 `EMBEDDING_DIM`과 매핑을 다시 만들고 전체를 재색인합니다 | `backend/search_rag/contracts.py`, `docs/SPEC.md` §5 [확인] |
 | 확장성: 한계 | 단일 8GB 서버, 단일 사용자(`user_id` 없음)입니다. 목록 API는 50건씩 페이지로 나눕니다. 데이터 규모 추정은 4절(4.5)을 따릅니다 | 구조·페이지 크기 [확인: `backend/config/settings.py`], 데이터 규모 [가정] |
@@ -249,7 +249,7 @@ flowchart TD
 
 | 화면 | 표시 값 | 출처 | API 필드 | 저장 데이터 | 만드는 작업 |
 | --- | --- | --- | --- | --- | --- |
-| S01 | 로그인한 사용자 이름 | 원본 | `POST /api/auth/google/` → `user.name` | Django 사용자 (12개 테이블 밖) | Google OAuth 코드 검증 |
+| S01 | 로그인한 사용자 이름 | 원본 | `POST /api/auth/google/` → `user.name` | Django 사용자 (13개 테이블 밖) | Google OAuth 코드 검증 |
 | S02 | 원문 제목·유형·첫 수집 시각 | 원본 | `GET /api/sources/` → `title`, `source_type`, `collected_at` | `source_document` | 수집 Job |
 | S02 | 원문 최신 버전 번호 | 집계 | `latest_version_no` | `source_version.version_no` 최댓값 | 수집 Job |
 | S02 | 원본 링크 | 원본 | `original_url` | `source_document.original_url` | 수집 Job |

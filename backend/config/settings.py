@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -29,6 +30,23 @@ def _parse_float_or_none(name: str) -> float | None:
 def _parse_csv(name: str) -> list[str]:
     raw = os.environ.get(name, "")
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _parse_local_source_roots(name: str) -> dict[str, str]:
+    roots: dict[str, str] = {}
+    for index, item in enumerate(_parse_csv(name), start=1):
+        folder_id, _, path = (part.strip() for part in item.partition("="))
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", folder_id)
+            or not os.path.isabs(path)
+            or folder_id in roots
+        ):
+            # 경로 값은 메시지에 넣지 않는다(호스트·컨테이너 경로 노출 방지)
+            raise ImproperlyConfigured(
+                f"{name} item {index} must be '<folder_id>=<absolute path>'."
+            )
+        roots[folder_id] = path
+    return roots
 
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
@@ -135,7 +153,10 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
-    "DEFAULT_AUTHENTICATION_CLASSES": ["config.authentication.DevBypassAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "config.authentication.DevBypassAuthentication",
+        "collector.auth.authentication.BearerTokenAuthentication",
+    ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
 }
@@ -149,6 +170,13 @@ SPECTACULAR_SETTINGS = {
 
 USE_MOCK_LLM = _parse_bool("USE_MOCK_LLM")
 DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
+# 운영에서 우회가 켜지면 아무나 demo@local이 되고, 401이 안 나서 알아챌 신호도 없다
+if not DEBUG and DEV_BYPASS_AUTH:
+    raise ImproperlyConfigured("DEV_BYPASS_AUTH=true is not allowed with DJANGO_DEBUG=false.")
+# Google 로그인 (T14). 허용 목록이 비면 아무도 로그인하지 못한다
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+AUTH_ALLOWED_EMAILS = [email.lower() for email in _parse_csv("AUTH_ALLOWED_EMAILS")]
 
 INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 FERNET_KEY = os.environ.get("FERNET_KEY", "")
@@ -178,3 +206,9 @@ RAG_SCORE_THRESHOLD_VECTOR = _parse_float_or_none("RAG_SCORE_THRESHOLD_VECTOR")
 
 # 상대 경로는 .env.example처럼 저장소 루트 기준이다(실행 위치와 무관). 절대 경로는 그대로 쓴다
 LOCAL_MEDIA_ROOT = str(BASE_DIR.parent / os.environ.get("LOCAL_MEDIA_ROOT", "./backend/media"))
+
+# 로컬 폴더 수집 (docs/SPEC.md §7.1). "<폴더ID>=<컨테이너 안 절대 경로>"를 쉼표로 잇는다.
+# 비우면 꺼짐
+LOCAL_SOURCE_ROOTS = _parse_local_source_roots("LOCAL_SOURCE_ROOTS")  # 입력 순서 유지
+LOCAL_SOURCE_MAX_FILES = 100  # 한 번의 가져오기에서 읽을 파일 수 상한
+LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한

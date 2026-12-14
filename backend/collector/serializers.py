@@ -5,6 +5,8 @@ from __future__ import annotations
 from rest_framework import serializers
 
 from collector.ingest.extractors import MAX_PDF_BYTES
+from collector.models import SourceChunk, SourceDocument, Topic
+from collector.services import create_topic
 
 
 class NotionCollectRequestSerializer(serializers.Serializer):
@@ -51,7 +53,75 @@ class UploadSourceRequestSerializer(serializers.Serializer):
         return attrs
 
 
+class LocalFolderCollectRequestSerializer(serializers.Serializer):
+    folder_id = serializers.CharField(max_length=64)
+
+
+class LocalFolderSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+
+
 class JobAcceptedResponseSerializer(serializers.Serializer):
     job_id = serializers.CharField(source="id")
     job_type = serializers.CharField()
     status = serializers.CharField()
+
+
+class SourceDocumentSerializer(serializers.ModelSerializer):
+    topic_id = serializers.UUIDField(read_only=True)
+    latest_version_no = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SourceDocument
+        fields = [
+            "id",
+            "topic_id",
+            "source_type",
+            "external_id",
+            "title",
+            "original_url",
+            "collected_at",
+            "latest_version_no",
+        ]
+
+
+class ChunkDocumentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SourceDocument
+        fields = ["id", "title", "source_type", "original_url", "collected_at"]
+
+
+class SourceChunkSerializer(serializers.ModelSerializer):
+    source_version_id = serializers.UUIDField(read_only=True)
+    version_no = serializers.IntegerField(source="source_version.version_no", read_only=True)
+    # 문서 최초 수집 시각이 아니라 이 청크가 속한 원문 버전의 수집 시각 (FR-10 "수집 당시 날짜")
+    version_collected_at = serializers.DateTimeField(
+        source="source_version.created_at", read_only=True
+    )
+    document = ChunkDocumentSerializer(source="source_version.document", read_only=True)
+
+    class Meta:
+        model = SourceChunk
+        fields = [
+            "id",
+            "source_version_id",
+            "version_no",
+            "version_collected_at",
+            "locator",
+            "body_text",
+            "ordinal",
+            "document",
+        ]
+
+
+class TopicSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Topic
+        fields = ["id", "keyword", "channel", "exclude_rules", "is_active", "created_at"]
+        read_only_fields = ["id", "is_active", "created_at"]
+        # 유니크 제약 자동 검증기는 중복을 400으로 돌려주므로 끄고 create_topic의 409를 쓴다
+        validators = []
+
+    def create(self, validated_data):
+        return create_topic(**validated_data)

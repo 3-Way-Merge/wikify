@@ -127,6 +127,7 @@ services:
       - "8000:8000"
     volumes:
       - ../backend:/app
+      - ${WIKIFY_INBOX_DIR:-../wikify/inbox}:/data/wikify/inbox:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -146,6 +147,9 @@ services:
       dockerfile: infra/docker/frontend.Dockerfile
     image: llm-wiki-frontend:local
     container_name: llm-wiki-frontend
+    environment:
+      # vite.config.js의 /api 프록시 대상 (컨테이너 안의 127.0.0.1은 frontend 자신이다)
+      VITE_API_PROXY_TARGET: http://backend:8000
     ports:
       - "5173:5173"
     volumes:

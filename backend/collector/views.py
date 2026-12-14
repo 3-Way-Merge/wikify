@@ -1,9 +1,10 @@
-"""F02 · F03: Notion·단건(URL/PDF/텍스트) 수집 REST API 뷰."""
+"""F02 · F03 · F04: Notion·단건·로컬 폴더 수집, 원문 목록·청크 조회, 관심 토픽 REST API 뷰."""
 
 from __future__ import annotations
 
-from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from django.db.models import Max
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import generics, status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -11,12 +12,23 @@ from rest_framework.views import APIView
 
 from collector.exceptions import InvalidSourceInputError
 from collector.ingest.extractors import MAX_PDF_BYTES
+from collector.ingest.local_folder import allowed_folders
+from collector.models import SourceChunk, SourceDocument, Topic
 from collector.serializers import (
     JobAcceptedResponseSerializer,
+    LocalFolderCollectRequestSerializer,
+    LocalFolderSerializer,
     NotionCollectRequestSerializer,
+    SourceChunkSerializer,
+    SourceDocumentSerializer,
+    TopicSerializer,
     UploadSourceRequestSerializer,
 )
-from collector.services import start_notion_collect, start_upload_collect
+from collector.services import (
+    start_local_folder_collect,
+    start_notion_collect,
+    start_upload_collect,
+)
 
 
 class NotionCollectView(APIView):
@@ -74,3 +86,67 @@ class UploadSourceView(APIView):
             JobAcceptedResponseSerializer(job).data,
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class LocalFolderListView(APIView):
+    """GET /api/sources/local-folders/ — 허용 폴더 목록 (ID·이름만, 경로는 싣지 않는다)."""
+
+    @extend_schema(
+        responses={
+            200: inline_serializer(
+                "LocalFolderListResponse", {"results": LocalFolderSerializer(many=True)}
+            )
+        }
+    )
+    def get(self, request: Request) -> Response:
+        return Response({"results": LocalFolderSerializer(allowed_folders(), many=True).data})
+
+
+class LocalFolderCollectView(APIView):
+    """POST /api/sources/local/ — 허용 폴더 한 개의 Markdown 가져오기 시작."""
+
+    @extend_schema(
+        request=LocalFolderCollectRequestSerializer,
+        responses={202: JobAcceptedResponseSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        serializer = LocalFolderCollectRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        job = start_local_folder_collect(folder_id=serializer.validated_data["folder_id"])
+        return Response(
+            JobAcceptedResponseSerializer(job).data,
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class SourceListView(generics.ListAPIView):
+    """GET /api/sources/ — 수집된 원문 목록 (수집 순)."""
+
+    serializer_class = SourceDocumentSerializer
+    queryset = SourceDocument.objects.annotate(
+        latest_version_no=Max("sourceversion__version_no")
+    ).order_by("collected_at", "id")
+
+
+class ChunkDetailView(generics.RetrieveAPIView):
+    """GET /api/chunks/{chunk_id}/ — 출처 팝오버용 원문 구간."""
+
+    serializer_class = SourceChunkSerializer
+    queryset = SourceChunk.objects.select_related("source_version__document")
+    lookup_url_kwarg = "chunk_id"
+
+
+class TopicListView(generics.ListCreateAPIView):
+    """GET/POST /api/topics/ — 관심 토픽 목록 (등록 순)·등록."""
+
+    serializer_class = TopicSerializer
+    queryset = Topic.objects.order_by("created_at", "id")
+
+
+class TopicDetailView(generics.DestroyAPIView):
+    """DELETE /api/topics/{topic_id}/ — 관심 토픽 삭제 (수집된 원문의 topic_id는 NULL이 된다)."""
+
+    serializer_class = TopicSerializer  # 응답 본문은 없지만 drf-spectacular가 뷰를 빼지 않게 둔다
+    queryset = Topic.objects.all()
+    lookup_url_kwarg = "topic_id"

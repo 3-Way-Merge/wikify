@@ -1,5 +1,5 @@
 #!/bin/sh
-# 브랜치 이름과 커밋 제목이 AGENTS.md §9의 규칙을 따르는지 검사한다.
+# 브랜치 이름과 커밋 제목이 docs/CONVENTIONS.md §1의 규칙을 따르는지 검사한다.
 # 켜는 방법: git config core.hooksPath .githooks (orca.yaml의 setup이 자동으로 실행)
 
 types='feat|fix|refactor|docs|test|chore|style|infra'

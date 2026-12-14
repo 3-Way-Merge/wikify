@@ -60,7 +60,7 @@ def test_rollback_copies_old_version_as_new_one(
     assert set(data) == set(_example("POST /api/wiki/pages/{page_id}/rollback/")["body"])
     assert data["current_version_no"] == 3 and data["user_edited"] is False
     assert data["version"]["author_type"] == "rollback"
-    assert data["version"]["change_summary"] == "버전 1으로 되돌리기"
+    assert data["version"]["change_summary"] == "버전 1로 되돌리기"
     assert data["version"]["body_md"] == v1.body_md
     assert [s["citations"] for s in data["version"]["sentences"]][0]
     assert WikiVersion.objects.get(wiki_page_id=RAG_ID, version_no=2).body_md == v2_body

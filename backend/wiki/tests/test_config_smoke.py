@@ -77,7 +77,7 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
 
 
 KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "LLM_LIGHT_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
-KEY_VARS += ["LLM_SUBSCRIPTION_CLIS"]
+KEY_VARS += ["LLM_SUBSCRIPTION_CLIS", "DEV_BYPASS_AUTH"]
 
 
 def _fresh_settings(monkeypatch, **env):

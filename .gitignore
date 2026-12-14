@@ -40,7 +40,7 @@ airflow/airflow.db
 airflow/airflow-webserver.pid
 
 # Node / Vue / Vite
-node_modules/
+node_modules
 frontend/dist/
 frontend/dist-ssr/
 frontend/.vite/
@@ -51,5 +51,6 @@ yarn-debug.log*
 # Docker / Local Data Volumes
 infra/data/
 infra/backups/
+/wikify/
 *.dump
 *.sql.gz

@@ -11,6 +11,12 @@
     "format": "prettier --write src/"
   },
   "dependencies": {
+    "@codemirror/lang-markdown": "^6.5.3",
+    "codemirror": "^6.0.2",
+    "diff": "^9.0.0",
+    "diff2html": "^3.8.16",
+    "lucide-vue-next": "^1.0.0",
+    "markdown-it": "^15.0.3",
     "pinia": "^2.2.0",
     "vue": "^3.5.0",
     "vue-router": "^4.4.0"

@@ -9,7 +9,6 @@
 - **API 구현 현황**: `wiki/` 엔드포인트는 모두 main에 있다(`GET /api/schemas/`·`GET /api/jobs/{job_id}/`는 T08·T28, 나머지는 PR #10~#14로 병합) [확인].
   - `collector/`(원문 등록·목록, `/api/chunks/`, 토픽)와 `search_rag/`(`/api/chat/`)에는 아직 뷰가 없다 [확인].
   - `backend/search_rag/contracts.py`의 `search_wiki`·`reindex_wiki_page`는 아직 `NotImplementedError`다 [확인]. 그래서 김혜현의 DB Mock이 병합되기 전에는 Dreaming 실경로가 원문마다 실패해 S04·S05에 나올 데이터가 생기지 않는다(→ 6절(6.9)).
-  - 그 전까지 화면은 `VITE_USE_MOCK_API=true`로 Mock 데이터를 쓴다.
 - **이름의 기준**: API 경로와 필드명은 `docs/SPEC.md` §7과 `docs/contracts/api_examples.json`을, 테이블과 컬럼명은 `docs/DB_SPEC.md`를 그대로 따랐다 [확인].
 - **예시 값**: 시드 원문 5건과 시드 위키 5건(`rag`, `embedding`, `bm25`, `hybrid-search`, `chunking`)을 썼다. 출처는 `backend/seeds/`다 [확인].
   - 야간 Dreaming 이후의 상태는 `backend/wiki/tests/test_dreaming.py` 시나리오를 따랐다. 원문 3건을 읽어 보강 1건(`hybrid-search` v2)은 자동 반영하고, 충돌 1건(`chunking`)은 제안으로 만들고, 노이즈 1건은 무시한다 [확인]. 이 테스트는 LLM 응답과 `search_wiki`를 가짜로 바꿔 끼운다. 실제 LLM 녹화(PR #23)는 더 많이 고쳐서 컴파일 문서 6개(`vector-search` 추가)와 Dreaming 자동 보강 2·새 문서 1(`rrf`)·제안 3이 나왔다 [확인]. 와이어프레임은 화면 구성을 보이려고 단순한 테스트 시나리오를 그대로 그렸고 시연 수치는 1절(1.5)이 기준이다.

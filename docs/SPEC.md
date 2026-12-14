@@ -10,7 +10,7 @@
 
 | ID | 단계 | 우선순위 | 명칭 | 핵심 요구사항 & 해결방안 | 검수 기준 |
 | --- | --- | --- | --- | --- | --- |
-| **FR-01** | MVP 2 | P1 | Google OAuth 로그인 | Google 로그인 → JWT 발급 (D7 지연 시 Plan B: 데모 계정) | 비인가 보호 API 401 차단, 로그인 후 진입 확인 |
+| **FR-01** | MVP 2 | P1 | Google OAuth 로그인 | Google 로그인 → 허용 이메일 확인 → 서명된 Bearer 토큰 발급(§5, D7 지연 시 Plan B: 데모 계정) | 비인가 보호 API 401 차단, 로그인 후 진입 확인 |
 | **FR-02** | MVP 1 | P0 | Notion API 연동 및 수집 | 제목·문단·리스트·코드·토글·이미지 Markdown 변환(특수 블록 평문 폴백), 이미지 로컬 영구 저장 | 시연 Notion 5건 수집 및 이미지·링크 누락 없음 |
 | **FR-03** | MVP 1 | P0 | 단건 입력 및 중복 방지 | URL·PDF·텍스트 직접 입력, `SourceDocument` + 불변 `SourceVersion`, `UNIQUE(document_id, content_hash)` | 동일 URL/해시 재수집 중복 미생성, 수정본은 새 버전 저장 |
 | **FR-04** | MVP 3 | P1 | 관심 토픽 자동 수집 | 토픽 키워드로 뉴스·RSS·arXiv 정기 수집 + 기존 위키 대비 LLM 관련도·신규성 필터 (지연 시 1채널 축소) | 관심 토픽 등록 후 신규 기사만 선별 적재 |
@@ -100,9 +100,13 @@
 
 ## 5. 시스템 아키텍처
 
+이 절에는 지금 동작하는 "현행 구조"와 옮겨 갈 "목표 구조(로컬 실행)"가 함께 있습니다. §6~§8의 계약은 현행 구조 기준이고, 목표 구조로 옮기는 순서는 `docs/PLAN.md` §5 로드맵을 따릅니다.
+
+### 현행 구조
+
 ```text
 [Vue.js 3단 UI (김혜현)]
-        │  HTTPS REST API (snake_case, JWT / DEV_BYPASS_AUTH)
+        │  HTTPS REST API (snake_case, Bearer 서명 토큰 / DEV_BYPASS_AUTH)
         ▼
 [DRF 단일 백엔드 서버 — Gunicorn 2w/4t]
    ├── collector/  (최수빈): OAuth, Notion/URL/PDF/토픽 수집, 원문 조회
@@ -152,7 +156,8 @@
     - 임베딩 클라이언트는 `wiki.credentials.embedding_config()`가 돌려준 `ModelConfig`의 `embedding_kwargs()`를 `init_embeddings(**kwargs)`에 그대로 넘겨 만듭니다. 키·주소와 공급자별 차원 인자(openai `dimensions`, google_genai `output_dimensionality`)가 맞춰져 있습니다. google_genai에 `dimensions`를 주면 오류 없이 버려져 3072차원이 나옵니다. 키는 늘 직접 넘기므로 환경의 `GOOGLE_API_KEY`를 몰래 쓰지 않습니다. GMS 가이드는 임베딩 차원 지정(`output_dimensionality`·`dimensions`)이 그대로 전달되는지 적지 않았으므로, 첫 호출에서 벡터 길이가 `EMBEDDING_DIM`과 같은지 확인합니다 [미확인].
     - **임베딩을 만들 수 없을 때**(`embedding_config()`가 `None`이거나 호출이 실패할 때) `search_rag`는 예외를 올리지 않고 키워드 검색으로 내려갑니다. `reindex_wiki_page`는 `embedding` 없이 텍스트 필드만 색인하고, `search_wiki(mode="hybrid")`는 `keyword` 결과를 돌려주며 경고 로그를 남깁니다. `mode="vector"`만 오류를 냅니다(평가용 모드라 조용히 바꾸지 않음). `embedding_config()`는 연결 가운데 임베딩이 되는 공급자(GMS·Gemini·OpenAI)가 없을 때(예: Anthropic만 연결)와, 연결도 서버 키도 없을 때 `None`입니다. 연결로 임베딩을 못 만들 때 서버 키로 넘어가지 않습니다. 자기 키를 등록한 사용자의 노트를 서버 공급자로 보내지 않기 위해서입니다. 그래서 Anthropic 키를 등록한 구성에서는 키워드 검색이 장애 대응이 아니라 정상 구성입니다. 10문항 평가(§4)는 임베딩이 되는 구성(GMS·Gemini·OpenAI 키)을 고정한 채 돌리고, 평가 전에 `embedding`이 있는 섹션 수가 전체 섹션 수와 같은지 확인합니다. 임베딩 모델이 바뀌면(키 등록·해제) 백엔드가 `reindex` Job으로 전체를 다시 색인합니다.
 - **배치 실패 알림**: DAG task가 재시도까지 실패하면 `on_failure_callback`이 `ALERT_WEBHOOK_URL`(Slack·Discord incoming webhook)로 DAG·task 이름, 실행 ID, 예외 요약을 보냅니다. URL이 비어 있으면 보내지 않고, 알림 전송 실패는 DAG 결과를 바꾸지 않습니다.
-- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, JWT)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다. `DJANGO_DEBUG`가 꺼진 운영에서 `INTERNAL_API_TOKEN`이나 `DJANGO_SECRET_KEY`가 `.env.example`의 자리표시자(`replace-me`, `replace-me-with-a-secure-secret-key`) 그대로면 서버가 기동하지 않습니다(`ImproperlyConfigured`). 누구나 아는 값이라 내부 API와 세션 서명이 열리기 때문입니다.
+- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, Bearer 토큰)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다. `DJANGO_DEBUG`가 꺼진 운영에서 `INTERNAL_API_TOKEN`이나 `DJANGO_SECRET_KEY`가 `.env.example`의 자리표시자(`replace-me`, `replace-me-with-a-secure-secret-key`) 그대로면 서버가 기동하지 않습니다(`ImproperlyConfigured`). 누구나 아는 값이라 내부 API와 세션 서명이 열리기 때문입니다. 같은 이유로 `DJANGO_DEBUG`가 꺼져 있는데 `DEV_BYPASS_AUTH=true`여도 기동하지 않습니다.
+- **사용자 인증(Google OAuth, T14)**: 프론트엔드가 Google 인가 화면(`response_type=code`, `scope=openid email profile`)으로 보내고, 돌아온 `code`와 `redirect_uri`를 `POST /api/auth/google/`로 넘깁니다. 백엔드는 `GOOGLE_OAUTH_CLIENT_ID`·`GOOGLE_OAUTH_CLIENT_SECRET`으로 Google 토큰 엔드포인트에서 코드를 교환하고(10초), ID 토큰의 `iss`·`aud`·`exp`·`email_verified`를 확인합니다. 이메일이 `AUTH_ALLOWED_EMAILS`(쉼표 구분, 대소문자 무시)에 없으면 `403 FORBIDDEN`이고, 목록이 비면 아무도 로그인하지 못합니다. Google 장애·시간 초과·클라이언트 미설정은 `503 SERVICE_UNAVAILABLE`이고, 문구는 `Google 로그인 서비스에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.`입니다. 발급 토큰은 JWT가 아니라 `django.core.signing`으로 서명한 토큰이고 12시간(`expires_in: 43200`) 유효합니다. API는 `Authorization: Bearer <access_token>`으로 부릅니다. 요청마다 서명·만료와 허용 목록을 다시 확인하므로, 목록에서 이메일을 지우면 발급한 토큰도 바로 `401`입니다. Google 토큰은 저장하지 않고, 코드·토큰·보안 비밀은 로그에 남기지 않습니다. `DEV_BYPASS_AUTH=true`면 토큰 없이 `demo@local`로 인증됩니다.
 
 ### 공용 백엔드 기반
 세 앱(`collector`, `wiki`, `search_rag`)이 함께 쓰는 기반입니다. 관리자는 홍석진입니다.
@@ -176,7 +181,61 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 - `func`가 예외를 내면 `error_message`에는 `INTERNAL_ERROR: 작업 중 오류가 발생했습니다.`만 기록하고 예외 문구는 남기지 않습니다. 단, `ApiError`를 상속한 도메인 에러(예: `CITATION_VERIFICATION_FAILED`, `NOTION_AUTH_ERROR`)는 그 클래스에 고정된 `<DEFAULT_CODE 대문자>: <default_detail>`을 기록합니다. 예외 인스턴스에 넘긴 문구·`detail`은 쓰지 않으므로 자격 정보가 섞이지 않습니다.
 - `input_hash`는 호출하는 쪽이 만든 64자 이하의 문자열입니다(`docs/DB_SPEC.md` §10). 토큰 같은 자격 정보를 재료로 쓰지 않습니다.
 - 인증 클래스와 에러 응답 변환은 `settings.py`가 연결하므로 View가 따로 부르지 않습니다.
-- MVP 2(T14)의 JWT 인증 클래스는 최수빈이 `collector/auth/`에 만들고, `config/settings.py`에 연결하는 줄은 홍석진이 넣습니다(`AGENTS.md` §4).
+- MVP 2(T14)의 인증 클래스 `collector.auth.authentication.BearerTokenAuthentication`은 `collector/auth/`에 있고, `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에서 `DevBypassAuthentication` 다음에 둡니다(`AGENTS.md` §4).
+
+### 목표 구조(로컬 실행)
+
+개인 원문의 수집·저장·검색·Compile·Dreaming은 사용자 PC의 로컬 엔진에서 돌립니다(Local-first 실행). Azure에는 공용 토픽 수집, 사용자 계정 인증·관리, 업데이트 배포만 둡니다. 개인 문서를 Azure로 올려 작업을 대신 실행하는 경로는 만들지 않습니다. 결정 근거는 `docs/adr/0004-local-first-execution.md`, 용어는 `GLOSSARY.md`입니다.
+
+```text
+                 Azure Cloud
+        ┌─────────────────────────┐
+        │ 공용 토픽 수집           │
+        │ 사용자 계정 인증 및 관리 │
+        │ 업데이트 배포           │
+        └────────────┬────────────┘
+                     │
+        ┌────────────▼────────────┐
+        │ Local Wikify Engine     │
+        │                         │
+        │ 원문 수집 모듈          │
+        │ ├─ Notion               │
+        │ ├─ 뉴스 및 논문         │
+        │ └─ Local Folder         │
+        │          ↓              │
+        │ LLM API Backend         │
+        │ ├─ Compile              │
+        │ ├─ Dreaming             │
+        │ └─ Citation Validation  │
+        │          ↓              │
+        │ PostgreSQL + ES         │
+        │          ↓              │
+        │ ├─ RAG Chatbot          │
+        │ └─ Markdown Editor      │
+        └────────────┬────────────┘
+                     │
+              Vue Web Frontend
+                     │
+              Desktop WebView
+                 (향후)
+```
+
+**Local-first의 뜻**
+
+| 항목 | 기준 |
+| --- | --- |
+| 실행 위치 | 사용자 PC |
+| 데이터 기준 | PostgreSQL (단일 진실 공급원) |
+| 검색 색인 | Elasticsearch (언제든 다시 만들 수 있는 파생 색인) |
+| 배치 실행 | Airflow |
+| 사용자 인터페이스 | Vue 웹 |
+| 원문 입력 | Markdown과 외부 수집 모듈 |
+
+SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 않습니다. Markdown 파일은 입력과 선택적 출력 형식으로만 씁니다. 원문 버전과 위키 승인본의 기준은 로컬 PostgreSQL입니다.
+
+**실행 등급**: 사용자 PC의 하드웨어에 맞춰 `Lite`, `Standard`, `Advance` 세 등급을 둡니다. 세 등급 모두 같은 위키·출처 정책을 씁니다. 등급별 하드웨어 기준과 모델은 성능 측정 뒤 확정합니다.
+
+**Dreaming**: Dreaming은 모든 실행 등급에서 Local 단일 모드입니다. 로컬 문서(`local_file`)를 Dreaming 대상으로 고르는 규칙은 §8.2에 있습니다.
 
 ---
 
@@ -220,14 +279,86 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 ### 7.1 인증 및 수집 (`collector/`)
 | Method | Endpoint | 설명 | 비고 |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/google/` | Google OAuth 코드 검증 및 JWT 발급 | MVP 2 (MVP 1은 `DEV_BYPASS_AUTH`) |
+| `POST` | `/api/auth/google/` | Google OAuth 코드 검증 및 접근 토큰(Bearer, 12시간) 발급 | MVP 2 (MVP 1은 `DEV_BYPASS_AUTH`). 잘못된 코드·Google 4xx·ID 토큰 클레임 불일치는 `401 UNAUTHORIZED`, 허용 목록 밖 이메일은 `403 FORBIDDEN`, Google 장애·시간 초과·클라이언트 미설정은 `503` |
 | `POST` | `/api/sources/notion/` | Notion 토큰·페이지 등록 및 수집 시작 | 동기 preflight(`GET /v1/pages/{page_id}`) 후 `401/403/404`는 `400 NOTION_AUTH_ERROR`, 상위 장애·타임아웃·429는 `502 NOTION_UPSTREAM_ERROR`, 통과 시 `202` + `job_id` |
 | `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | 요청 시점 제한 추출·LF `content_hash` precheck로 기존 중복은 `409 DUPLICATE_SOURCE`(`detail.document_id`), 신규/수정본은 `202` + `job_id`(동시 레이스 중복 Job은 `succeeded` + `versions_created: 0`으로 멱등 종료). PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
 | `GET` | `/api/sources/` | 수집된 원문 목록 조회 | |
-| `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각 |
-| `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3 |
+| `GET` | `/api/sources/local-folders/` | 서버에 등록된 허용 폴더 목록 조회 | 요청 없음. `200 {"results": [{"id": "inbox", "name": "inbox"}]}`. 꺼져 있으면 `{"results": []}`. 페이지네이션 없음. 경로는 싣지 않음 |
+| `POST` | `/api/sources/local/` | 허용 폴더 한 개의 Markdown 가져오기 시작 | 요청 `{"folder_id": "inbox"}`. `202` + `job_id`(`job_id`, `job_type`, `status`). 같은 폴더의 가져오기가 대기·실행 중이면 새 Job을 만들지 않고 그 Job을 돌려줌(`start_job_once`). 등록되지 않은 ID, 경로 문자열, 꺼진 상태는 `400 INVALID_SOURCE_INPUT`(`등록되지 않은 로컬 폴더입니다.`, `detail: {}`)이고 입력값을 응답에 되싣지 않음. `folder_id`가 없거나 64자를 넘으면 DRF 검증 오류 `400` |
+| `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각. `version_no`는 청크가 속한 원문 버전 번호(`source_version.version_no`, 정수) |
+| `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3. 목록은 등록순(`created_at`, `id`). 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC` |
 | `DELETE` | `/api/topics/{topic_id}/` | 관심 토픽 삭제 | MVP 3 |
 | `POST` | `/api/internal/topics/collect/` | Airflow 전용 토픽 자율 수집 트리거 | `X-Internal-Token` 필수 |
+
+#### 로컬 폴더 수집 (`local_file`)
+
+허용 폴더의 Markdown 파일을 원문으로 가져옵니다. 사용자와 클라이언트는 경로가 아니라 폴더 ID로만 가리킵니다. 두 엔드포인트의 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따르고 `AllowAny`를 붙이지 않습니다. 새 오류 코드는 없습니다.
+
+- **설정** (`backend/config/settings.py`):
+
+  ```python
+  # 로컬 폴더 수집 (docs/SPEC.md §7.1). "<폴더ID>=<컨테이너 안 절대 경로>"를 쉼표로 잇는다. 비우면 꺼짐
+  LOCAL_SOURCE_ROOTS: dict[str, str]          # 예: {"inbox": "/data/wikify/inbox"}. 입력 순서 유지
+  LOCAL_SOURCE_MAX_FILES = 100                # 한 번의 가져오기에서 읽을 파일 수 상한
+  LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한
+  ```
+
+  - 환경 변수 형식은 `LOCAL_SOURCE_ROOTS=inbox=/data/wikify/inbox`입니다. 폴더 ID는 `^[a-z0-9][a-z0-9_-]{0,31}$`이고 경로는 절대 경로입니다.
+  - 형식이 틀리면 기동할 때 `ImproperlyConfigured`를 냅니다. 메시지에는 경로 값을 넣지 않고 몇 번째 항목이 틀렸는지만 적습니다.
+  - 파일당 상한은 `collector.ingest.extractors.MAX_TEXT_BYTES`(1MiB)를 씁니다.
+  - 기능을 켜는 것은 `.env`의 `LOCAL_SOURCE_ROOTS`입니다. 호스트 폴더는 `infra/docker-compose.yml`이 `backend`의 `/data/wikify/inbox`에 읽기 전용으로 마운트합니다(호스트 경로 `WIKIFY_INBOX_DIR`, 기본 `../wikify/inbox`). 마운트만으로는 켜지지 않습니다.
+- **수집 엔진** (`backend/collector/ingest/local_folder.py`):
+
+  ```python
+  @dataclass(frozen=True)
+  class LocalFolder:
+      id: str      # 폴더 ID. API에 나가는 유일한 식별자
+      name: str    # 표시 이름. 지금은 id와 같다
+      root: str    # 절대 경로. API 응답·Job·로그에 절대 싣지 않는다
+
+  def allowed_folders() -> list[LocalFolder]: ...
+      # settings.LOCAL_SOURCE_ROOTS 순서. 비어 있으면 []
+
+  def get_folder(folder_id: str) -> LocalFolder: ...
+      # 없으면 InvalidSourceInputError("등록되지 않은 로컬 폴더입니다.")
+
+  def collect_local_folder(folder: LocalFolder) -> dict: ...
+      # 폴더를 한 번 훑어 수집하고 result_summary(docs/DB_SPEC.md §10)를 돌려준다. Job 함수로 쓰인다
+  ```
+
+  서비스 `collector.services.start_local_folder_collect(*, folder_id: str) -> Job`은 `get_folder`로 폴더를 찾고(없으면 `400 INVALID_SOURCE_INPUT`), `compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)`를 키로 `start_job_once(Job.JobType.COLLECT, ...)`를 부릅니다. 같은 폴더의 가져오기가 대기·실행 중이면 그 Job을 돌려줘 같은 파일의 동시 저장을 막습니다.
+- **파일 정체성**:
+  - `relative_path`는 허용 루트 기준 상대 경로를 POSIX 구분자(`/`)로 쓰고 Unicode NFC로 정규화한 문자열입니다(macOS는 파일 이름을 NFD로 줍니다).
+  - `external_id = "local:" + sha256(f"{folder.id}/{relative_path}".encode("utf-8")).hexdigest()`. 길이는 70자로 고정입니다(`docs/DB_SPEC.md` §2).
+  - `title = relative_path`(최상위 파일이면 파일명, 하위 폴더면 `notes/a.md`), `original_url = None`.
+  - `metadata_json = {"folder_id": ..., "relative_path": ..., "chunk_count": n}`. 절대 경로는 넣지 않습니다.
+  - 본문은 `normalize_newlines`·`compute_content_hash`·`split_paragraphs_to_chunks`로 만듭니다(`extract_text_source`와 같은 규칙). `source_type`만 `local_file`입니다.
+- **분류 규칙**: 탐색 항목 하나는 정확히 한 결과를 받고, 위에서부터 처음 맞는 규칙을 씁니다.
+
+  | 순서 | 판정 | 결과 | 사유 코드 |
+  |---|---|---|---|
+  | 1 | 심볼릭 링크(파일이든 디렉터리든, 가리키는 곳과 상관없이) | 제외 | `symlink` |
+  | 2 | 이름(파일·디렉터리)이 UTF-8로 디코딩되지 않음(디렉터리면 안으로 내려가지 않는다) | 제외 | `invalid_name` |
+  | 3 | 이름이 `.`으로 시작(파일, 디렉터리. 숨김 디렉터리 안으로는 내려가지 않는다) | 제외 | `hidden` |
+  | 4 | 일반 파일도 디렉터리도 아님 | 제외 | `not_regular_file` |
+  | 5 | 확장자가 `.md`가 아님(대소문자 무시) | 제외 | `not_markdown` |
+  | 6 | 크기(`lstat`)가 1MiB 초과 | 제외 | `too_large` |
+  | 7 | 1~6을 통과한 파일 가운데 `relative_path`(NFC)가 같은 파일이 둘 이상임. 그 파일 모두를 내용을 읽기 전에, 정렬·상한(8)보다 먼저 판정한다 | 제외 | `name_conflict` |
+  | 8 | 1~7을 통과한 파일을 `relative_path` 오름차순으로 정렬해, 앞에서부터 개수 100개와 합계 20MiB 안에 드는 동안 받는다. 처음으로 넘는 파일부터 뒤는 모두 | 제외 | `scan_limit` |
+  | 9 | `os.open(..., O_RDONLY \| O_NOFOLLOW)`로 열고 읽는 중 오류. 열린 파일이 일반 파일이 아니거나 1MiB를 넘거나, 실제 경로가 허용 루트 밖인 경우도 포함 | 실패 | `read_error` |
+  | 10 | `utf-8-sig` strict로 디코딩되지 않음 | 실패 | `not_utf8` |
+  | 11 | 줄바꿈 정규화 뒤 공백뿐임 | 실패 | `empty` |
+  | 12 | 같은 `(local_file, external_id)` 문서가 없음 → 저장 | 신규 | |
+  | 13 | 문서의 최신 버전 `content_hash`와 같음 | 변경 없음 | |
+  | 14 | 최신이 아닌 과거 버전 중 같은 `content_hash`가 있음. 저장하지 않는다 | 복원(미지원) | `restored_unsupported` |
+  | 15 | 그 밖 → 저장(새 `version_no`) | 변경 | |
+  | 16 | 12·15의 저장에서 예외 | 실패 | `save_error` |
+
+  - "탐색 항목"은 허용 루트 아래에서 만난 파일 항목, 그리고 내려가지 않은 디렉터리(심볼릭 링크·UTF-8이 아닌 이름·숨김) 하나하나입니다. 일반 디렉터리는 항목으로 세지 않고 안으로 내려갑니다.
+  - 이름 충돌(규칙 7)로 제외된 경로에 이미 수집된 문서가 있어도 그 문서와 버전은 바꾸지 않습니다.
+  - 이름이 UTF-8로 디코딩되지 않는 항목(규칙 2)은 `issues`의 `relative_path`에 깨진 바이트를 대체 문자(U+FFFD)로 바꿔 싣습니다.
+  - 저장은 `save_source_version(draft)`가 파일마다 자기 트랜잭션으로 합니다. 한 파일이 실패해도 다른 파일은 계속합니다.
+  - 이 모듈은 파일마다 로그를 남기지 않습니다. 예외가 나면 `type(exc).__name__`과 사유 코드만 남기고, 경로·본문·예외 문구는 남기지 않습니다(예외 문구에 경로가 들어 있을 수 있음, 예: `OSError`).
 
 ### 7.2 스키마 · 컴파일 · 위키 · Dreaming (`wiki/`)
 | Method | Endpoint | 설명 | 비고 |
@@ -243,7 +374,7 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | `GET` | `/api/wiki/pages/` | 위키 문서 목록 및 승인 대기 `proposal` 건수 | `title`, `id` 오름차순 |
 | `GET/PUT` | `/api/wiki/pages/{page_id}/` | 위키 상세 조회(출처 포함) / 직접 편집 저장 | `base_version_no` 불일치 시 `409`(`detail`은 `current_version_no`, `latest_version_id`, `latest_body_md`), 저장 시 `user_edited=True` + 재색인 |
 | `GET` | `/api/wiki/pages/{page_id}/versions/` | 버전 목록, Diff 비교, 이슈 변천사 타임라인 | MVP 2~3. `version_no` 내림차순. Diff는 서버가 계산하지 않고 프론트엔드가 두 버전의 `body_md`로 만듦. 타임라인용 `sources`는 그 버전에서 **새로** 인용된 원문 버전 목록(`document_id`, `title`, `original_url`, `collected_at`=인용한 `SourceVersion`의 생성 시각, 날짜순)이며, 직전 버전에도 있던 원문은 넣지 않음 |
-| `POST` | `/api/wiki/pages/{page_id}/rollback/` | 특정 `version_no`로 되돌리기 | 새 버전 생성 + 재색인(대상 내용이 현재와 같아도 `rollback` 버전을 남김). 대상 버전의 본문·문장·출처·관계·`category`를 복사하고 `change_summary`는 `버전 N으로 되돌리기`. `user_edited`는 대상 버전이 `author_type=user`이거나 `user_edited` 문장이 있으면 `true`, 아니면 `false`. 없는 버전은 `404` |
+| `POST` | `/api/wiki/pages/{page_id}/rollback/` | 특정 `version_no`로 되돌리기 | 새 버전 생성 + 재색인(대상 내용이 현재와 같아도 `rollback` 버전을 남김). 대상 버전의 본문·문장·출처·관계·`category`를 복사하고 `change_summary`는 `버전 N(으)로 되돌리기`(숫자 끝자리 0·3·6이면 으로). `user_edited`는 대상 버전이 `author_type=user`이거나 `user_edited` 문장이 있으면 `true`, 아니면 `false`. 없는 버전은 `404` |
 | `GET` | `/api/proposals/` | 승인 대기 제안 목록 | `pending`만, 기준 버전이 최근인 순서 |
 | `POST` | `/api/proposals/{proposal_id}/decision/` | 제안 `accept` 또는 `reject` | `accept` 시 새 버전(`author_type=proposal_accept`, `change_summary`는 `candidate_json.change_summary`) + 재색인. `candidate_json.op`대로 문장을 바꾸거나(`replace`) 지우거나(`delete`) 소제목 끝에 붙임(`add`). 대상 문장이 제안 당시와 다르면(공백 하나라도) `409 VERSION_CONFLICT`, 이미 처리된 제안은 `409 PROPOSAL_NOT_PENDING`. `reject` 응답의 `new_version_no`는 `null` |
 | `GET` | `/api/briefing/latest/` | 최근 야간 Dreaming 모닝 브리핑 요약 | 최근 성공한 Dreaming Job의 `result_summary`(3키만)와 `wiki_version_ids`로 만든 `updated_pages`. `pending_proposal_count`는 현재 전체 대기 건수. Dreaming 이력이 없으면 `200`에 `job_id`·`finished_at`·`result_summary`는 `null`, `updated_pages`는 `[]` |
@@ -253,12 +384,13 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | Method | Endpoint | 설명 | 비고 |
 | --- | --- | --- | --- |
 | `POST` | `/api/chat/` | 하이브리드 검색 기반 RAG 질문·답변 생성 | `retrieval_mode` 파라미터 지원(평가용). 보류 판정은 아래 두 관문을 따름 |
-| `GET` | `/api/chat/logs/` | 최근 대화 이력 조회 | |
+| `GET` | `/api/chat/logs/` | 최근 대화 이력 조회 | 답변·보류한 질문 모두, `created_at` 내림차순 |
 
 **근거 부족 보류** (`AGENTS.md` §7.6, 근거는 `docs/adr/0001-wiki-retrieval-design.md` §6.1)
 - 1차 관문(검색 점수): `keyword`는 결과가 0건이거나 최상위 BM25 `_score`가 `RAG_SCORE_THRESHOLD_KEYWORD` 미만이면 보류합니다. `vector`는 최상위 cosine `_score`가 `RAG_SCORE_THRESHOLD_VECTOR` 미만이면 보류합니다. `hybrid`는 순서는 결합으로 정하되 판정은 vector 점수로 하고, 임베딩이 없어 keyword로 내려갔으면 keyword 기준을 씁니다.
 - 2차 관문(답변 LLM): 답변 출력 스키마에 "근거 부족" 판정을 둡니다. 답변의 인용이 이번에 반환된 섹션의 `citations`로 이어지지 않으면 보류합니다.
 - 보류하면 `answer`는 "현재 위키에서 근거를 찾지 못했습니다.", `citations`는 `[]`입니다.
+- 답변의 출처 마커 `[n]`은 응답 `citations[n-1]`을 가리킵니다. 인용한 섹션마다 그 섹션 `citations`의 첫 항목 하나를 처음 인용한 순서대로 싣고, 반환된 섹션에 없는 번호의 마커는 지웁니다.
 - 임계값은 10문항 평가 세트로 정하지 않습니다. 답이 있는 질문 5개와 근거 없는 질문 5개로 만든 별도 개발용 세트로 정해 `.env`에 적습니다. 값이 비어 있으면(`None`) 챗봇은 모든 질문을 보류합니다. 정하지 않은 임계값으로 일반 상식 답변이 나가지 않게 하기 위함입니다.
 
 ---
@@ -320,6 +452,11 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
   - 기존 섹션이나 문장의 **삭제(delete)**가 필요한 경우
   - 사용자가 직접 수정해 보호 표시된 **`user_edited=True`** 문서를 변경하려는 경우
 - **처리 대상 원문**: 문서마다 최신 `SourceVersion` 중 아직 처리하지 않은 것입니다. 처리한 원문 버전은 ① 어느 위키 버전에 인용됐거나 ② 그 원문으로 만든 `Proposal`이 있거나(`candidate_json.source_version_id`, 원문별 트랜잭션 안에서 기록되므로 Job이 끝나기 전에 워커가 죽어도 남음) ③ 성공한 Dreaming Job의 `result_summary.source_version_ids`에 있는 버전입니다. 원문 v2라면 이미 처리한 이전 버전과 같은 문단(공백 정규화 후 같은 청크)은 빼고 대조합니다.
+- **로컬 문서(`local_file`)**: 예약 Dreaming(`backend/wiki/services.py: select_sources`)은 `source_type == "local_file"`인 문서를 컴파일 여부와 상관없이 고르지 않습니다. 다른 유형은 위 규칙 그대로입니다. 로컬 파일은 사용자의 명시적 동의 없이 외부 LLM으로 전송하지 않는데, 동의 관리를 아직 구현하지 않았기 때문입니다. 그래서 로컬 문서는 사용자가 골라 시작한 컴파일(`POST /api/wiki/compile/`)로만 LLM에 전송됩니다. 로컬 문서로 만든 위키 문서는 다른 원문을 대조할 때 후보 문서로 LLM 문맥에 들어갈 수 있습니다(사용자가 시작한 컴파일에서 이미 한 번 전송된 내용). 이 범위는 Run 2에서 동의 범위를 정할 때 함께 다룹니다.
+  - **동의 정책(2026-12-14 사용자 결정, 로드맵 Run 2에서 구현, `docs/adr/0004-local-first-execution.md`)**:
+    - 동의는 원문 문서(`SourceDocument`) 단위로 받고, 같은 문서의 이후 버전에도 적용합니다. 철회할 수 있고, 새 문서에는 기존 동의를 자동으로 적용하지 않습니다.
+    - 최초 컴파일을 이후 자동 전송에 대한 묵시적 동의로 보지 않습니다.
+    - 컴파일할 때 "이후 수정본을 Dreaming에 자동 반영" 옵션을 따로 주고, 기본값은 꺼짐입니다. 켤 때 수정본이 설정한 외부 LLM으로 전송될 수 있다고 안내합니다.
 - **대조 방법**: 원문마다 제목과 앞 청크 3개로 `search_wiki`를 불러 후보 위키 문서 3개를 고르고, LLM에 후보 문서의 문장 목록(`s{n}`)과 원문 청크를 함께 줍니다. 출력은 §8.4 형식이며, 분기는 LLM이 아니라 코드가 `op`로 정합니다.
   - `add` → 자동 반영(그 소제목 끝에 `문장[n]`을 붙인 새 버전, `author_type=llm`). 소제목의 마지막 줄이 출처 마커로 끝나는 문장이면 그 줄에 이어 쓰고, 코드 블록·하위 소제목·출처 없는 글로 끝나면 새 단락으로 씁니다. 소제목이 없으면 본문 끝에 새 `##` 소제목을 만듭니다. 새 번호는 본문 마커와 문장 ID 중 가장 큰 번호 + 1입니다. 붙인 문장이 마커로 다시 읽히지 않으면 그 원문을 실패로 처리합니다.
   - `replace` → `Proposal(reason="conflict")`, `delete` → `Proposal(reason="delete")`

@@ -13,6 +13,8 @@ EXPECTED_ENDPOINTS = [
     "POST /api/sources/notion/",
     "POST /api/sources/upload/",
     "GET /api/sources/",
+    "GET /api/sources/local-folders/",
+    "POST /api/sources/local/",
     "GET /api/chunks/{chunk_id}/",
     "GET /api/topics/",
     "POST /api/topics/",
@@ -108,7 +110,7 @@ def test_link_check_rejects_malformed_links(text):
 
 
 def test_api_examples_has_exactly_spec_endpoints():
-    assert len(EXPECTED_ENDPOINTS) == 29
+    assert len(EXPECTED_ENDPOINTS) == 31
     assert sorted(_load()) == sorted(EXPECTED_ENDPOINTS)
 
 

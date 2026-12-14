@@ -35,6 +35,7 @@ class SourceDocument(models.Model):
         PDF = "pdf", "pdf"
         TEXT = "text", "text"
         TOPIC_AUTO = "topic_auto", "topic_auto"
+        LOCAL_FILE = "local_file", "local_file"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     topic = models.ForeignKey(Topic, on_delete=models.SET_NULL, null=True, blank=True)
