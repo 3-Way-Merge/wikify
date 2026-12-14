@@ -83,6 +83,7 @@ function onCollected(found) {
 
 async function compile() {
   compiling.value = true;
+  compileJob.value = null;
   compileError.value = "";
   compileNote.value = "";
   openPath.value = "";
@@ -247,6 +248,8 @@ onMounted(() => {
 }
 table {
   width: 100%;
+  /* 좁은 화면에서는 제목을 잘게 꺾지 않고 표만 가로로 스크롤한다 */
+  min-width: 560px;
   border-collapse: collapse;
   font-size: 14px;
 }
