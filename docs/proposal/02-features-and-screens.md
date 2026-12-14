@@ -29,7 +29,7 @@
 
 | FR | 기능 | 화면 | API | 저장 데이터 | 만드는 작업 | 현황 (12/10) |
 | --- | --- | --- | --- | --- | --- | --- |
-| FR-01 | Google OAuth 로그인 | S01 | `POST /api/auth/google/` | Django 사용자 (12개 테이블 밖) | 없음 | MVP 2 미착수. 12/13에 늦어지면 데모 계정으로 대체(Plan B) [확인] |
+| FR-01 | Google OAuth 로그인 | S01 | `POST /api/auth/google/` | Django 사용자 (13개 테이블 밖) | 없음 | MVP 2 미착수. 12/13에 늦어지면 데모 계정으로 대체(Plan B) [확인] |
 | FR-04 | 관심 토픽 자동 수집 | S08 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/`, `POST /api/internal/topics/collect/` | `topic`·`source_document`(`topic_auto`) | 토픽 수집 DAG(`topic_collect`) → 토픽 Job(`topic`) → 다음 Dreaming | DAG는 PR #14. 수집·필터 로직(T22)은 미착수. `news` 채널을 둘지는 DR19 [확인] |
 | FR-06 | 대화형 스키마 설정 | S07 | `POST /api/schemas/chat/`, `POST /api/schemas/` | `wiki_schema`(`mode=chat`, `revision`) | 요청 시 LLM 호출 (턴당 1~2회) | API는 PR #11·#13 [확인] |
 | FR-10 | 출처 인라인 스니펫 미리보기 | S03 우측 팝오버 | `GET /api/chunks/{chunk_id}/` | `source_chunk`·`source_document` | 없음 | API 미병합 (T07) [확인] |
@@ -249,7 +249,7 @@ flowchart TD
 
 | 화면 | 표시 값 | 출처 | API 필드 | 저장 데이터 | 만드는 작업 |
 | --- | --- | --- | --- | --- | --- |
-| S01 | 로그인한 사용자 이름 | 원본 | `POST /api/auth/google/` → `user.name` | Django 사용자 (12개 테이블 밖) | Google OAuth 코드 검증 |
+| S01 | 로그인한 사용자 이름 | 원본 | `POST /api/auth/google/` → `user.name` | Django 사용자 (13개 테이블 밖) | Google OAuth 코드 검증 |
 | S02 | 원문 제목·유형·첫 수집 시각 | 원본 | `GET /api/sources/` → `title`, `source_type`, `collected_at` | `source_document` | 수집 Job |
 | S02 | 원문 최신 버전 번호 | 집계 | `latest_version_no` | `source_version.version_no` 최댓값 | 수집 Job |
 | S02 | 원본 링크 | 원본 | `original_url` | `source_document.original_url` | 수집 Job |

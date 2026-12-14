@@ -96,7 +96,7 @@
 
 | # | 조회(R) · 쓰기(W) 데이터 | 최신성(데이터 갱신 주기) | 결과 없음 | 주요 오류 |
 | --- | --- | --- | --- | --- |
-| 1 | 외부 Google OAuth. W: Django 기본 사용자(12개 테이블 밖) [가정] | 요청 시 | 해당 없음(단건 처리) | 401 `UNAUTHORIZED`(코드 무효), 400 `INVALID` |
+| 1 | 외부 Google OAuth. W: Django 기본 사용자(13개 테이블 밖) [가정] | 요청 시 | 해당 없음(단건 처리) | 401 `UNAUTHORIZED`(코드 무효), 400 `INVALID` |
 | 2 | W: `job`(collect). 이 Job이 외부 Notion API에서 받아 `source_document`·`source_version`·`source_chunk`에 적재하고, 이미지는 `LOCAL_MEDIA_ROOT`에 저장 | 요청 시 시작, 원문은 Job이 끝나면 반영 | 해당 없음(202) | 400 `NOTION_AUTH_ERROR`, 400 `INVALID`. Job 안의 실패는 14번 `error_message` |
 | 3 | 2번과 같음(외부 URL·PDF, 텍스트) | 요청 시 시작 | 해당 없음(202) | 409 `DUPLICATE_SOURCE`, 400 `INVALID` |
 | 4 | R: `source_document`, 문서별 최신 `source_version.version_no` | 수동 수집은 Job이 끝나면 바로. 토픽 수집은 매일 KST 02:00(→ 6절(DR18)). Notion 증분 수집(T19)의 실행 주기는 [미확인] | 200 빈 목록 | 없음 |
@@ -421,7 +421,7 @@ ES나 외부 AI API 장애는 503 `SERVICE_UNAVAILABLE`이고 본문은 ⑧ 끝�
 | 원문 중복 판정 시점 | 3번은 202(Job)인데 409를 동기로 돌려주는 조건이 명세에 없다. URL·PDF는 본문을 받아야 해시를 알 수 있다 [확인] | 요청 때 판정할지 Job 안에서 판정할지. Job 안이면 어떻게 보여 줄지 | 최수빈 |
 | `NOTION_AUTH_ERROR` 상태 코드 | `docs/CONVENTIONS.md`에 502/400이 함께 적혀 있다 [확인] | 400과 502를 가르는 기준 | 최수빈 |
 | 토픽 | 토픽 Job의 `result_summary` 형식, `(keyword, channel)` 중복 때의 응답(400 또는 409), `is_active` 변경 API가 모두 없다. `news` 채널은 쓸 수 있는 소스가 없다 [확인] | `docs/DB_SPEC.md` §10과 `docs/SPEC.md` §7.1에 추가할지. `news`를 계약에서 뺄지(→ 6절(DR19)) | 최수빈, `news`는 공동 |
-| Notion 토큰과 증분 수집 | Fernet으로 저장할 컬럼이 12개 테이블에 없다. T19의 실행 트리거(DAG·내부 엔드포인트)도 없다 [확인] | 저장 위치, 증분 수집 DAG나 엔드포인트 | 최수빈 |
+| Notion 토큰과 증분 수집 | Fernet으로 저장할 컬럼이 13개 테이블에 없다. T19의 실행 트리거(DAG·내부 엔드포인트)도 없다 [확인] | 저장 위치, 증분 수집 DAG나 엔드포인트 | 최수빈 |
 | MVP 2 인증 형식 | `Authorization: Bearer` 전달은 T14 구현 전 가정이다 [가정] | JWT 전달 형식과 만료 처리 | 최수빈(T14) |
 | 제안 수락 409 문구 | 문구는 "기준 버전이 최신 위키 버전과 달라"인데 실제 판정은 대상 문장 단위다(→ 6절(DR11)) [확인] | 문구를 "대상 문장이 제안 이후 바뀌어"처럼 고칠지. 계약 문구라 `api_examples.json`도 함께 고친다 | 홍석진, 검토 김혜현 |
 | 대화형 스키마 응답 방식 | 12번은 계약대로 동기 200이다. `AGENTS.md` §5는 3초 이상 걸릴 수 있는 요청을 202로 하라고 정한다. 실제 LLM에서 3초를 넘기면 202로 바꿀지 통합 때 정하기로 했다 [확인: PR #13 설명] | 12/16 통합 때 실측해 200 유지 또는 202 전환 | 홍석진·김혜현 |

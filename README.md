@@ -42,7 +42,7 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 | --- | --- |
 | 대표 사용자 | RAG·검색 기술을 공부하며 AI 서비스 개발 직무를 준비하는 주니어 개발자 1명 [가정: 사용자 인터뷰는 하지 않음] |
 | 가진 데이터 | Notion에 쌓인 강의·스터디 필기, 따라 읽는 기술 뉴스와 논문 [가정] |
-| 사용 범위 | 단일 사용자입니다. 12개 테이블 어디에도 사용자별 분리 컬럼이 없습니다 [확인: `docs/DB_SPEC.md`]. 회원가입과 다중 사용자 권한은 Won't입니다 [확인: `docs/PLAN.md` §4] |
+| 사용 범위 | 단일 사용자입니다. 13개 테이블 어디에도 사용자별 분리 컬럼이 없습니다 [확인: `docs/DB_SPEC.md`]. 회원가입과 다중 사용자 권한은 Won't입니다 [확인: `docs/PLAN.md` §4] |
 
 **서비스를 여는 때** (화면별 표시 값과 그 출처의 기준 → 2절(2.6))
 
@@ -118,7 +118,7 @@ Notion 필기와 관심 토픽 문서(뉴스·RSS·arXiv)를 모아 문장마다
 
 | # | 시간 | 화면 | 사용자 행동 | 확인할 데이터 결과 (합격 기준) | API | 저장 데이터 · 작업 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 0:00 | S01 | 로그인한다(Google, 지연 시 데모 계정) | S03로 들어가고, 이후 보호 API가 `401`을 내지 않는다 | `POST /api/auth/google/` | Django 사용자 테이블(12개 테이블 밖) |
+| 1 | 0:00 | S01 | 로그인한다(Google, 지연 시 데모 계정) | S03로 들어가고, 이후 보호 API가 `401`을 내지 않는다 | `POST /api/auth/google/` | Django 사용자 테이블(13개 테이블 밖) |
 | 2 | 0:10 | S02 | 원문 01·02를 등록하고 목록을 확인한다. 프리셋 `개념 위키`를 고르고 컴파일한다 | 원문 목록 2건. 진행 상태가 `queued → running → succeeded`로 바뀌고, 끝나면 S03로 자동 진입한다. 좌측 목록에 개념 문서 6건(`rag`·`embedding`·`chunking`·`bm25`·`vector-search`·`hybrid-search`)이 보인다 [확인: 녹화 `compile-initial`, PR #23. 실제 LLM으로 돌리면 달라질 수 있음] | `POST /api/sources/notion/` ×2(`202`), `GET /api/sources/`, `GET /api/schemas/`, `POST /api/wiki/compile/`(`202` + `job_id`), `GET /api/jobs/{job_id}/`(2~3초 폴링) | `source_document`·`source_version`·`source_chunk`, `job`(`collect`, `compile`) → `wiki_page`·`wiki_version`·`wiki_citation`·`wiki_relation` / 수집 Job, 컴파일 Job, 재색인 |
 | 3 | 0:40 | S03 | `하이브리드 검색` 문서를 열고 문장 끝 `[1]`을 누른다. 이어서 본문의 `BM25` 링크를 누른다 | 팝오버에 원문 2~3줄(`body_text`), 원문 제목, 수집일, `original_url`이 보인다. 수집일은 인용한 원문 버전의 수집 시각(`version_collected_at`, KST 표시)이다. 원문을 다시 수집해 v2를 인용했다면 v2의 날짜가 보이고 문서 최초 수집일(`document.collected_at`)은 함께 적는다. 링크를 누르면 `bm25` 문서로 이동한다 | `GET /api/wiki/pages/`, `GET /api/wiki/pages/{page_id}/`, `GET /api/chunks/{chunk_id}/` | 읽기만 한다 |
 | 4 | 1:00 | S02 | 원문 03·04·05를 텍스트로 입력한다. "어젯밤 배치"로 `wiki_dreaming`을 실행한다 | 원문 목록 5건, Dreaming Job이 `succeeded`가 된다 | `POST /api/sources/upload/` ×3(`202`), (Airflow가 호출) `POST /api/internal/dreaming/run/`, `GET /api/jobs/{job_id}/` | `source_*`, `job`(`dreaming`) / Dreaming DAG(`wiki_dreaming`), Dreaming Job(`dreaming`) |
@@ -225,7 +225,7 @@ AI API 호출 (추정 기준 모델: 메인 `claude-sonnet-5-5`, 경량 `claude-
 | 외부 데이터 반복 수집 | Notion 증분 수집(`last_edited`, T19)과 관심 토픽 자동 수집 DAG(매일 KST 02:00, T22·T23). 채널은 `rss`·`arxiv`를 쓰고, `news`는 팀 결정 전까지 미지원으로 둔다 [미확인] (→ 6절(DR19)) | 수집 Job(`collect`), 토픽 수집 DAG(`topic_collect`)·토픽 Job(`topic`) | `topic`, `source_document`, `source_version`, `source_chunk` | S02, S08 | 토픽 DAG 래퍼만 있음(PR #14). 수집 로직은 미구현이고, Notion 증분 수집을 부르는 DAG·엔드포인트도 아직 없음 [확인] |
 | 실시간 가공 | 사용자가 요청하면 컴파일한다(`202` + `job_id` 폴링). 직접 편집 저장, 제안 수락, 롤백은 즉시 새 버전을 만들고, 커밋 직후 ES를 재색인한다. 재색인이 실패해도 저장은 유지한다 (→ 6절(DR9)) | 컴파일 Job(`compile`), 재색인(`reindex_wiki_page`) | `job`, `wiki_version`, `wiki_citation`, ES `wiki_sections` | S02 진행 상태, S03, S05, S06 | API는 PR #10~#13에 있음. 재색인 본체는 미구현이라 경고 로그만 남음 [확인] |
 | 정기 집계 | 야간 Dreaming(매일 KST 03:00)의 `job.result_summary`를 모닝 브리핑으로 보여 준다(읽은 원문 수, 자동 보강 수, 제안 수) | Dreaming DAG(`wiki_dreaming`), Dreaming Job(`dreaming`) | `job.result_summary` | S04 | PR #12·#13 [확인] |
-| 서비스 원본 저장 | PostgreSQL 16의 12개 테이블 | 모든 작업 | 12개 테이블 | 모든 화면 | 모델과 마이그레이션은 `main`에 있고, `job.created_at`을 더하는 `wiki` 마이그레이션 0003도 PR #10 병합으로 `main`에 있음 [확인] |
+| 서비스 원본 저장 | PostgreSQL 16의 13개 테이블 | 모든 작업 | 13개 테이블 | 모든 화면 | 모델과 마이그레이션은 `main`에 있고, `job.created_at`을 더하는 `wiki` 마이그레이션 0003도 PR #10 병합으로 `main`에 있음 [확인] |
 | 검색 저장 | Elasticsearch `wiki_sections`. 위키 최신 버전의 H2/H3 섹션 하나가 ES 문서 하나다 | 재색인 | ES | S03 챗봇(간접) | T16 미구현 [확인] |
 | 장기 보관 | HDFS는 쓰지 않는다(8GB 서버 한 대, 3인 2주). 대신 불변 이력(`source_version`·`wiki_version`에 UPDATE·DELETE 없음), DB 일일 백업(T26), Notion 이미지 로컬 영구 저장(`LOCAL_MEDIA_ROOT`)으로 보관한다 (→ 6절(DR2)). ES는 PostgreSQL에서 다시 만들 수 있는 색인이라 따로 백업하지 않는다 [가정]. `LOCAL_MEDIA_ROOT`를 백업에 넣을지는 [미확인]. arXiv는 PDF 없이 초록만 보관한다 [가정: 확인한 이용 조건에 따른 설계]. GeekNews 요약을 불변 보관해도 되는지는 [미확인] | 수집 Job, 백업(T26) | `source_version`, `wiki_version`, 백업 파일, `LOCAL_MEDIA_ROOT` | S06, S09 | 불변 가드는 있음 [확인]. 백업은 미구현 [확인] |
 | 추천 | 내부 링크 자동 연결(FR-08, `[[slug\|제목]]`)과 문서 간 관계(`wiki_relation`) 저장. "연결 추천·백링크 화면"은 Could(O04) | 컴파일 Job, Dreaming Job | `wiki_version.body_md`, `wiki_relation` | S03 본문 링크 | PR #9 [확인] |
@@ -312,7 +312,7 @@ wikify/
 │   ├── PLAN.md                 # [공동] 마일스톤 · 역할별 MVP 계획 · 통합 체크포인트 · Plan B
 │   ├── WBS.md                  # [공동] T01~T28 · O01~O05 작업 목록 및 완료 기준
 │   ├── SPEC.md                 # [공동] 요구사항 · 기능 · 테스트 + 아키텍처 · REST API · LLM 출력 · Dreaming 정책
-│   ├── DB_SPEC.md              # [공동] PostgreSQL 12개 테이블 스키마 명세
+│   ├── DB_SPEC.md              # [공동] PostgreSQL 13개 테이블 스키마 명세
 │   ├── CONVENTIONS.md          # [공동] Git, 코드 스타일, API, DB 컨벤션
 │   └── contracts/              # [공동] Day 1 계약 (API 예시 JSON, ES 매핑 JSON 등)
 ├── backend/
