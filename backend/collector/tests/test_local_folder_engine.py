@@ -1,4 +1,4 @@
-"""로컬 폴더 수집 엔진 `collect_local_folder` 완료 기준 7~13 (Run 01 local-markdown-ingest).
+"""로컬 폴더 수집 엔진 `collect_local_folder` 완료 기준 7~13·21 (Run 01 local-markdown-ingest).
 
 아직 없는 모듈은 테스트 함수 안에서 import한다. 수집 단계에서 파일 전체가 멈추지 않고
 테스트마다 실패 사유가 보이게 하려는 것이다.
@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -441,3 +442,77 @@ def test_13_collect_makes_no_compile_job_and_no_llm_call(root, llm_calls):
     assert summary["counts"]["created"] == 2
     assert llm_calls == []
     assert not Job.objects.filter(job_type=Job.JobType.COMPILE).exists()
+
+
+class _RenamedEntry:
+    """이름만 바꾼 DirEntry. 나머지(경로, 종류, stat)는 디스크의 실제 항목을 따른다."""
+
+    def __init__(self, entry, name):
+        self._entry = entry
+        self.name = name
+
+    def __getattr__(self, attr):
+        return getattr(self._entry, attr)
+
+
+def test_21_non_utf8_names_are_excluded_before_reading(root, monkeypatch, caplog, llm_calls):
+    """완료 기준 21: UTF-8이 아닌 이름은 읽기 전에 제외(invalid_name)하고 U+FFFD로 싣는다.
+
+    macOS(APFS)는 그런 이름의 파일을 만들 수 없어서, Linux의 `os.scandir`가 주는 모양
+    (`surrogateescape`로 디코딩된 이름)으로 디스크의 정상 이름을 바꿔 보인다.
+    """
+    caplog.set_level(logging.DEBUG)
+    _write(root / "good.md", "GOOD_BODY 수집 대상")
+    _write(root / "bad_file.md", "BAD_FILE_BODY 이름이 깨진 파일")
+    _write(root / "hidden_bad.md", "HIDDEN_BAD_BODY 점으로 시작하는 깨진 이름")
+    _write(root / "bad_dir" / "inner.md", "INNER_BODY 깨진 이름 디렉터리 안")
+    _write(root / "notes" / "nested_bad.md", "NESTED_BODY 하위 폴더의 깨진 이름")
+    renamed = {
+        "bad_file.md": "bad\udcff.md",
+        "hidden_bad.md": ".h\udcfd.md",  # 규칙 2가 숨김(3)보다 먼저다
+        "bad_dir": "dir\udcfe",
+        "nested_bad.md": "n\udcfc.md",
+    }
+    real_scandir = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path):
+        with real_scandir(path) as entries:
+            yield [_RenamedEntry(e, renamed[e.name]) if e.name in renamed else e for e in entries]
+
+    from collector.ingest import local_folder
+
+    monkeypatch.setattr(local_folder.os, "scandir", scandir)
+
+    summary = _collect()
+
+    secrets = ["BAD_FILE_BODY", "HIDDEN_BAD_BODY", "INNER_BODY", "NESTED_BODY"]
+    counts = _check(summary, root, secrets, caplog)
+    # 깨진 이름의 디렉터리는 한 항목이고 안의 inner.md는 세지 않는다
+    assert counts == {
+        "scanned": 5,
+        "created": 1,
+        "updated": 0,
+        "unchanged": 0,
+        "restored_unsupported": 0,
+        "excluded": 4,
+        "failed": 0,
+    }
+    assert summary["issues"] == [
+        {"relative_path": path, "outcome": "excluded", "reason": "invalid_name"}
+        for path in (".h\ufffd.md", "bad\ufffd.md", "dir\ufffd", "notes/n\ufffd.md")
+    ]
+    titles = set(
+        SourceDocument.objects.filter(source_type="local_file").values_list("title", flat=True)
+    )
+    assert titles == {"good.md"}
+    assert llm_calls == []
+    # 가져오기 Job이 succeeded로 끝나려면 결과를 그대로 저장할 수 있어야 한다
+    job = Job.objects.create(
+        job_type=Job.JobType.COLLECT,
+        input_hash="0" * 64,
+        status=Job.Status.SUCCEEDED,
+        result_summary=summary,
+    )
+    job.refresh_from_db()
+    assert job.result_summary == summary

@@ -92,6 +92,18 @@ def test_failed_job_records_domain_error_code_and_fixed_text():
     )
 
 
+@pytest.mark.django_db(transaction=True)
+def test_job_whose_result_cannot_be_saved_fails_with_fixed_text():
+    """완료 기준 21: 성공 결과 저장이 예외면 running으로 남지 않고 고정 문구로 실패한다."""
+    job = start_job("collect", "9" * 64, lambda: {"x": "\udcff"})
+    finished = _wait_until_finished(job.pk)
+
+    assert finished.status == Job.Status.FAILED
+    assert finished.error_message == "INTERNAL_ERROR: 작업 중 오류가 발생했습니다."
+    assert "\udcff" not in finished.error_message
+    assert finished.finished_at is not None
+
+
 @pytest.mark.django_db
 def test_orphaned_queued_job_is_failed_and_a_new_one_starts():
     stale = Job.objects.create(job_type="compile", input_hash="d" * 64)
