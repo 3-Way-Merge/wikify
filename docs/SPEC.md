@@ -10,7 +10,7 @@
 
 | ID | 단계 | 우선순위 | 명칭 | 핵심 요구사항 & 해결방안 | 검수 기준 |
 | --- | --- | --- | --- | --- | --- |
-| **FR-01** | MVP 2 | P1 | Google OAuth 로그인 | Google 로그인 → JWT 발급 (D7 지연 시 Plan B: 데모 계정) | 비인가 보호 API 401 차단, 로그인 후 진입 확인 |
+| **FR-01** | MVP 2 | P1 | Google OAuth 로그인 | Google 로그인 → 허용 이메일 확인 → 서명된 Bearer 토큰 발급(§5, D7 지연 시 Plan B: 데모 계정) | 비인가 보호 API 401 차단, 로그인 후 진입 확인 |
 | **FR-02** | MVP 1 | P0 | Notion API 연동 및 수집 | 제목·문단·리스트·코드·토글·이미지 Markdown 변환(특수 블록 평문 폴백), 이미지 로컬 영구 저장 | 시연 Notion 5건 수집 및 이미지·링크 누락 없음 |
 | **FR-03** | MVP 1 | P0 | 단건 입력 및 중복 방지 | URL·PDF·텍스트 직접 입력, `SourceDocument` + 불변 `SourceVersion`, `UNIQUE(document_id, content_hash)` | 동일 URL/해시 재수집 중복 미생성, 수정본은 새 버전 저장 |
 | **FR-04** | MVP 3 | P1 | 관심 토픽 자동 수집 | 토픽 키워드로 뉴스·RSS·arXiv 정기 수집 + 기존 위키 대비 LLM 관련도·신규성 필터 (지연 시 1채널 축소) | 관심 토픽 등록 후 신규 기사만 선별 적재 |
@@ -226,7 +226,7 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | 요청 시점 제한 추출·LF `content_hash` precheck로 기존 중복은 `409 DUPLICATE_SOURCE`(`detail.document_id`), 신규/수정본은 `202` + `job_id`(동시 레이스 중복 Job은 `succeeded` + `versions_created: 0`으로 멱등 종료). PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
 | `GET` | `/api/sources/` | 수집된 원문 목록 조회 | |
 | `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각 |
-| `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3 |
+| `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3. 목록은 등록순(`created_at`, `id`). 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC` |
 | `DELETE` | `/api/topics/{topic_id}/` | 관심 토픽 삭제 | MVP 3 |
 | `POST` | `/api/internal/topics/collect/` | Airflow 전용 토픽 자율 수집 트리거 | `X-Internal-Token` 필수 |
 
