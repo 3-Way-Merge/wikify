@@ -1,9 +1,9 @@
 # ADR 0004: 실행 위치를 사용자 PC로 옮기되 PostgreSQL을 단일 진실 공급원으로 유지한다
 
-- **상태**: accepted (2026-12-14 Run 1 구현·검증, 2026-12-14 재점검에서 Airflow 역할 분리·모노레포 배포 분리 보완)
+- **상태**: accepted (2026-12-14 Run 1 구현·검증, 2026-12-15 Option C 단순화 반영)
+- **2026-12-15 상태 갱신**: Airflow(`backend/dags/`)와 운영 Docker/Nginx(`docker-compose.prod.yml`)를 모두 제거하고, 로컬 Docker 2컨테이너(`postgres` + `elasticsearch` Nori) 위에서 Django와 Vite를 `localhost`로 직접 실행하도록 단순화했다.
 - **작성**: 홍석진(팀원 2)
-- **검토 요청**: 최수빈(`collector/`·`infra/`: 로컬 폴더 수집, 로컬/서버 Compose 분리, Azure 멀티스텝 Airflow DAG), 김혜현(`frontend/`·`search_rag/`: 로컬 폴더 화면, ES 하이브리드 검색·평가)
-- **관련 문서**: `docs/WIKIFY_HANDOFF.md` §1·§4, `docs/SPEC.md` §5(목표 구조), `docs/PLAN.md` §5~§6, `docs/TEAM_ALIGNMENT.md`, `GLOSSARY.md`
+- **관련 문서**: `README.md`, `docs/SPEC.md`, `docs/PLAN.md`, `GLOSSARY.md`
 
 가용 호스팅 서버가 Azure VM 1대뿐인 제약에서 사용자 수에 비례하는 개인별 수집·저장·컴파일·임베딩·RAG·Dreaming을 중앙 서버에서 처리하면 비용과 메모리가 감당되지 않는다. 따라서 무거운 개인 데이터 파이프라인은 각 사용자 PC(로컬 백그라운드 엔진 + localhost 웹, 추후 WebView 스탠드얼론)로 옮기고, Azure에는 공용 토픽 수집, 계정 인증·관리, 업데이트 배포만 둔다(Local-first 실행).
 
@@ -16,7 +16,7 @@ PC로 옮긴 뒤에도 원문 버전과 위키 승인본의 기준은 로컬 Pos
 - **Airflow — 역할 분리 (Azure 공용 수집에만 유지, 로컬에서는 제거)**: 현재 `topic_collect_dag.py`·`dreaming_dag.py`는 1-task HTTP 폴링 래퍼에 불과하고, 개인 PC는 새벽에 꺼져 있어 컨테이너 3개(~1GB RAM)를 상시 띄우는 것은 오버엔지니어링이다.
   - **Azure 서버**: 여러 사용자가 공유하는 공용 토픽 수집 파이프라인에만 Airflow를 두고, 실제 단계가 나뉜 멀티스텝 DAG(`토픽 조회 → arXiv/RSS 병렬 수집 → 정규화·중복 제거 → 신규성 필터·저장 → 실패 알림`)로 구성한다.
   - **로컬 PC**: 개인 문서 컴파일·Dreaming에서 Airflow를 제거하고 **내장 경량 스케줄러 + `Job` 테이블**로 대체한다(절전·종료 복귀 시 마지막 성공 시각과 미처리 원문을 확인해 놓친 Dreaming을 1회 병합 실행).
-- **저장소 구조 — 모노레포(1개 레포) 유지**: Azure 서버와 로컬 클라이언트 배포를 나누더라도 새 레포를 파지 않고 하나의 저장소 안에서 `docker-compose.server.yml` / `docker-compose.local.yml` 등 실행·배포 설정만 분리한다. 서버↔로컬 계약(`docs/contracts/`) 동기화 비용을 줄이고 전체 아키텍처와 ADR 흐름을 한곳에서 관리하기 위함이다.
+- **저장소 구조 — 모노레포(1개 레포) 유지**: 추후 서버·로컬 배포를 나누더라도 새 레포를 파지 않고 하나의 저장소 안에서 실행·배포 설정만 분리한다. 공유 API·문서 계약(`docs/SPEC.md`) 동기화 비용을 줄이고 전체 아키텍처와 ADR 흐름을 한곳에서 관리하기 위함이다.
 
 ## Considered Options
 
@@ -36,4 +36,4 @@ PC로 옮긴 뒤에도 원문 버전과 위키 승인본의 기준은 로컬 Pos
     - 컴파일할 때 "이후 수정본을 Dreaming에 자동 반영" 옵션을 따로 주고, 기본값은 꺼짐이다. 켤 때 수정본이 설정한 외부 LLM으로 전송될 수 있다고 안내한다.
   - **Run 1(지금):** 동의 관리를 아직 구현하지 않았다. 그래서 로컬 문서(`local_file`)는 예약 Dreaming 대상에서 모두 빠진다. 로컬 문서는 사용자가 골라 시작한 컴파일로만 LLM에 전송된다.
   - **Run 2:** 위 정책의 명시적 동의 기능(저장, 컴파일 옵션, 철회)을 만든다(`docs/PLAN.md` §5 로드맵).
-- `AGENTS.md` §3의 "8GB 서버 한 대 + Nginx" 문구와 `README.md`·기획서의 운영 구조는 팀 합의 뒤에 고친다.
+- 이후 2026-12-15 Option C 단순화에서 `AGENTS.md`·`README.md`·`docs/`·`infra/docker-compose.yml`을 로컬 2컨테이너(`postgres` + `elasticsearch`) 구조로 통일했다.

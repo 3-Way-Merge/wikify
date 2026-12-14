@@ -19,7 +19,7 @@
 <type>(<scope>): <변경 요약>
 ```
 - **type**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `style`, `infra`
-- **scope**: 소유 디렉터리 기준 — `collector`, `wiki`, `dags`, `search_rag`, `frontend`, `infra`, `contracts`, `docs`
+- **scope**: 소유 디렉터리 기준 — `collector`, `wiki`, `search_rag`, `frontend`, `infra`, `docs`
   - 커밋 하나에는 scope 하나만 씁니다. 여러 영역에 걸친 저장소 공용 변경만 scope를 생략합니다(`chore: ...`).
 - **변경 요약**: 영문 명령형 현재 시제(`add`, `fix`)로 쓰고 소문자로 시작하며 마침표를 붙이지 않습니다. 제목 줄 전체는 72자 이내입니다.
 - **본문**(선택): 제목과 빈 줄 하나로 띄우고, 무엇이 아니라 왜 바꿨는지를 적습니다.
@@ -100,6 +100,6 @@
   - **처리되지 않은 예외**: DRF가 처리하지 않는 예외는 `500`, `error_code` `INTERNAL_ERROR`, `message` `서버 오류가 발생했습니다.`, `detail` `{}`로 바꿉니다. 예외 문구는 응답과 로그에 남기지 않고, 서버 로그에는 예외 종류와 스택 위치만 기록합니다.
 
 ### 시간 · 식별자 · DB 규칙
-- **PK**: PostgreSQL 전 테이블 `UUID` 사용 (총 13개 테이블)
+- **PK**: PostgreSQL 전 테이블 `UUID` 사용 (총 11개 테이블)
 - **시간**: DB(`TIMESTAMPTZ`) 및 API(ISO 8601 UTC, 예: `2026-12-07T09:00:00Z`)는 UTC 기준, 프론트엔드 렌더링 시 KST로 변환
 - **불변 테이블**: `source_version`, `wiki_version`은 수정(`UPDATE`) 금지, 변경 시 항상 새 `version_no` 레코드 생성

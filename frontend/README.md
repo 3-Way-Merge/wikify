@@ -9,10 +9,10 @@ cd frontend && npm install
 npm run dev            # http://localhost:5173, /api는 vite 프록시로 http://127.0.0.1:8000에 전달
 ```
 
-- 프록시 대상은 `VITE_API_PROXY_TARGET`로 바꿉니다(Docker Compose에서는 `http://backend:8000`).
+- 프록시 대상은 `VITE_API_PROXY_TARGET`로 바꿉니다(기본값 `http://127.0.0.1:8000`).
 - Vite는 저장소 루트 `.env`를 읽습니다(`envDir: ".."`). 화면이 쓰는 변수는 `VITE_GOOGLE_OAUTH_CLIENT_ID` 하나입니다. Mock API 모드는 없습니다. 화면은 처음부터 실제 API를 부릅니다.
 - 백엔드를 `DEV_BYPASS_AUTH=true`로 띄우면 로그인 없이 들어가고, 로그인 화면의 "데모 모드로 들어가기"도 여기로 갑니다.
-- 검사: `npm run lint`, `npx prettier --check src`, `npx vite build`
+- 검사: `npm run lint`, `npm run build`
 
 ## 2. 화면과 파일
 
@@ -37,16 +37,16 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 
 ## 3. 지킬 것
 
-- API 필드명은 그대로(snake_case) 씁니다. 응답 예시는 `docs/contracts/api_examples.json`입니다.
+- API 필드명은 그대로(snake_case) 씁니다. API 계약은 `docs/SPEC.md`가 기준입니다.
 - `v-html`은 `WikiReader`(markdown.js 결과)와 `VersionsView`(diff2html 결과)에만 씁니다. 수집한 데이터로 만드는 링크는 `http(s)`만 허용합니다.
 - 에디터는 CodeMirror 6, Diff는 diff2html입니다(AGENTS.md §3). CodeMirror는 편집을 누를 때만 내려받습니다.
-- 챗봇 답의 `[n]`은 응답 `citations[n-1]`입니다(SPEC §7.3).
+- 챗봇 답의 `[n]`은 응답 `citations[n-1]`입니다(`docs/SPEC.md` 참조).
 - 본문 이미지는 수집기가 저장한 `/media/`만 그립니다(`lib/markdown.js`). 본문은 수집한 글을 LLM이 옮긴 것이라 외부 이미지 주소는 열람 사실을 밖으로 보냅니다.
 - Job 폴링(`waitForJob`)은 화면을 떠날 때 `AbortSignal`로 멈추고, 10분이 지나면 안내 문구로 끝납니다. 새 화면에서 쓸 때도 `signal`을 넘깁니다.
 
 ## 4. 남은 일 (김혜현)
 
 1. 좁은 화면(920px 이하)에서 문서 목록·출처 노트·챗봇을 여는 시트. 지금은 메뉴만 하단 막대로 나오고, 목록과 우측 패널은 숨겨집니다.
-2. S07 대화형 스키마 화면, LLM 설정 화면(`/api/llm-settings/`). 지금은 `/api/docs/`로만 다룹니다.
+2. LLM 키 설정은 `.env` 단일 경로로 단순화했고(`/api/llm-settings/` 제거), 스키마 관리 API는 `GET/POST /api/schemas/`를 씁니다.
 3. 50건이 넘는 목록의 다음 페이지. 원문·토픽·버전 목록(`shortcut:` 주석)과 문서·제안 목록이 첫 페이지만 읽습니다.
 4. 프론트엔드 테스트 러너. 시연 대본 E2E는 Playwright 스크립트로 2~10행을 확인했지만 저장소에는 없습니다.

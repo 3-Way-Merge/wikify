@@ -1,10 +1,10 @@
 # ADR 0001: 위키 검색 설계 — 컴파일된 위키 섹션을 하이브리드로 검색하고, 임베딩은 보조로 둔다
 
-- **상태**: 채택. §6의 보완안 3건도 2026-12-11 홍석진이 채택해 명세에 반영했습니다(`docs/SPEC.md` §5, §6.2, §7.3). 구현과 임계값 보정은 `search_rag` 담당자(김혜현)가 맡습니다.
+- **상태**: 채택 (초기 설계 2026-12-11, **2026-12-15 구현 반영**: `backend/search_rag/es_client.py` · `contracts.py` · `chatbot.py` · `eval_search.py`에 ES Nori + 768d `dense_vector` + Python RRF `k=60` 및 모드별 원점수 보류 관문 구현 완료).
 - **날짜**: 2026-12-11
 - **작성**: 홍석진(팀원 2)
 - **검토 요청**: 김혜현(`search_rag/`, T16·T17·T24), 최수빈(`infra/`, 운영 ES 이미지)
-- **관련 명세**: `docs/SPEC.md` FR-17~20, §4(10문항 평가), §5(임베딩 설정과 폴백), §6.2(`wiki_sections`), §7.3(`/api/chat/`), `AGENTS.md` §3(스택), §6.1(`search_wiki` 계약), §7.6(근거 부족 보류)
+- **관련 명세**: `docs/SPEC.md`(검색·RAG 명세, 10문항 평가), `AGENTS.md` §3(스택), §5(모듈 경계 `search_wiki`·근거 부족 보류), `backend/search_rag/README.md`
 - **이 문서를 읽을 사람**: 검색·재색인·RAG 챗봇·10문항 평가를 구현하는 팀원과 그 에이전트. 구현 전에 §4, §6, §8을 먼저 읽습니다.
 
 ---
@@ -44,7 +44,7 @@
 
 ## 3. 평가 기준과 점수
 
-평가 기준과 가중치는 개인 선호가 아니라 저장소의 기획 문서(`README.md` 1절, `docs/proposal/`, SPEC FR-17~20, `AGENTS.md` §6·§7)에서 뽑았습니다.
+평가 기준과 가중치는 개인 선호가 아니라 저장소의 기획·명세 문서(`README.md`, `docs/SPEC.md`, `AGENTS.md` §5)에서 뽑았습니다.
 
 | 기준 | 가중치 | 이유 |
 | --- | --- | --- |
@@ -242,11 +242,11 @@ RRF 점수는 순위에서 나오므로, 질문과 상관없이 1위 점수가 �
 - 2026년 논문 일부는 초록만 확인했습니다([R13], [R18]).
 - OKF 통제 실험의 원문(SSRN)은 직접 열지 않았고 정리 글[R1]로 확인했습니다.
 
-## 11. 함께 보고하는 명세·코드 불일치
+## 11. 2026-12-15 구현 시 정리된 불일치
 
-- **`citations`의 `collected_at`**: `docs/SPEC.md` §6.2는 `citations`에 `collected_at`을 넣고 "`search_wiki`의 반환 항목은 이 필드명을 그대로 쓴다"고 정합니다. 그런데 `backend/search_rag/contracts.py` docstring 예시에는 `collected_at`이 없습니다. 어느 쪽에 맞출지는 `search_rag` 담당자가 정합니다.
-- **ES 매핑 파일**: `AGENTS.md` §1이 언급하는 `docs/contracts/es_wiki_sections_mapping.json`이 저장소에 없습니다.
-- **운영 ES 이미지**: `infra/docker-compose.prod.yml`의 ES는 Nori 플러그인이 없는 기본 이미지입니다. 로컬 이미지(`infra/docker/elasticsearch.Dockerfile`)만 Nori를 설치하므로, 운영에서는 키워드·하이브리드 모두 한국어 분석이 동작하지 않습니다(T20, 최수빈).
+- **`citations` 필드**: `docs/SPEC.md` 및 `backend/search_rag/contracts.py`·`chatbot.py` 기준으로 반환 스키마를 통일했다.
+- **ES 매핑 관리**: 별도 `docs/contracts/` JSON 파일 대신 `backend/search_rag/es_client.py`가 `wiki_sections` 인덱스 매핑(`nori` + 768차원 `dense_vector`)을 코드로 단일 정의하고 `ensure_index()`로 적용한다.
+- **ES Nori 이미지**: `infra/docker-compose.yml`이 `infra/docker/elasticsearch.Dockerfile`(`elasticsearch:8.15.3` + `analysis-nori`)을 직접 빌드해 기동한다(운영용 compose는 제거됨).
 
 ## 12. 참고 자료
 

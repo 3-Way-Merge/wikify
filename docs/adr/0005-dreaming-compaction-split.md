@@ -1,9 +1,9 @@
 # ADR 0005: 일상 증분 갱신(Dreaming)과 문서 다듬기·재구성(Compaction)을 분리한다
 
-- **상태**: accepted (2026-12-14 구현 및 605개 백엔드 테스트 통과)
+- **상태**: accepted (2026-12-14 구현, 2026-12-15 단순화 반영: `Proposal.candidate_json` Pydantic discriminated union 및 `WikiRelation` 제거)
 - **작성**: 홍석진(팀원 2)
-- **관련 문서**: `docs/SPEC.md` §7.2·§8.2, `docs/DB_SPEC.md` §9·§10, `docs/TEAM_ALIGNMENT.md`
-- **코드**: `backend/wiki/compaction.py`, `backend/wiki/services.py`, `backend/wiki/compiler/prompt.py`, `backend/wiki/sentences.py`, `backend/wiki/review/services.py`, `frontend/src/views/WorkspaceView.vue`, `frontend/src/views/ProposalsView.vue`
+- **관련 문서**: `docs/SPEC.md` §4.2, `docs/DB_SPEC.md` §9·§10, `docs/PLAN.md`
+- **코드**: `backend/wiki/compaction.py`, `backend/wiki/proposals.py`, `backend/wiki/services.py`, `backend/wiki/compiler/prompt.py`, `backend/wiki/sentences.py`, `backend/wiki/review/services.py`, `frontend/src/views/WorkspaceView.vue`, `frontend/src/views/ProposalsView.vue`
 
 ---
 
