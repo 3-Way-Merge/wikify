@@ -14,6 +14,7 @@ from collector.ingest.extractors import (
     extract_text_source,
     extract_url_source,
 )
+from collector.ingest.local_folder import collect_local_folder, get_folder
 from collector.ingest.normalization import compute_job_input_hash
 from collector.ingest.notion import build_notion_ingest_draft, preflight_notion_page
 from collector.ingest.storage import (
@@ -22,7 +23,7 @@ from collector.ingest.storage import (
     save_source_version,
 )
 from collector.models import SourceDocument, Topic
-from wiki.jobs import start_job
+from wiki.jobs import start_job, start_job_once
 from wiki.models import Job
 
 
@@ -90,6 +91,13 @@ def start_upload_collect(
         return build_collect_result_summary([result])
 
     return start_job(Job.JobType.COLLECT, input_hash, _save)
+
+
+def start_local_folder_collect(*, folder_id: str) -> Job:
+    """허용 폴더 가져오기 Job을 시작한다. 같은 폴더의 Job이 대기·실행 중이면 그 Job을 돌려준다."""
+    folder = get_folder(folder_id)
+    input_hash = compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)
+    return start_job_once(Job.JobType.COLLECT, input_hash, lambda: collect_local_folder(folder))
 
 
 def create_topic(*, keyword: str, channel: str, exclude_rules: str | None = None) -> Topic:

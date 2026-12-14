@@ -53,6 +53,15 @@ class UploadSourceRequestSerializer(serializers.Serializer):
         return attrs
 
 
+class LocalFolderCollectRequestSerializer(serializers.Serializer):
+    folder_id = serializers.CharField(max_length=64)
+
+
+class LocalFolderSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+
+
 class JobAcceptedResponseSerializer(serializers.Serializer):
     job_id = serializers.CharField(source="id")
     job_type = serializers.CharField()
@@ -85,6 +94,7 @@ class ChunkDocumentSerializer(serializers.ModelSerializer):
 
 class SourceChunkSerializer(serializers.ModelSerializer):
     source_version_id = serializers.UUIDField(read_only=True)
+    version_no = serializers.IntegerField(source="source_version.version_no", read_only=True)
     # 문서 최초 수집 시각이 아니라 이 청크가 속한 원문 버전의 수집 시각 (FR-10 "수집 당시 날짜")
     version_collected_at = serializers.DateTimeField(
         source="source_version.created_at", read_only=True
@@ -96,6 +106,7 @@ class SourceChunkSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "source_version_id",
+            "version_no",
             "version_collected_at",
             "locator",
             "body_text",

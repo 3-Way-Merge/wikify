@@ -5,6 +5,8 @@ from django.urls import path
 from collector.auth.views import GoogleLoginView
 from collector.views import (
     ChunkDetailView,
+    LocalFolderCollectView,
+    LocalFolderListView,
     NotionCollectView,
     SourceListView,
     TopicDetailView,
@@ -17,6 +19,8 @@ urlpatterns = [
     path("sources/", SourceListView.as_view(), name="source-list"),
     path("sources/notion/", NotionCollectView.as_view(), name="sources-notion"),
     path("sources/upload/", UploadSourceView.as_view(), name="sources-upload"),
+    path("sources/local-folders/", LocalFolderListView.as_view(), name="sources-local-folders"),
+    path("sources/local/", LocalFolderCollectView.as_view(), name="sources-local"),
     path("chunks/<uuid:chunk_id>/", ChunkDetailView.as_view(), name="chunk-detail"),
     path("topics/", TopicListView.as_view(), name="topic-list"),
     path("topics/<uuid:topic_id>/", TopicDetailView.as_view(), name="topic-detail"),
