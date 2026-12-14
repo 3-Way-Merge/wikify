@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -29,6 +30,23 @@ def _parse_float_or_none(name: str) -> float | None:
 def _parse_csv(name: str) -> list[str]:
     raw = os.environ.get(name, "")
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _parse_local_source_roots(name: str) -> dict[str, str]:
+    roots: dict[str, str] = {}
+    for index, item in enumerate(_parse_csv(name), start=1):
+        folder_id, _, path = (part.strip() for part in item.partition("="))
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", folder_id)
+            or not os.path.isabs(path)
+            or folder_id in roots
+        ):
+            # 경로 값은 메시지에 넣지 않는다(호스트·컨테이너 경로 노출 방지)
+            raise ImproperlyConfigured(
+                f"{name} item {index} must be '<folder_id>=<absolute path>'."
+            )
+        roots[folder_id] = path
+    return roots
 
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
@@ -188,3 +206,9 @@ RAG_SCORE_THRESHOLD_VECTOR = _parse_float_or_none("RAG_SCORE_THRESHOLD_VECTOR")
 
 # 상대 경로는 .env.example처럼 저장소 루트 기준이다(실행 위치와 무관). 절대 경로는 그대로 쓴다
 LOCAL_MEDIA_ROOT = str(BASE_DIR.parent / os.environ.get("LOCAL_MEDIA_ROOT", "./backend/media"))
+
+# 로컬 폴더 수집 (docs/SPEC.md §7.1). "<폴더ID>=<컨테이너 안 절대 경로>"를 쉼표로 잇는다.
+# 비우면 꺼짐
+LOCAL_SOURCE_ROOTS = _parse_local_source_roots("LOCAL_SOURCE_ROOTS")  # 입력 순서 유지
+LOCAL_SOURCE_MAX_FILES = 100  # 한 번의 가져오기에서 읽을 파일 수 상한
+LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한
