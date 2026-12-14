@@ -68,7 +68,7 @@ flowchart TB
 
 ## 3. 다음 세션에서 먼저 확인할 코드
 
-> 아래 표는 `feat/T21-mvp1-demo` HEAD 상태와 Wikify 전환 Run 1(`T29`, `docs/adr/0004-local-first-execution.md` proposed, `GLOSSARY.md` 용어 기준)에서 추가하는 로컬 수집 경로를 반영한 기준입니다. 후속 단계 일정과 완료 기준은 `docs/PLAN.md` §5.4와 `docs/WBS.md`(`T29`~`T37`)를 봅니다.
+> 아래 표는 `feat/T21-mvp1-demo` HEAD 상태와 Wikify 전환 Run 1(`T29`, `docs/adr/0004-local-first-execution.md` accepted, `GLOSSARY.md` 용어 기준)에서 추가하는 로컬 수집 경로를 반영한 기준입니다. 후속 단계 일정과 완료 기준은 `docs/PLAN.md` §5.4와 `docs/WBS.md`(`T29`~`T37`)를 봅니다.
 
 | 확인 지점 | HEAD 기준 상태와 수정 방향 |
 | --- | --- |
@@ -80,7 +80,7 @@ flowchart TB
 | [토픽 DAG](../backend/dags/topic_collect_dag.py) · [Dreaming DAG](../backend/dags/dreaming_dag.py) | 기존 내부 HTTP 호출(`X-Internal-Token`) 유지. `POST /api/internal/dreaming/run/`은 연결되어 있으나, `topic_collect_dag`가 호출하는 토픽 수집 엔드포인트(`POST /api/internal/topics/collect/`)는 현재 HEAD에 미구현되어 **404**를 반환함(`T22` 범위). 향후 Azure 공용 수집과 로컬 개인 가져오기를 분리(Run 8) |
 | [웹 워크스페이스](../frontend/src/views/WorkspaceView.vue) · [원문 화면](../frontend/src/views/SourcesView.vue) · [원문 추가 폼](../frontend/src/components/SourceAddForm.vue) · [출처 패널](../frontend/src/components/CitationInspector.vue) | 위키 워크스페이스 화면 파일 이름은 `WorkspaceView.vue`임(이전 기록의 `WikiWorkspace.vue`는 존재하지 않음). 웹 화면 이름과 디스크 워크스페이스(`wikify/`)의 수명은 별도로 관리함. Run 1에서 `SourceAddForm.vue`에 "로컬 폴더" 탭(허용 폴더 선택·가져오기·결과 수·복원 미지원/상한 안내), `SourcesView.vue`에 `local_file`("로컬 문서") 표시, `CitationInspector.vue`에 원문 유형·수집 당시 버전 번호(`version_no`) 표시를 추가함(`original_url`은 `null`, `file://` 링크·절대 경로 미표시). 알려진 제한: `SourcesView.vue`가 `GET /api/sources/` 첫 페이지 50건만 읽어 오므로 원문이 50건을 넘으면 새 로컬 문서가 자리표시 제목(`"로컬 문서"`)으로 남을 수 있음(Run 2 과제). 수집 당시 전체 원문 뷰어는 후속 Run 과제 |
 
-다음 세션은 먼저 현재 HEAD와 위 상태의 차이(`T16` ES 검색 및 `T22` 토픽 수집 엔드포인트 구현 여부)를 확인합니다. ES 검색이 합쳐지기 전까지는 DB BM25 결과와 ES 실검색 통과 여부를 구분해 기록하고, 로드맵 Run 2(`T30`)부터는 `docs/PLAN.md` §5.4와 `docs/adr/0004-local-first-execution.md`(proposed)를 기준으로 명세를 먼저 갱신한 뒤 착수합니다.
+다음 세션은 먼저 현재 HEAD와 위 상태의 차이(`T16` ES 검색 및 `T22` 토픽 수집 엔드포인트 구현 여부)를 확인합니다. ES 검색이 합쳐지기 전까지는 DB BM25 결과와 ES 실검색 통과 여부를 구분해 기록하고, 로드맵 Run 2(`T30`)부터는 `docs/PLAN.md` §5.4와 `docs/adr/0004-local-first-execution.md`(accepted)를 기준으로 명세를 먼저 갱신한 뒤 착수합니다.
 
 ## 4. 워크스페이스와 로컬 폴더 수집
 

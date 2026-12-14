@@ -60,7 +60,7 @@
 
 ## Wikify 전환 로드맵 (`T29` ~ `T37`, Post-MVP · Local-first 실행)
 
-> `docs/PLAN.md` §5.4와 `docs/adr/0004-local-first-execution.md`(proposed)에 따른 Local-first 실행 전환 작업입니다. 브랜치 훅(`.githooks/commit-msg`)의 `TNN` 형식에 맞춰 기존 마지막 번호(`T28`) 다음부터 붙이며, 기존 `T01~T28`·`O01~O06` 행은 변경하지 않습니다.
+> `docs/PLAN.md` §5.4와 `docs/adr/0004-local-first-execution.md`(accepted)에 따른 Local-first 실행 전환 작업입니다. 브랜치 훅(`.githooks/commit-msg`)의 `TNN` 형식에 맞춰 기존 마지막 번호(`T28`) 다음부터 붙이며, 기존 `T01~T28`·`O01~O06` 행은 변경하지 않습니다.
 
 | ID | 단계 · 담당 | 작업명 | 선행작업 | 연계 산출물 | 완료 기준 |
 | --- | --- | --- | --- | --- | --- |

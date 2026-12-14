@@ -82,12 +82,12 @@
 8. **선언적 동적 쿼리 블록 (경량 MOC 위젯)**: 임의 스크립팅 대신 미리 정의된 안전한 위젯(예: `{{open_questions}}`, `{{recent_dreaming_updates}}`)을 위키 본문에 삽입해 자동 갱신되는 인덱스 페이지(Map of Content)를 구성한다.
 
 ### 5.3 Post-MVP에서도 도입하지 않는 방향
-- **파일시스템을 단일 진실 공급원으로 전환(미채택) 및 Local-first 실행 경계** (`docs/adr/0004-local-first-execution.md`, proposed): Local-first 실행(개인 원문 수집·저장·검색·Compile·Dreaming을 사용자 PC에서 실행)은 채택한다. 파일시스템(Markdown 폴더)을 단일 진실 공급원으로 전환하는 방향은 불변 버전 이력(`source_version`, `wiki_version`), 문장-청크 출처 무결성 FK, 동시 편집 `409`, 로컬 Dreaming 배치와 상충하므로 미채택한다. 로컬 PostgreSQL을 단일 진실 공급원으로 유지하는 방향은 채택한다. Markdown 파일을 허용 폴더 입력과 선택적 출력 형식으로 활용하는 방향은 채택한다.
+- **파일시스템을 단일 진실 공급원으로 전환(미채택) 및 Local-first 실행 경계** (`docs/adr/0004-local-first-execution.md`, accepted): Local-first 실행(개인 원문 수집·저장·검색·Compile·Dreaming을 사용자 PC에서 실행)은 채택한다. 파일시스템(Markdown 폴더)을 단일 진실 공급원으로 전환하는 방향은 불변 버전 이력(`source_version`, `wiki_version`), 문장-청크 출처 무결성 FK, 동시 편집 `409`, 로컬 Dreaming 배치와 상충하므로 미채택한다. 로컬 PostgreSQL을 단일 진실 공급원으로 유지하는 방향은 채택한다. Markdown 파일을 허용 폴더 입력과 선택적 출력 형식으로 활용하는 방향은 채택한다.
 - **임베디드 범용 스크립팅(Space Lua) · 자유 플러그인 · Federation**: 파워유저 중심 복잡도와 보안 부담이 크므로, 자연어 기반 대화형 `WikiSchema`(`FR-06`) 고도화 방향을 유지한다.
 
 ### 5.4 Wikify 전환 로드맵
 
-> 근거: `docs/adr/0004-local-first-execution.md`(proposed), `docs/WIKIFY_HANDOFF.md` §1·§4~§7, `docs/SPEC.md` §5(목표 구조)·§7.1·§8.2. 도메인 용어는 루트 `GLOSSARY.md`를 따르며, 각 Run의 WBS 작업 ID(`T29`~`T37`)는 `docs/WBS.md`에 정의한다.
+> 근거: `docs/adr/0004-local-first-execution.md`(accepted), `docs/WIKIFY_HANDOFF.md` §1·§4~§7, `docs/SPEC.md` §5(목표 구조)·§7.1·§8.2. 도메인 용어는 루트 `GLOSSARY.md`를 따르며, 각 Run의 WBS 작업 ID(`T29`~`T37`)는 `docs/WBS.md`에 정의한다.
 >
 > **Run 1 (`T29`, 현재 진행 중 — 로컬 Markdown 수집 및 웹 검증)**: 기존 웹 기반 MVP와 스택(DRF·PostgreSQL 16·ES+Nori·Airflow LocalExecutor·Vue 3)을 유지하면서, 허용 폴더 `inbox/`의 `.md` 파일을 수집(`local_file`)하고 Compile → 위키 → 수집 당시 청크 기반 출처 확인까지 검증한다. 아래 Run 2~9는 Run 1 이후의 후속 전환 단계다.
 
@@ -106,7 +106,7 @@
 
 #### Run 2 상세 과제: 로컬 문서의 자동 반영 동의 정책
 
-`docs/adr/0004-local-first-execution.md`(proposed) Consequences와 `docs/SPEC.md` §8.2를 따른다. Run 1에서는 동의 관리를 구현하지 않고 로컬 문서(`local_file`)를 예약 Dreaming 대상에서 모두 제외하며, Run 2에서 아래 정책을 구현한다.
+`docs/adr/0004-local-first-execution.md`(accepted) Consequences와 `docs/SPEC.md` §8.2를 따른다. Run 1에서는 동의 관리를 구현하지 않고 로컬 문서(`local_file`)를 예약 Dreaming 대상에서 모두 제외하며, Run 2에서 아래 정책을 구현한다.
 - **문서 단위 동의와 철회**: 자동 반영 동의는 원문 문서(`SourceDocument`) 단위로 받고, 같은 문서의 이후 버전에도 적용한다. 철회할 수 있고, 새 문서에는 기존 동의를 자동으로 적용하지 않는다.
 - **묵시적 동의 금지**: 최초 컴파일을 이후 자동 전송에 대한 묵시적 동의로 보지 않는다.
 - **컴파일 옵션과 외부 LLM 전송 안내**: 컴파일할 때 "이후 수정본을 Dreaming에 자동 반영" 옵션을 따로 주고, 기본값은 꺼짐이다. 켤 때 수정본이 설정한 외부 LLM으로 전송될 수 있다고 안내한다.

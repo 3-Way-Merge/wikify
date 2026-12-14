@@ -1,6 +1,6 @@
 # ADR 0004: 실행 위치를 사용자 PC로 옮기되 PostgreSQL을 단일 진실 공급원으로 유지한다
 
-- **상태**: proposed (2026-12-14, Wikify 전환 Run 1 진행 중. Run을 마칠 때 accepted로 바꾼다)
+- **상태**: accepted (2026-12-14, Wikify 전환 Run 1에서 구현·검증을 마침)
 - **작성**: 홍석진(팀원 2)
 - **검토 요청**: 최수빈(`collector/`·`infra/`: 로컬 폴더 수집, 입력 폴더 마운트), 김혜현(`frontend/`·`search_rag/`: 로컬 폴더 화면, 실행 등급별 검색)
 - **관련 문서**: `docs/WIKIFY_HANDOFF.md` §1·§4, `docs/SPEC.md` §5(목표 구조), `docs/PLAN.md` §5(Wikify 전환 로드맵), `GLOSSARY.md`
