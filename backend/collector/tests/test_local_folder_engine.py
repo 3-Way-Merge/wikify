@@ -65,6 +65,15 @@ def llm_calls(monkeypatch):
     return calls
 
 
+def test_scan_limit_settings_have_contract_defaults():
+    """완료 기준 6·12: 설정에 허용 루트 사전과 상한 기본값(100개, 20MiB)이 있다."""
+    from django.conf import settings
+
+    assert isinstance(settings.LOCAL_SOURCE_ROOTS, dict)
+    assert settings.LOCAL_SOURCE_MAX_FILES == 100
+    assert settings.LOCAL_SOURCE_MAX_TOTAL_BYTES == 20 * 1024 * 1024
+
+
 def _collect():
     from collector.ingest.local_folder import collect_local_folder, get_folder
 

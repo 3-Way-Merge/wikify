@@ -40,6 +40,7 @@ def root(settings, tmp_path):
     settings.LOCAL_SOURCE_MAX_FILES = 100
     settings.LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024
     settings.DEV_BYPASS_AUTH = True
+    settings.USE_MOCK_LLM = True
     return path
 
 
@@ -170,6 +171,21 @@ def test_11_absolute_root_path_as_folder_id_is_rejected_without_echo(root):
 
 
 @pytest.mark.django_db
+def test_11_registered_root_path_as_folder_id_is_rejected(settings):
+    """완료 기준 11: 등록된 루트의 짧은 절대 경로를 ID 자리에 보내도 INVALID_SOURCE_INPUT."""
+    settings.LOCAL_SOURCE_ROOTS = {FOLDER_ID: "/data/wikify/inbox"}
+    settings.DEV_BYPASS_AUTH = True
+
+    res = APIClient().post(
+        "/api/sources/local/", {"folder_id": "/data/wikify/inbox"}, format="json"
+    )
+
+    assert res.status_code == 400
+    assert res.json() == REJECTED
+    assert not Job.objects.exists()
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("payload", [{}, {"folder_id": "a" * 65}])
 def test_11_missing_or_too_long_folder_id_is_validation_error(root, payload):
     """`folder_id`가 없거나 64자를 넘으면 DRF 검증 오류 400이다."""
@@ -177,6 +193,7 @@ def test_11_missing_or_too_long_folder_id_is_validation_error(root, payload):
 
     assert res.status_code == 400
     assert set(res.json()) == {"error_code", "message", "detail"}
+    assert res.json()["error_code"] == "INVALID"
     assert "a" * 65 not in res.content.decode()
     assert not Job.objects.exists()
 
