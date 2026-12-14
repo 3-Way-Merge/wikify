@@ -4,8 +4,14 @@
 import { computed, nextTick, onMounted, ref } from "vue";
 import { LoaderCircle, SendHorizontal } from "lucide-vue-next";
 import { api, ApiError } from "@/api/client";
+import { usePagesStore } from "@/stores/pages";
 
 const emit = defineEmits(["open-citation"]);
+const pages = usePagesStore();
+
+// 원문 주소는 수집한 데이터라 http(s)만 링크로 만든다 (javascript: 등 차단)
+const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
+const pageTitle = (id) => pages.pages.find((p) => p.id === id)?.title;
 
 // 근거 부족 보류 문구 (docs/SPEC.md §7.3)
 const HOLD_ANSWER = "현재 위키에서 근거를 찾지 못했습니다.";
@@ -130,10 +136,13 @@ function onEnter(event) {
           </p>
           <ol v-if="item.citations.length" class="sections" aria-label="근거 섹션">
             <li v-for="(citation, n) in item.citations" :key="n">
+              <template v-if="pageTitle(citation.wiki_page_id)">
+                {{ pageTitle(citation.wiki_page_id) }} ›
+              </template>
               {{ citation.section_title }}
-              <template v-if="citation.original_url">
+              <template v-if="httpUrl(citation.original_url)">
                 ·
-                <a :href="citation.original_url" target="_blank" rel="noopener noreferrer">
+                <a :href="httpUrl(citation.original_url)" target="_blank" rel="noopener noreferrer">
                   원문 열기
                 </a>
               </template>

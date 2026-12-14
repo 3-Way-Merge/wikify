@@ -32,6 +32,8 @@ const rollingBack = ref(null);
 
 const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const authorOf = (v) => AUTHORS[v.author_type] || v.author_type;
+// 숫자 뒤 조사: 끝자리 0·3·6(영·삼·육)만 받침이 있어 "으로" (백엔드 change_summary와 같은 규칙)
+const ro = (n) => ([0, 3, 6].includes(n % 10) ? "으로" : "로");
 
 // 좁은 화면에서는 좌우 대신 위아래(line-by-line)로 비교한다
 const narrowQuery = window.matchMedia("(max-width: 900px)");
@@ -183,7 +185,7 @@ async function rollback(v) {
                 {{
                   rollingBack === v.version_no
                     ? "되돌리는 중…"
-                    : `버전 ${v.version_no}으로 되돌리기`
+                    : `버전 ${v.version_no}${ro(v.version_no)} 되돌리기`
                 }}
               </button>
             </li>
