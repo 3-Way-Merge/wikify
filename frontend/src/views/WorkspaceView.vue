@@ -11,7 +11,16 @@ import {
   watch,
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
-import { BookMarked, ChevronRight, History, Library, PenLine, Quote, Save } from "lucide-vue-next";
+import {
+  BookMarked,
+  ChevronRight,
+  History,
+  Library,
+  PenLine,
+  Quote,
+  Save,
+  Sparkles,
+} from "lucide-vue-next";
 import { api, ApiError, errorText } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
@@ -121,7 +130,60 @@ const saving = ref(false);
 const conflict = ref(null); // 409 VERSION_CONFLICT의 detail
 const saveError = ref("");
 const notice = ref("");
+const noticeProposalLink = ref(false);
+const compacting = ref(false);
+let compactTimer = null;
 const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
+
+function stopCompactPoll() {
+  if (compactTimer) {
+    clearTimeout(compactTimer);
+    compactTimer = null;
+  }
+}
+
+async function startCompaction() {
+  if (!pageReady.value || compacting.value) return;
+  compacting.value = true;
+  saveError.value = "";
+  notice.value = "";
+  noticeProposalLink.value = false;
+  const pageId = page.value.id;
+  try {
+    const { job_id: jobId } = await api(`/wiki/pages/${pageId}/compact/`, {
+      method: "POST",
+      body: {},
+    });
+    const poll = async () => {
+      try {
+        const job = await api(`/jobs/${jobId}/`);
+        if (job.status === "queued" || job.status === "running") {
+          compactTimer = setTimeout(poll, 1000);
+          return;
+        }
+        compacting.value = false;
+        if (job.status === "succeeded") {
+          if (job.result_summary?.unchanged) {
+            notice.value = "현재 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.";
+          } else {
+            notice.value = "문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.";
+            noticeProposalLink.value = true;
+          }
+          pages.load().catch(() => {});
+        } else {
+          saveError.value = job.error_message || "문서 다듬기에 실패했습니다.";
+        }
+      } catch (e) {
+        compacting.value = false;
+        saveError.value = errorText(e);
+      }
+    };
+    await poll();
+  } catch (e) {
+    compacting.value = false;
+    saveError.value = errorText(e);
+  }
+}
 
 // 다음 문서를 불러오는 동안에는 화면의 page가 아직 이전 문서다
 const pageReady = computed(() => !!page.value && page.value.slug === currentSlug());
@@ -196,6 +258,10 @@ onBeforeRouteUpdate((to, from) => {
   if (!confirmLeave()) return false;
   editing.value = false;
   notice.value = "";
+  noticeProposalLink.value = false;
+  saveError.value = "";
+  stopCompactPoll();
+  compacting.value = false;
 });
 
 function onBeforeUnload(e) {
@@ -204,7 +270,10 @@ function onBeforeUnload(e) {
   e.returnValue = "";
 }
 onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
-onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => {
+  stopCompactPoll();
+  window.removeEventListener("beforeunload", onBeforeUnload);
+});
 </script>
 
 <template>
@@ -234,6 +303,17 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
         </button>
       </template>
       <template v-else-if="pageReady">
+        <button
+          type="button"
+          class="subtle compact-btn"
+          :class="{ recommended: page.needs_compaction }"
+          :disabled="compacting"
+          @click="startCompaction"
+        >
+          <Sparkles :size="16" aria-hidden="true" />{{
+            compacting ? "다듬는 중…" : page.needs_compaction ? "문서 다듬기 권장" : "문서 다듬기"
+          }}
+        </button>
         <RouterLink
           class="subtle history-link"
           :to="{ name: 'history', params: { slug: page.slug } }"
@@ -263,8 +343,16 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
             <span v-if="page.user_edited"
               ><PenLine :size="14" aria-hidden="true" />직접 편집됨</span
             >
+            <span v-if="page.needs_compaction" class="compact-badge">
+              <Sparkles :size="14" aria-hidden="true" />패치 {{ page.versions_since_compaction }}회
+              누적 · 다듬기 권장
+            </span>
           </div>
-          <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+          <p v-if="notice" class="notice" role="status">
+            {{ notice }}
+            <RouterLink v-if="noticeProposalLink" to="/proposals">제안 검수 열기</RouterLink>
+          </p>
+          <p v-if="!editing && saveError" class="save-error" role="alert">{{ saveError }}</p>
 
           <template v-if="editing">
             <div class="edit-state" role="status">
@@ -327,6 +415,14 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
 }
 .history-link:hover {
   background: var(--blue-wash);
+}
+.compact-btn.recommended {
+  color: var(--blue);
+  background: var(--blue-wash);
+}
+.compact-badge {
+  color: var(--blue);
+  font-weight: 600;
 }
 .primary:disabled {
   opacity: 0.55;

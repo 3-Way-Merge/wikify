@@ -1,6 +1,9 @@
 <script setup>
-// S05 제안 검수: Dreaming이 바로 반영하지 않은 변경을 기존 문장·변경안·근거 원문 3단으로 보고 결정한다.
-import { computed, onMounted, reactive, ref } from "vue";
+// S05 제안 검수: Dreaming 문장 패치(3단 비교)와 Compaction 문서 재구성(Diff 비교)을 검수한다.
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { createTwoFilesPatch } from "diff";
+import { html as diffHtml } from "diff2html";
+import "diff2html/bundles/css/diff2html.min.css";
 import { ListChecks } from "lucide-vue-next";
 import { api, ApiError, errorText } from "@/api/client";
 import { formatDate } from "@/lib/format";
@@ -11,8 +14,34 @@ const REASONS = {
   conflict: "기존 내용과 충돌",
   user_edited: "직접 편집한 문서",
   delete: "삭제 제안",
+  compaction: "문서 다듬기(Compaction)",
 };
-const OPS = { replace: "문장 교체", delete: "문장 삭제", add: "문장 추가" };
+const OPS = {
+  replace: "문장 교체",
+  delete: "문장 삭제",
+  add: "문장 추가",
+  compact: "문서 전체 재구성",
+};
+
+const narrowQuery = window.matchMedia("(max-width: 900px)");
+const narrow = ref(narrowQuery.matches);
+const onNarrow = (e) => (narrow.value = e.matches);
+narrowQuery.addEventListener("change", onNarrow);
+onBeforeUnmount(() => narrowQuery.removeEventListener("change", onNarrow));
+
+const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
+// diff2html은 줄 내용을 이스케이프하고 파일 이름도 고정 문구만 넘긴다
+const compactDiff = (p) => {
+  const before = p.candidate_json.before_body_md ?? p.candidate_json.before_text ?? "";
+  const after = p.candidate_json.after_body_md ?? p.candidate_json.after_text ?? "";
+  const patch = createTwoFilesPatch("현재 문서", "재구성안", withNewline(before), withNewline(after));
+  return diffHtml(patch, {
+    outputFormat: narrow.value ? "line-by-line" : "side-by-side",
+    matching: "lines",
+    drawFileList: false,
+    wrapLines: true,
+  });
+};
 
 const pages = usePagesStore();
 const proposals = ref([]);
@@ -157,7 +186,37 @@ onMounted(() => {
             {{ p.candidate_json.change_summary }}
           </p>
 
-          <div class="compare">
+          <div v-if="opOf(p) === 'compact'" class="compact-review">
+            <!-- eslint-disable-next-line vue/no-v-html -- diff2html escapes diff line content -->
+            <div class="compact-diff" v-html="compactDiff(p)"></div>
+            <div class="column evidence compact-evidence">
+              <h3>연결된 근거 원문 ({{ (p.candidate_json.citations || []).length }}건)</h3>
+              <figure v-for="(c, i) in p.candidate_json.citations" :key="i">
+                <blockquote class="excerpt">{{ plain(c.quote_text) }}</blockquote>
+                <figcaption v-if="chunks[c.source_chunk_id]">
+                  <a
+                    v-if="httpUrl(chunks[c.source_chunk_id].document.original_url)"
+                    :href="httpUrl(chunks[c.source_chunk_id].document.original_url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >{{ chunks[c.source_chunk_id].document.title }}</a
+                  >
+                  <span v-else>{{ chunks[c.source_chunk_id].document.title }}</span>
+                  ·
+                  {{
+                    formatDate(
+                      chunks[c.source_chunk_id].version_collected_at ||
+                        chunks[c.source_chunk_id].document.collected_at
+                    )
+                  }}
+                  수집
+                </figcaption>
+              </figure>
+              <p v-if="!p.candidate_json.citations?.length" class="none">인용한 원문이 없습니다</p>
+            </div>
+          </div>
+
+          <div v-else class="compare">
             <div class="column before">
               <h3>기존 문장</h3>
               <p v-if="p.candidate_json.before_text" :class="{ removed: opOf(p) === 'delete' }">
@@ -282,6 +341,24 @@ onMounted(() => {
 .reason[data-reason="delete"] {
   color: #883a1c;
   background: #faeee8;
+}
+.reason[data-reason="compaction"] {
+  color: #1f5c43;
+  background: #e6f4ee;
+}
+.compact-review {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.compact-diff {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+.compact-evidence {
+  max-height: 240px;
+  overflow-y: auto;
 }
 .op {
   color: var(--muted);
