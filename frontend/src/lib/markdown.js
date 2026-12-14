@@ -33,6 +33,13 @@ md.renderer.rules.wiki_link = (tokens, idx, _options, env) => {
   return page ? `<a href="/wiki/${escape(slug)}" data-doc="${escape(slug)}">${text}</a>` : text;
 };
 
+// 본문 이미지는 수집기가 저장한 /media/만 그린다. 외부 주소는 여는 순간 요청이 나가 열람 사실·URL 내용이 샌다
+const image = md.renderer.rules.image;
+md.renderer.rules.image = (tokens, idx, options, env, self) =>
+  tokens[idx].attrGet("src").startsWith("/media/")
+    ? image(tokens, idx, options, env, self)
+    : escape(tokens[idx].content);
+
 md.renderer.rules.wiki_cite = (tokens, idx) => {
   const { n } = tokens[idx].meta;
   return `<button type="button" class="cite" data-n="${n}" aria-label="출처 ${n}">[${n}]</button>`;
