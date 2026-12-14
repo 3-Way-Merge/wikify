@@ -67,8 +67,9 @@ def _sections(page, version, citations_by_sentence: dict) -> list[dict[str, Any]
     cuts = [(0, page.title, 0)]
     for h in HEADING.finditer(mask_code(body)):
         if len(h.group(1)) in (2, 3):
-            # 위치만 가린 글에서 찾고 제목은 원문 줄에서 읽는다(인라인 코드가 든 제목)
-            title = HEADING.match(body, h.start()).group(2).strip()
+            # 위치만 가린 글에서 찾고 제목은 원문 줄에서 읽는다(인라인 코드가 든 제목).
+            # "##`x`"처럼 원문으로는 소제목이 아닌 줄은 가린 글의 제목을 쓴다
+            title = (HEADING.match(body, h.start()) or h).group(2).strip()
             cuts.append((h.start(), title, h.end()))
     sections = []
     for i, (_, title, text_start) in enumerate(cuts):
