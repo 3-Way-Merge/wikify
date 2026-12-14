@@ -550,3 +550,91 @@ def test_12_total_limit_counts_bytes_actually_read(
         len(body.encode()) for body in SourceVersion.objects.values_list("body_md", flat=True)
     )
     assert stored <= 4
+
+
+NFC_NAME = "é.md"  # é.md (NFC)
+NFD_NAME = "é.md"  # é.md (NFD)
+
+
+@pytest.fixture
+def nfc_twins(root, monkeypatch):
+    """디스크의 nfc.md·nfd.md를 NFC·NFD 이름으로 바꿔 보인다.
+
+    macOS(APFS)는 정규화만 다른 두 이름을 한 폴더에 둘 수 없어서, Linux의 `os.scandir`가
+    주는 모양으로 바꿔 보인다. 파일을 만드는 것은 각 테스트가 한다.
+    """
+    renamed = {"nfc.md": NFC_NAME, "nfd.md": NFD_NAME}
+    real_scandir = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path):
+        with real_scandir(path) as entries:
+            yield [_RenamedEntry(e, renamed[e.name]) if e.name in renamed else e for e in entries]
+
+    from collector.ingest import local_folder
+
+    monkeypatch.setattr(local_folder.os, "scandir", scandir)
+    return root
+
+
+CONFLICT = {"relative_path": NFC_NAME, "outcome": "excluded", "reason": "name_conflict"}
+
+
+def test_22_nfc_twins_are_all_excluded(nfc_twins, caplog, llm_calls):
+    """완료 기준 22: NFC 상대 경로가 같은 두 파일은 모두 제외(name_conflict)하고 저장하지 않는다."""
+    caplog.set_level(logging.DEBUG)
+    _write(nfc_twins / "nfc.md", "NFC_BODY")
+    _write(nfc_twins / "nfd.md", "NFD_BODY")
+
+    summary = _collect()
+
+    counts = _check(summary, nfc_twins, ["NFC_BODY", "NFD_BODY"], caplog)
+    assert counts == {
+        "scanned": 2,
+        "created": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "restored_unsupported": 0,
+        "excluded": 2,
+        "failed": 0,
+    }
+    assert summary["issues"] == [CONFLICT, CONFLICT]
+    assert summary["limit_reached"] is False
+    assert not SourceDocument.objects.filter(source_type="local_file").exists()
+    assert llm_calls == []
+
+
+def test_22_nfc_twins_leave_collected_document_alone(nfc_twins):
+    """완료 기준 22: 이미 수집된 같은 경로의 문서·버전은 그대로이고, 다시 가져와도 결과가 같다."""
+    _write(nfc_twins / "nfc.md", "먼저 수집된 본문")
+    _check(_collect(), nfc_twins)
+    doc = _doc(NFC_NAME)
+    before = list(SourceVersion.objects.values_list("id", "document_id", "version_no", "body_md"))
+    _write(nfc_twins / "nfd.md", "나중에 생긴 쌍둥이 본문")
+
+    summaries = [_collect(), _collect()]
+
+    assert summaries[0] == summaries[1]
+    counts = _check(summaries[0], nfc_twins)
+    assert (counts["scanned"], counts["excluded"]) == (2, 2)
+    assert counts["restored_unsupported"] == counts["updated"] == counts["unchanged"] == 0
+    assert summaries[0]["issues"] == [CONFLICT, CONFLICT]
+    assert list(SourceDocument.objects.filter(source_type="local_file")) == [doc]
+    after = list(SourceVersion.objects.values_list("id", "document_id", "version_no", "body_md"))
+    assert after == before
+
+
+def test_22_name_conflict_is_judged_before_scan_limit(nfc_twins, settings):
+    """완료 기준 22: 충돌로 제외된 파일은 개수 상한에 세지 않는다(규칙 7이 8보다 먼저)."""
+    settings.LOCAL_SOURCE_MAX_FILES = 1
+    _write(nfc_twins / "nfc.md", "NFC 본문")
+    _write(nfc_twins / "nfd.md", "NFD 본문")
+    _write(nfc_twins / "z.md", "Z 본문")
+
+    summary = _collect()
+
+    counts = _check(summary, nfc_twins)
+    assert (counts["created"], counts["excluded"]) == (1, 2)
+    assert summary["limit_reached"] is False
+    assert summary["issues"] == [CONFLICT, CONFLICT]
+    assert _doc("z.md").title == "z.md"
