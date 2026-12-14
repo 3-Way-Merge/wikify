@@ -52,11 +52,17 @@ def get_folder(folder_id: str) -> LocalFolder:
 
 
 def collect_local_folder(folder: LocalFolder) -> dict:
-    """폴더를 한 번 훑어 분류 규칙 1~15대로 수집하고 result_summary를 돌려준다."""
+    """폴더를 한 번 훑어 분류 규칙 1~16대로 수집하고 result_summary를 돌려준다."""
     root = os.path.realpath(folder.root)
     results: list[tuple[str, str, str | None]] = []  # (relative_path, outcome, reason)
     candidates: list[tuple[str, str, int]] = []  # (relative_path, 디스크 경로, lstat 크기)
     _walk(root, "", results, candidates)
+    # 규칙 7: NFC로 같은 이름이 된 파일은 어느 쪽이 그 문서인지 알 수 없어 모두 읽지 않고 뺀다
+    names = Counter(relative_path for relative_path, _, _ in candidates)
+    for relative_path, _, _ in candidates:
+        if names[relative_path] > 1:
+            results.append((relative_path, "excluded", "name_conflict"))
+    candidates = [candidate for candidate in candidates if names[candidate[0]] == 1]
 
     max_files = settings.LOCAL_SOURCE_MAX_FILES
     max_bytes = settings.LOCAL_SOURCE_MAX_TOTAL_BYTES
@@ -144,7 +150,7 @@ def _walk(
 def _collect_file(
     folder: LocalFolder, relative_path: str, data: bytes | None
 ) -> tuple[str, str | None, str | None]:
-    """규칙 8~15. data가 None이면 읽기 실패다. (outcome, reason, 새 버전을 만든 문서 ID)."""
+    """규칙 9~16. data가 None이면 읽기 실패다. (outcome, reason, 새 버전을 만든 문서 ID)."""
     if data is None:
         return "failed", "read_error", None
     try:
