@@ -13,7 +13,7 @@ from search_rag.models import ChatLog
 from search_rag.views import ChatLogListView, ChatView
 
 API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
-# demo fixture에서 1위 BM25 2.54 (결과 합치기 섹션)
+# demo fixture에서 1위 BM25 5.0 (결과 합치기 섹션)
 ANSWERABLE = "하이브리드 검색에서 RRF를 쓰는 이유는?"
 UNRELATED = "성수동 카페 영업시간은?"
 
@@ -91,7 +91,7 @@ def test_unrelated_question_is_held_and_logged(api):
     assert ChatLog.objects.get(pk=body["chat_log_id"]).answer == HOLD_ANSWER
 
 
-def test_every_question_is_held_without_threshold(api, settings, llm_answer):
+def test_every_question_is_held_without_threshold(api, settings, llm_answer, caplog):
     settings.RAG_SCORE_THRESHOLD_KEYWORD = None
     calls = llm_answer({"insufficient": False, "answer": "답[1]"})
 
@@ -99,6 +99,7 @@ def test_every_question_is_held_without_threshold(api, settings, llm_answer):
 
     assert body["answer"] == HOLD_ANSWER and body["citations"] == []
     assert calls == []
+    assert "RAG_SCORE_THRESHOLD_KEYWORD is not set" in caplog.text  # 설정 누락이 로그로 보인다
 
 
 def test_score_below_threshold_is_held_without_llm(api, settings, llm_answer):

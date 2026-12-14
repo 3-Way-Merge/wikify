@@ -3,6 +3,7 @@
 검색 점수(1차)와 답변 LLM의 근거 판정·인용(2차) 두 관문을 모두 넘어야 답하고, 아니면 보류한다.
 """
 
+import logging
 import re
 import time
 
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field
 from search_rag import contracts
 from search_rag.models import ChatLog
 from wiki import llm
+
+logger = logging.getLogger(__name__)
 
 HOLD_ANSWER = "현재 위키에서 근거를 찾지 못했습니다."
 TOP_K = 5
@@ -54,7 +57,11 @@ def _passes_score_gate(hits: list[dict]) -> bool:
     # shortcut: 임베딩이 없어 search_wiki가 모든 모드를 BM25로 계산하므로 keyword 임계값만 본다.
     # T16에서 vector·hybrid가 cosine 점수를 내면 RAG_SCORE_THRESHOLD_VECTOR로 판정한다(§7.3)
     threshold = settings.RAG_SCORE_THRESHOLD_KEYWORD
-    return threshold is not None and bool(hits) and hits[0]["score"] >= threshold
+    if threshold is None:
+        # 명세대로 모두 보류하지만, 예전 .env에 빈 값이 남은 설정 누락과 구별되게 남긴다
+        logger.warning("RAG_SCORE_THRESHOLD_KEYWORD is not set; every question is held")
+        return False
+    return bool(hits) and hits[0]["score"] >= threshold
 
 
 def _generate(question: str, evidence: list[dict]) -> LlmChatAnswer:
