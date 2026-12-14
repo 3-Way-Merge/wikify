@@ -77,6 +77,7 @@
 | `docs/DB_SPEC.md` | 모델·마이그레이션·쿼리를 쓸 때(테이블별 앱 배치 포함) |
 | `docs/CONVENTIONS.md` | 브랜치·커밋·PR, 코드 스타일, 응답·에러 형식 |
 | `docs/WBS.md` · `docs/PLAN.md` | 작업 ID·선행작업, 일정·통합 시나리오·Non-Goals·Plan B |
+| `docs/WIKIFY_HANDOFF.md` | 로컬 실행 구조(Azure 역할, 워크스페이스, 실행 등급, 데몬·MCP)와 Post-MVP 리팩토링을 설계할 때. 현행 계약은 SPEC·DB_SPEC이 우선 |
 | `docs/adr/` | 검색·임베딩(0001), BYOK 키(0002), 구독 CLI(0003)를 바꾸기 전에 |
 | `docs/contracts/` | API 요청·응답 예시 |
 | `README.md` + `docs/proposal/` | 기획 의도·시연 대본·결정 기록(교육 과정 산출물). 명세와 다르면 명세가 우선 |
