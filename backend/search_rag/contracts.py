@@ -35,21 +35,28 @@ WIKI_LINK = re.compile(r"\[\[[\w-]+\|([^\]]+)\]\]")
 
 
 def tokenize(text: str) -> list[str]:
+    """소문자 토큰과, 끝이 조사처럼 보이면 뗀 형태도 함께 낸다.
+
+    '유사도'처럼 조사로 끝나는 듯한 명사도 원형이 남아야 '유사도로'와 맞는다.
+    """
     tokens = []
     for token in TOKEN.findall(text.lower()):
+        tokens.append(token)
         for josa in JOSA:
             if len(token) > len(josa) + 1 and token.endswith(josa):
-                token = token[: -len(josa)]
+                tokens.append(token[: -len(josa)])
                 break
-        tokens.append(token)
     return tokens
 
 
 def _clean(text: str) -> str:
     """색인 텍스트 정리(§6.2): 출처 마커를 지우고 내부 링크는 표시제목만 남긴다."""
-    from wiki.sentences import MARKER
+    from wiki.sentences import MARKER, mask_code
 
-    return MARKER.sub("", WIKI_LINK.sub(r"\1", text)).strip()
+    # 코드 안의 [n]은 마커가 아니다(§8.1). 가린 글에서 찾은 자리만 원문에서 지운다
+    for m in reversed(list(MARKER.finditer(mask_code(text)))):
+        text = text[: m.start()] + text[m.end() :]
+    return WIKI_LINK.sub(r"\1", text).strip()
 
 
 def _sections(page, version, citations_by_sentence: dict) -> list[dict[str, Any]]:
@@ -60,7 +67,9 @@ def _sections(page, version, citations_by_sentence: dict) -> list[dict[str, Any]
     cuts = [(0, page.title, 0)]
     for h in HEADING.finditer(mask_code(body)):
         if len(h.group(1)) in (2, 3):
-            cuts.append((h.start(), h.group(2).strip(), h.end()))
+            # 위치만 가린 글에서 찾고 제목은 원문 줄에서 읽는다(인라인 코드가 든 제목)
+            title = HEADING.match(body, h.start()).group(2).strip()
+            cuts.append((h.start(), title, h.end()))
     sections = []
     for i, (_, title, text_start) in enumerate(cuts):
         end = cuts[i + 1][0] if i + 1 < len(cuts) else len(body)

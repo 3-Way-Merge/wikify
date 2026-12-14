@@ -1,14 +1,32 @@
 import re
+from types import SimpleNamespace
 
 from django.core.management import call_command
 
-from search_rag.contracts import search_wiki, tokenize
+from search_rag.contracts import _sections, search_wiki, tokenize
 
 FIELDS = {"wiki_page_id", "version_id", "section_title", "content", "score", "citations"}
 
 
 def test_tokenize_lowercases_and_strips_particles():
-    assert tokenize("RRF를 쓰는 이유는 검색에서") == ["rrf", "쓰는", "이유", "검색"]
+    assert tokenize("RRF를 쓰는 이유는 검색에서") == [
+        "rrf를", "rrf", "쓰는", "이유는", "이유", "검색에서", "검색"
+    ]  # fmt: skip
+    assert "유사도" in tokenize("유사도")  # 조사처럼 끝나는 명사도 원형이 남는다
+
+
+def test_sections_keep_code_in_titles_and_content():
+    page = SimpleNamespace(id=1, title="SQL")
+    body = (
+        "## `LEFT JOIN` 개념\n왼쪽 행을 남긴다.[1]\n\n```py\nx = arr[0]\n```\n"
+        "## `GROUP BY`\n묶는다.[2]"
+    )
+    version = SimpleNamespace(id=2, body_md=body)
+
+    sections = _sections(page, version, {})
+
+    assert [s["section_title"] for s in sections] == ["`LEFT JOIN` 개념", "`GROUP BY`"]
+    assert "x = arr[0]" in sections[0]["content"] and "[1]" not in sections[0]["content"]
 
 
 def test_search_returns_cited_sections_in_score_order(db):
