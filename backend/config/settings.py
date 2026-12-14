@@ -135,7 +135,10 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
-    "DEFAULT_AUTHENTICATION_CLASSES": ["config.authentication.DevBypassAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "config.authentication.DevBypassAuthentication",
+        "collector.auth.authentication.BearerTokenAuthentication",
+    ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
 }
@@ -149,6 +152,10 @@ SPECTACULAR_SETTINGS = {
 
 USE_MOCK_LLM = _parse_bool("USE_MOCK_LLM")
 DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
+# Google 로그인 (T14). 허용 목록이 비면 아무도 로그인하지 못한다
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+AUTH_ALLOWED_EMAILS = [email.lower() for email in _parse_csv("AUTH_ALLOWED_EMAILS")]
 
 INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 FERNET_KEY = os.environ.get("FERNET_KEY", "")
