@@ -13,7 +13,14 @@ import SourceJobProgress from "@/components/SourceJobProgress.vue";
 const router = useRouter();
 const pages = usePagesStore();
 
-const TYPE_LABEL = { notion: "Notion", url: "URL", pdf: "PDF", text: "텍스트", topic_auto: "토픽" };
+const TYPE_LABEL = {
+  notion: "Notion",
+  url: "URL",
+  pdf: "PDF",
+  text: "텍스트",
+  topic_auto: "토픽",
+  local_file: "로컬 문서",
+};
 
 const sources = ref([]);
 const listState = ref("loading"); // loading | ok | error

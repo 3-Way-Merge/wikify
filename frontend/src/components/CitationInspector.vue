@@ -35,6 +35,16 @@ watch(
   { immediate: true }
 );
 
+// SourcesView.vue의 TYPE_LABEL과 같은 값. 쓰는 곳이 셋이 되면 공용 모듈로 뺀다
+const TYPE_LABEL = {
+  notion: "Notion",
+  url: "URL",
+  pdf: "PDF",
+  text: "텍스트",
+  topic_auto: "토픽",
+  local_file: "로컬 문서",
+};
+
 // 수집 문서의 URL이라 http(s)만 링크로 연다
 const safeUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 
@@ -113,7 +123,11 @@ const papers = computed(() =>
             <h3>수집 당시 원문</h3>
             <template v-if="p.chunk">
               <p class="source-name">{{ p.chunk.document.title }}</p>
-              <p class="source-meta">{{ collected(p.chunk) }} · {{ p.chunk.ordinal }}번째 구간</p>
+              <p class="source-meta">
+                {{ TYPE_LABEL[p.chunk.document.source_type] ?? p.chunk.document.source_type }} ·
+                버전 {{ p.chunk.version_no }} · {{ collected(p.chunk) }} · {{ p.chunk.ordinal }}번째
+                구간
+              </p>
             </template>
             <p v-else-if="p.loading" class="source-meta">원문 구간을 불러오는 중입니다.</p>
             <blockquote class="excerpt">
