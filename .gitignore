@@ -51,5 +51,6 @@ yarn-debug.log*
 # Docker / Local Data Volumes
 infra/data/
 infra/backups/
+/wikify/
 *.dump
 *.sql.gz

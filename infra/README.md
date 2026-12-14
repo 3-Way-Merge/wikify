@@ -18,6 +18,18 @@ docker compose -f infra/docker-compose.yml up -d --build
 
 ---
 
+## 1.1 로컬 폴더 수집 켜기
+
+1. 호스트의 `wikify/inbox/`에 `.md` 파일을 둡니다. 경로는 `WIKIFY_INBOX_DIR`로 바꿀 수 있으며, 이 값은 compose가 셸 환경이나 `--env-file`로 읽습니다.
+2. `.env`에 `LOCAL_SOURCE_ROOTS=inbox=/data/wikify/inbox`를 적고 backend를 다시 띄웁니다.
+   ```bash
+   docker compose -f infra/docker-compose.yml up -d --build backend
+   ```
+- 마운트는 읽기 전용(`:ro`)입니다.
+- `wikify/`는 `.gitignore`에 있어 커밋되지 않습니다.
+
+---
+
 ## 2. 기존 PostgreSQL 볼륨 재사용 시 인증 전환 (데이터 보존)
 
 T03 이전 `docker-compose.yml`로 생성한 `postgres_data` 볼륨에는 이전 기본 비밀번호(`llm_wiki`)가 저장되어 있습니다. PostgreSQL은 기존 볼륨이 존재하면 `POSTGRES_PASSWORD` 환경변수를 다시 적용하지 않으므로, `.env`의 `POSTGRES_PASSWORD`(기본값 `replace-me` 또는 사용자 지정 값)와 불일치해 Django 마이그레이션 및 Airflow 초기화가 인증 오류로 실패할 수 있습니다.

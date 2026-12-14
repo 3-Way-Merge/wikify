@@ -127,6 +127,7 @@ services:
       - "8000:8000"
     volumes:
       - ../backend:/app
+      - ${WIKIFY_INBOX_DIR:-../wikify/inbox}:/data/wikify/inbox:ro
     depends_on:
       postgres:
         condition: service_healthy
