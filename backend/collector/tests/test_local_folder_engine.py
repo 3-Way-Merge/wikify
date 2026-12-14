@@ -516,3 +516,37 @@ def test_21_non_utf8_names_are_excluded_before_reading(root, monkeypatch, caplog
     )
     job.refresh_from_db()
     assert job.result_summary == summary
+
+
+@pytest.mark.parametrize(
+    ("grown", "created", "excluded"),
+    [("aaa", ["a.md"], ["b.md"]), ("aaaaa", [], ["a.md", "b.md"])],
+)
+def test_12_total_limit_counts_bytes_actually_read(
+    root, settings, monkeypatch, grown, created, excluded
+):
+    """완료 기준 12: 훑은 뒤 커진 파일도 실제로 읽은 바이트로 합계 상한을 적용한다(리뷰 1회차)."""
+    from collector.ingest import local_folder
+
+    settings.LOCAL_SOURCE_MAX_TOTAL_BYTES = 4
+    a = _write(root / "a.md", "a")
+    _write(root / "b.md", "bb")
+    walk = local_folder._walk
+
+    def walk_then_grow(*args):
+        walk(*args)
+        a.write_text(grown, encoding="utf-8")
+
+    monkeypatch.setattr(local_folder, "_walk", walk_then_grow)
+
+    summary = _collect()
+
+    counts = _check(summary, root)
+    assert (counts["created"], counts["excluded"]) == (len(created), len(excluded))
+    assert summary["limit_reached"] is True
+    assert [i["relative_path"] for i in summary["issues"]] == excluded
+    assert {i["reason"] for i in summary["issues"]} == {"scan_limit"}
+    stored = sum(
+        len(body.encode()) for body in SourceVersion.objects.values_list("body_md", flat=True)
+    )
+    assert stored <= 4

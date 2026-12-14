@@ -69,8 +69,18 @@ def collect_local_folder(folder: LocalFolder) -> dict:
             results.append((relative_path, "excluded", "scan_limit"))
             continue
         accepted += 1
-        total += size
-        outcome, reason, document_id = _collect_file(folder, root, relative_path, path)
+        try:
+            data = _read(root, path)
+        except OSError as exc:
+            _log_failure("read_error", exc)
+            data = None
+        # 훑은 뒤 커진 파일도 합계 상한을 넘기지 않게 실제로 읽은 바이트로 다시 잰다
+        if data is not None and total + len(data) > max_bytes:
+            limited = True
+            results.append((relative_path, "excluded", "scan_limit"))
+            continue
+        total += len(data or b"")
+        outcome, reason, document_id = _collect_file(folder, relative_path, data)
         results.append((relative_path, outcome, reason))
         if document_id is not None:
             document_ids.append(document_id)
@@ -132,14 +142,9 @@ def _walk(
 
 
 def _collect_file(
-    folder: LocalFolder, root: str, relative_path: str, path: str
+    folder: LocalFolder, relative_path: str, data: bytes | None
 ) -> tuple[str, str | None, str | None]:
-    """규칙 8~15. (outcome, reason, 새 버전을 만든 문서 ID)를 돌려준다."""
-    try:
-        data = _read(root, path)
-    except OSError as exc:
-        _log_failure("read_error", exc)
-        data = None
+    """규칙 8~15. data가 None이면 읽기 실패다. (outcome, reason, 새 버전을 만든 문서 ID)."""
     if data is None:
         return "failed", "read_error", None
     try:
