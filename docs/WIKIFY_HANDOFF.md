@@ -68,17 +68,19 @@ flowchart TB
 
 ## 3. 다음 세션에서 먼저 확인할 코드
 
-| 확인 지점 | 기준 커밋에서 확인한 상태와 수정 방향 |
-| --- | --- |
-| [로컬 Compose](../infra/docker-compose.yml) | PostgreSQL·ES·Airflow·backend·frontend 서비스가 있음. 이 구성을 첫 로컬 웹 검증에 사용하고 가동 상태와 자원 소모부터 기록 |
-| [수집 저장](../backend/collector/ingest/storage.py) · [DB 명세](DB_SPEC.md) | 동일 문서의 같은 해시는 재저장하지 않음. 현행 `source_type`에 로컬 파일이 없고 단발 text/pdf는 내용 기반 ID라 수정 시 새 문서가 됨 |
-| [컴파일](../backend/wiki/compiler/service.py) · [출처 검증](../backend/wiki/validator/citations.py) | 생성과 원문 대조 로직 재사용. 문자열 일치만으로 주장의 의미까지 보장되지는 않음 |
-| [Dreaming](../backend/wiki/services.py) · [Job](../backend/wiki/jobs.py) | 미처리 버전 선택, 이전 청크 제외, 원문별 처리, 중복 작업 방지 구현. 공통 Dreaming 키와 전체 문서 조회는 단일 데이터 영역을 전제 |
-| [버전](../backend/wiki/versions.py) · [검색 계약](../backend/search_rag/contracts.py) | 커밋 후 재색인 훅이 있음. 기준 커밋의 두 검색 함수는 `NotImplementedError`. 재색인은 경고 후 건너뛰고 Dreaming 후보 검색은 실패함. [기존 스모크 기록](../backend/wiki/README.md) 확인 |
-| [토픽 DAG](../backend/dags/topic_collect_dag.py) · [Dreaming DAG](../backend/dags/dreaming_dag.py) | 기존 내부 HTTP 호출 유지. 토픽 DAG의 공용 수집과 개인별 가져오기를 분리하고 양쪽의 중복 크롤링 방지 |
-| [웹 워크스페이스](../frontend/src/views/WikiWorkspace.vue) | 기존 Vue 화면에서 실제 API 연결 검증. 웹 화면 이름과 디스크 워크스페이스의 수명은 별도로 관리 |
+> 아래 표는 `feat/T21-mvp1-demo` HEAD 상태와 Wikify 전환 Run 1(`T29`, `docs/adr/0004-local-first-execution.md` proposed, `GLOSSARY.md` 용어 기준)에서 추가하는 로컬 수집 경로를 반영한 기준입니다. 후속 단계 일정과 완료 기준은 `docs/PLAN.md` §5.4와 `docs/WBS.md`(`T29`~`T37`)를 봅니다.
 
-다음 세션은 먼저 현재 HEAD와 위 기준의 차이를 확인합니다. 검색 구현이 합쳐졌다면 실경로로 확인합니다. 아직 없으면 담당자가 계약에 맞춘 Mock으로 UI·서비스를 병행 검증하고 실검색 통과 여부를 따로 기록합니다.
+| 확인 지점 | HEAD 기준 상태와 수정 방향 |
+| --- | --- |
+| [로컬 Compose](../infra/docker-compose.yml) | PostgreSQL 16·ES(Nori)·Airflow LocalExecutor·backend·frontend 서비스가 있음. Run 1에서 호스트 입력 폴더(`WIKIFY_INBOX_DIR`, 기본 `../wikify/inbox`)를 `/data/wikify/inbox:ro`로 읽기 전용 마운트하고 `.gitignore`에 `/wikify/`를 추가함. `WIKIFY_INBOX_DIR`은 루트 `.env`가 아니라 셸 환경이나 `--env-file`에서 읽히며, 기능 활성화는 `.env`의 `LOCAL_SOURCE_ROOTS`(기본 비활성)로 제어 |
+| [수집 저장](../backend/collector/ingest/storage.py) · `collector/ingest/local_folder.py` · [DB 명세](DB_SPEC.md) | `save_source_version`은 동일 문서의 같은 `content_hash`를 재저장하지 않음(단발 text/pdf는 내용 기반 ID). Run 1에서 `SourceDocument.SourceType.LOCAL_FILE`("`local_file`")과 로컬 폴더 수집(`GET /api/sources/local-folders/`, `POST /api/sources/local/`, `GET /api/chunks/{chunk_id}/`의 `version_no`)을 추가함(`docs/SPEC.md` §7.1). 파일 정체성은 `external_id = "local:" + sha256(f"{folder.id}/{relative_path}")`(POSIX `/` + Unicode NFC 정규화)로 고정하고, 폴더 단위 배치 Job(`start_job_once`)으로 6분류(신규·변경·변경 없음·복원 미지원·제외·실패)와 상한(파일당 1MiB, 스캔당 100개·합계 20MiB)을 결정론적 상대 경로 순으로 적용함. A → B → A 복원은 `restored_unsupported`로 표시만 하고 기존 수집본을 유지하며, 근본 복원 구조와 상한 뒤 파일 누락 해소는 Run 2 과제. 디렉터리 순회와 `O_NOFOLLOW` 파일 열기 사이의 중간 디렉터리 심볼릭 링크 교체 경쟁(TOCTOU)은 열린 파일 실제 경로 확인으로 창을 좁히되 잔여 위험으로 남김(단일 사용자 로컬·읽기 전용 마운트 조건, Run 2·6에서 보강 검토) |
+| [컴파일](../backend/wiki/compiler/service.py) · [출처 검증](../backend/wiki/validator/citations.py) | 생성과 문장별 출처 코드 검증 로직을 변경 없이 재사용함(로컬 문서도 최신 `SourceVersion` 청크로 컴파일). 문자열 일치만으로 주장의 의미까지 보장되지는 않음 |
+| [Dreaming](../backend/wiki/services.py) · [Job](../backend/wiki/jobs.py) | 미처리 버전 선택, 이전 청크 제외, 원문별 처리, 중복 작업 방지(`start_job_once`·advisory lock) 구현. Run 1에서 `select_sources()`가 `local_file` 로컬 문서를 컴파일 여부와 상관없이 모두 제외하도록 제한함(`docs/SPEC.md` §8.2, `docs/adr/0004-local-first-execution.md` Consequences). 문서 단위 명시적 자동 반영 동의(기본 꺼짐·철회 가능)와 로컬 문서 기반 위키 본문의 Dreaming 후보(`_candidates`) 문맥 전송 범위는 Run 2 과제. 공통 Dreaming 키와 전체 문서 조회는 단일 워크스페이스를 전제 |
+| [버전](../backend/wiki/versions.py) · [검색 계약](../backend/search_rag/contracts.py) | 커밋 후 재색인 훅이 있음. 현재 HEAD의 `search_wiki`는 PostgreSQL 최신 위키 버전을 질의마다 읽어 섹션 단위 **DB BM25**로 계산함(임베딩이 없어 `vector`·`hybrid`도 keyword BM25로 내려감). `reindex_wiki_page`는 **no-op**임. ES 하이브리드 색인·검색(`T16`) 합류 전까지 DB BM25 동작과 실검색(ES) 통과 여부를 구분해 기록 |
+| [토픽 DAG](../backend/dags/topic_collect_dag.py) · [Dreaming DAG](../backend/dags/dreaming_dag.py) | 기존 내부 HTTP 호출(`X-Internal-Token`) 유지. `POST /api/internal/dreaming/run/`은 연결되어 있으나, `topic_collect_dag`가 호출하는 토픽 수집 엔드포인트(`POST /api/internal/topics/collect/`)는 현재 HEAD에 미구현되어 **404**를 반환함(`T22` 범위). 향후 Azure 공용 수집과 로컬 개인 가져오기를 분리(Run 8) |
+| [웹 워크스페이스](../frontend/src/views/WorkspaceView.vue) · [원문 화면](../frontend/src/views/SourcesView.vue) · [원문 추가 폼](../frontend/src/components/SourceAddForm.vue) · [출처 패널](../frontend/src/components/CitationInspector.vue) | 위키 워크스페이스 화면 파일 이름은 `WorkspaceView.vue`임(이전 기록의 `WikiWorkspace.vue`는 존재하지 않음). 웹 화면 이름과 디스크 워크스페이스(`wikify/`)의 수명은 별도로 관리함. Run 1에서 `SourceAddForm.vue`에 "로컬 폴더" 탭(허용 폴더 선택·가져오기·결과 수·복원 미지원/상한 안내), `SourcesView.vue`에 `local_file`("로컬 문서") 표시, `CitationInspector.vue`에 원문 유형·수집 당시 버전 번호(`version_no`) 표시를 추가함(`original_url`은 `null`, `file://` 링크·절대 경로 미표시). 알려진 제한: `SourcesView.vue`가 `GET /api/sources/` 첫 페이지 50건만 읽어 오므로 원문이 50건을 넘으면 새 로컬 문서가 자리표시 제목(`"로컬 문서"`)으로 남을 수 있음(Run 2 과제). 수집 당시 전체 원문 뷰어는 후속 Run 과제 |
+
+다음 세션은 먼저 현재 HEAD와 위 상태의 차이(`T16` ES 검색 및 `T22` 토픽 수집 엔드포인트 구현 여부)를 확인합니다. ES 검색이 합쳐지기 전까지는 DB BM25 결과와 ES 실검색 통과 여부를 구분해 기록하고, 로드맵 Run 2(`T30`)부터는 `docs/PLAN.md` §5.4와 `docs/adr/0004-local-first-execution.md`(proposed)를 기준으로 명세를 먼저 갱신한 뒤 착수합니다.
 
 ## 4. 워크스페이스와 로컬 폴더 수집
 
