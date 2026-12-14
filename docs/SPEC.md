@@ -102,7 +102,7 @@
 
 ```text
 [Vue.js 3단 UI (김혜현)]
-        │  HTTPS REST API (snake_case, JWT / DEV_BYPASS_AUTH)
+        │  HTTPS REST API (snake_case, Bearer 서명 토큰 / DEV_BYPASS_AUTH)
         ▼
 [DRF 단일 백엔드 서버 — Gunicorn 2w/4t]
    ├── collector/  (최수빈): OAuth, Notion/URL/PDF/토픽 수집, 원문 조회
@@ -152,7 +152,8 @@
     - 임베딩 클라이언트는 `wiki.credentials.embedding_config()`가 돌려준 `ModelConfig`의 `embedding_kwargs()`를 `init_embeddings(**kwargs)`에 그대로 넘겨 만듭니다. 키·주소와 공급자별 차원 인자(openai `dimensions`, google_genai `output_dimensionality`)가 맞춰져 있습니다. google_genai에 `dimensions`를 주면 오류 없이 버려져 3072차원이 나옵니다. 키는 늘 직접 넘기므로 환경의 `GOOGLE_API_KEY`를 몰래 쓰지 않습니다. GMS 가이드는 임베딩 차원 지정(`output_dimensionality`·`dimensions`)이 그대로 전달되는지 적지 않았으므로, 첫 호출에서 벡터 길이가 `EMBEDDING_DIM`과 같은지 확인합니다 [미확인].
     - **임베딩을 만들 수 없을 때**(`embedding_config()`가 `None`이거나 호출이 실패할 때) `search_rag`는 예외를 올리지 않고 키워드 검색으로 내려갑니다. `reindex_wiki_page`는 `embedding` 없이 텍스트 필드만 색인하고, `search_wiki(mode="hybrid")`는 `keyword` 결과를 돌려주며 경고 로그를 남깁니다. `mode="vector"`만 오류를 냅니다(평가용 모드라 조용히 바꾸지 않음). `embedding_config()`는 연결 가운데 임베딩이 되는 공급자(GMS·Gemini·OpenAI)가 없을 때(예: Anthropic만 연결)와, 연결도 서버 키도 없을 때 `None`입니다. 연결로 임베딩을 못 만들 때 서버 키로 넘어가지 않습니다. 자기 키를 등록한 사용자의 노트를 서버 공급자로 보내지 않기 위해서입니다. 그래서 Anthropic 키를 등록한 구성에서는 키워드 검색이 장애 대응이 아니라 정상 구성입니다. 10문항 평가(§4)는 임베딩이 되는 구성(GMS·Gemini·OpenAI 키)을 고정한 채 돌리고, 평가 전에 `embedding`이 있는 섹션 수가 전체 섹션 수와 같은지 확인합니다. 임베딩 모델이 바뀌면(키 등록·해제) 백엔드가 `reindex` Job으로 전체를 다시 색인합니다.
 - **배치 실패 알림**: DAG task가 재시도까지 실패하면 `on_failure_callback`이 `ALERT_WEBHOOK_URL`(Slack·Discord incoming webhook)로 DAG·task 이름, 실행 ID, 예외 요약을 보냅니다. URL이 비어 있으면 보내지 않고, 알림 전송 실패는 DAG 결과를 바꾸지 않습니다.
-- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, JWT)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다. `DJANGO_DEBUG`가 꺼진 운영에서 `INTERNAL_API_TOKEN`이나 `DJANGO_SECRET_KEY`가 `.env.example`의 자리표시자(`replace-me`, `replace-me-with-a-secure-secret-key`) 그대로면 서버가 기동하지 않습니다(`ImproperlyConfigured`). 누구나 아는 값이라 내부 API와 세션 서명이 열리기 때문입니다.
+- **내부 엔드포인트 인증**: Airflow는 `X-Internal-Token` 헤더에 `INTERNAL_API_TOKEN` 값을 실어 호출하고, 백엔드는 값이 다르거나 `INTERNAL_API_TOKEN`이 비어 있으면 `401`(`UNAUTHORIZED`, `유효한 내부 인증 토큰이 필요합니다.`)을 반환합니다. 사용자 인증(`DEV_BYPASS_AUTH`, Bearer 토큰)과 상관없이 토큰을 요구합니다. DAG가 Job 결과를 확인할 수 있도록 `GET /api/jobs/{job_id}/`는 사용자 인증 또는 이 토큰을 받습니다. `DJANGO_DEBUG`가 꺼진 운영에서 `INTERNAL_API_TOKEN`이나 `DJANGO_SECRET_KEY`가 `.env.example`의 자리표시자(`replace-me`, `replace-me-with-a-secure-secret-key`) 그대로면 서버가 기동하지 않습니다(`ImproperlyConfigured`). 누구나 아는 값이라 내부 API와 세션 서명이 열리기 때문입니다.
+- **사용자 인증(Google OAuth, T14)**: 프론트엔드가 Google 인가 화면(`response_type=code`, `scope=openid email profile`)으로 보내고, 돌아온 `code`와 `redirect_uri`를 `POST /api/auth/google/`로 넘깁니다. 백엔드는 `GOOGLE_OAUTH_CLIENT_ID`·`GOOGLE_OAUTH_CLIENT_SECRET`으로 Google 토큰 엔드포인트에서 코드를 교환하고(10초), ID 토큰의 `iss`·`aud`·`exp`·`email_verified`를 확인합니다. 이메일이 `AUTH_ALLOWED_EMAILS`(쉼표 구분, 대소문자 무시)에 없으면 `403 FORBIDDEN`이고, 목록이 비면 아무도 로그인하지 못합니다. Google 장애·시간 초과·클라이언트 미설정은 `503 SERVICE_UNAVAILABLE`이고, 문구는 `Google 로그인 서비스에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.`입니다. 발급 토큰은 JWT가 아니라 `django.core.signing`으로 서명한 토큰이고 12시간(`expires_in: 43200`) 유효합니다. API는 `Authorization: Bearer <access_token>`으로 부릅니다. 요청마다 서명·만료와 허용 목록을 다시 확인하므로, 목록에서 이메일을 지우면 발급한 토큰도 바로 `401`입니다. Google 토큰은 저장하지 않고, 코드·토큰·보안 비밀은 로그에 남기지 않습니다. `DEV_BYPASS_AUTH=true`면 토큰 없이 `demo@local`로 인증됩니다.
 
 ### 공용 백엔드 기반
 세 앱(`collector`, `wiki`, `search_rag`)이 함께 쓰는 기반입니다. 관리자는 홍석진입니다.
@@ -176,7 +177,7 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 - `func`가 예외를 내면 `error_message`에는 `INTERNAL_ERROR: 작업 중 오류가 발생했습니다.`만 기록하고 예외 문구는 남기지 않습니다. 단, `ApiError`를 상속한 도메인 에러(예: `CITATION_VERIFICATION_FAILED`, `NOTION_AUTH_ERROR`)는 그 클래스에 고정된 `<DEFAULT_CODE 대문자>: <default_detail>`을 기록합니다. 예외 인스턴스에 넘긴 문구·`detail`은 쓰지 않으므로 자격 정보가 섞이지 않습니다.
 - `input_hash`는 호출하는 쪽이 만든 64자 이하의 문자열입니다(`docs/DB_SPEC.md` §10). 토큰 같은 자격 정보를 재료로 쓰지 않습니다.
 - 인증 클래스와 에러 응답 변환은 `settings.py`가 연결하므로 View가 따로 부르지 않습니다.
-- MVP 2(T14)의 JWT 인증 클래스는 최수빈이 `collector/auth/`에 만들고, `config/settings.py`에 연결하는 줄은 홍석진이 넣습니다(`AGENTS.md` §4).
+- MVP 2(T14)의 인증 클래스 `collector.auth.authentication.BearerTokenAuthentication`은 `collector/auth/`에 있고, `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에서 `DevBypassAuthentication` 다음에 둡니다(`AGENTS.md` §4).
 
 ---
 
@@ -220,7 +221,7 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 ### 7.1 인증 및 수집 (`collector/`)
 | Method | Endpoint | 설명 | 비고 |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/google/` | Google OAuth 코드 검증 및 JWT 발급 | MVP 2 (MVP 1은 `DEV_BYPASS_AUTH`) |
+| `POST` | `/api/auth/google/` | Google OAuth 코드 검증 및 접근 토큰(Bearer, 12시간) 발급 | MVP 2 (MVP 1은 `DEV_BYPASS_AUTH`). 잘못된 코드·Google 4xx·ID 토큰 클레임 불일치는 `401 UNAUTHORIZED`, 허용 목록 밖 이메일은 `403 FORBIDDEN`, Google 장애·시간 초과·클라이언트 미설정은 `503` |
 | `POST` | `/api/sources/notion/` | Notion 토큰·페이지 등록 및 수집 시작 | 동기 preflight(`GET /v1/pages/{page_id}`) 후 `401/403/404`는 `400 NOTION_AUTH_ERROR`, 상위 장애·타임아웃·429는 `502 NOTION_UPSTREAM_ERROR`, 통과 시 `202` + `job_id` |
 | `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | 요청 시점 제한 추출·LF `content_hash` precheck로 기존 중복은 `409 DUPLICATE_SOURCE`(`detail.document_id`), 신규/수정본은 `202` + `job_id`(동시 레이스 중복 Job은 `succeeded` + `versions_created: 0`으로 멱등 종료). PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
 | `GET` | `/api/sources/` | 수집된 원문 목록 조회 | |
