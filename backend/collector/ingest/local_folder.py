@@ -52,7 +52,7 @@ def get_folder(folder_id: str) -> LocalFolder:
 
 
 def collect_local_folder(folder: LocalFolder) -> dict:
-    """폴더를 한 번 훑어 분류 규칙 1~14대로 수집하고 result_summary를 돌려준다."""
+    """폴더를 한 번 훑어 분류 규칙 1~15대로 수집하고 result_summary를 돌려준다."""
     root = os.path.realpath(folder.root)
     results: list[tuple[str, str, str | None]] = []  # (relative_path, outcome, reason)
     candidates: list[tuple[str, str, int]] = []  # (relative_path, 디스크 경로, lstat 크기)
@@ -99,13 +99,17 @@ def _walk(
     results: list[tuple[str, str, str | None]],
     candidates: list[tuple[str, str, int]],
 ) -> None:
-    """규칙 1~5로 제외할 항목을 results에, 통과한 파일을 candidates에 담는다."""
+    """규칙 1~6으로 제외할 항목을 results에, 통과한 파일을 candidates에 담는다."""
     with os.scandir(directory) as entries:
         for entry in entries:
             # macOS는 파일 이름을 NFD로 준다. 정체성과 표시는 NFC, 열기는 디스크 이름으로 한다
-            relative_path = unicodedata.normalize("NFC", prefix + entry.name)
+            # UTF-8이 아닌 이름의 바이트(surrogateescape)는 U+FFFD로 바꿔 JSON에 실을 수 있게 한다
+            shown = os.fsencode(entry.name).decode("utf-8", "replace")
+            relative_path = unicodedata.normalize("NFC", prefix + shown)
             if entry.is_symlink():
                 results.append((relative_path, "excluded", "symlink"))
+            elif shown != entry.name:
+                results.append((relative_path, "excluded", "invalid_name"))
             elif entry.name.startswith("."):
                 results.append((relative_path, "excluded", "hidden"))
             elif entry.is_dir(follow_symlinks=False):
@@ -130,7 +134,7 @@ def _walk(
 def _collect_file(
     folder: LocalFolder, root: str, relative_path: str, path: str
 ) -> tuple[str, str | None, str | None]:
-    """규칙 7~14. (outcome, reason, 새 버전을 만든 문서 ID)를 돌려준다."""
+    """규칙 8~15. (outcome, reason, 새 버전을 만든 문서 ID)를 돌려준다."""
     try:
         data = _read(root, path)
     except OSError as exc:
