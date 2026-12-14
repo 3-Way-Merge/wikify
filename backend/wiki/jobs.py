@@ -1,11 +1,13 @@
 """202로 응답하는 엔드포인트가 쓰는 비동기 Job 실행 (docs/SPEC.md §5 공용 백엔드 기반)."""
 
 import logging
+import os
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -58,6 +60,12 @@ def _failure_message(exc: Exception) -> str:
     return FAILURE_MESSAGE
 
 
+def _source(filename: str) -> str:
+    # 절대 경로는 호스트 구조를 드러낸다. 프로젝트 파일은 backend/ 기준 상대 경로, 밖은 파일 이름만
+    relative = os.path.relpath(filename, settings.BASE_DIR)
+    return os.path.basename(filename) if relative.startswith("..") else relative
+
+
 def _run(job_id, func: Callable[[], dict | None]) -> None:
     jobs = Job.objects.filter(pk=job_id)
     try:
@@ -78,7 +86,8 @@ def _run(job_id, func: Callable[[], dict | None]) -> None:
                 job_id,
                 type(exc).__name__,
                 " <- ".join(
-                    f"{f.filename}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
+                    f"{_source(f.filename)}:{f.lineno}"
+                    for f in traceback.extract_tb(exc.__traceback__)
                 ),
             )
             jobs.update(

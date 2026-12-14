@@ -79,6 +79,18 @@ def test_failed_job_records_generic_error_without_exception_text(caplog):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_failed_job_log_has_no_absolute_source_path(caplog, settings):
+    def boom():
+        raise RuntimeError("x")
+
+    finished = _wait_until_finished(start_job("collect", "8" * 64, boom).pk)
+
+    assert finished.status == Job.Status.FAILED
+    assert "wiki/tests/test_jobs.py:" in caplog.text
+    assert str(settings.BASE_DIR) not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
 def test_failed_job_records_domain_error_code_and_fixed_text():
     def fail():
         raise CitationVerificationFailed({"secret": "secret-xyz"})
