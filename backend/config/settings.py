@@ -152,6 +152,9 @@ SPECTACULAR_SETTINGS = {
 
 USE_MOCK_LLM = _parse_bool("USE_MOCK_LLM")
 DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
+# 운영에서 우회가 켜지면 아무나 demo@local이 되고, 401이 안 나서 알아챌 신호도 없다
+if not DEBUG and DEV_BYPASS_AUTH:
+    raise ImproperlyConfigured("DEV_BYPASS_AUTH=true is not allowed with DJANGO_DEBUG=false.")
 # Google 로그인 (T14). 허용 목록이 비면 아무도 로그인하지 못한다
 GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
 GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
