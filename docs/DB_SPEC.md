@@ -26,8 +26,8 @@
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | NO | PK | 원문 문서 식별자 |
 | `topic_id` | `UUID` | YES | FK | `topic.id` (수동 입력 시 NULL) |
-| `source_type` | `VARCHAR(24)` | NO | - | `notion`, `url`, `pdf`, `text`, `topic_auto` |
-| `external_id` | `VARCHAR(255)` | NO | - | Notion 32자리 소문자 hex 페이지 ID, 정규화 URL(scheme/host 소문자·fragment 제거·255자 초과 거절), 또는 단발 해시 ID(`text:<SHA-256>`, `pdf:<SHA-256>`; 단발 text/pdf 수정본은 새 문서로 생성, 동일 문서 새 버전 `v2`는 `notion`·`url` 기준) · `UNIQUE(source_type, external_id)` |
+| `source_type` | `VARCHAR(24)` | NO | - | `notion`, `url`, `pdf`, `text`, `topic_auto`, `local_file` (`local_file`: 허용 폴더의 Markdown 파일, `docs/SPEC.md` §7.1. 선택지만 더하는 `AlterField` 마이그레이션이고 열 타입과 기존 행은 그대로) |
+| `external_id` | `VARCHAR(255)` | NO | - | Notion 32자리 소문자 hex 페이지 ID, 정규화 URL(scheme/host 소문자·fragment 제거·255자 초과 거절), 또는 단발 해시 ID(`text:<SHA-256>`, `pdf:<SHA-256>`; 단발 text/pdf 수정본은 새 문서로 생성, 동일 문서 새 버전 `v2`는 `notion`·`url` 기준), 또는 로컬 파일 ID(`local:` + `sha256("<폴더 ID>/<relative_path>")` 소문자 hex, 70자 고정. `relative_path`는 허용 루트 기준 POSIX `/` 구분·NFC 정규화 상대 경로. 정체성이 내용이 아니라 경로라서 내용이 바뀌면 같은 문서의 새 버전, 절대 경로는 넣지 않음) · `UNIQUE(source_type, external_id)` |
 | `title` | `TEXT` | NO | - | 원문 제목 |
 | `original_url` | `TEXT` | YES | - | 원본 Notion/뉴스/논문 URL (스니펫 팝오버 링크) |
 | `collected_at` | `TIMESTAMPTZ` | NO | - | 최초 수집 시각 (UTC) |
@@ -112,7 +112,7 @@
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `reindex`, `topic` |
 | `input_hash` | `VARCHAR(64)` | NO | - | 입력·규칙·모델 기반 중복 방지 키 |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
-| `result_summary` | `JSONB` | YES | - | 읽은 원문 수, 보강 수, 제안 수 집계 (모닝 브리핑 데이터 소스). 수집: `{"documents_collected", "versions_created", "source_document_ids"}`, 컴파일: `{"sources_read", "pages_created", "pages_updated", "wiki_page_ids", "failed_pages", "schema_id"}` (`wiki_page_ids`는 이번 결과 문서 전체, `failed_pages`는 `[{"slug", "error_code"}]`), Dreaming: `{"sources_read", "pages_created", "pages_updated", "proposals_created", "source_version_ids", "failed_source_version_ids", "wiki_version_ids", "schema_id"}` (`source_version_ids`는 처리를 마친 원문 버전, `wiki_version_ids`는 자동 반영으로 만든 버전), 재색인: `{"reindexed", "failed", "embedding_model"}` (`failed`는 `"slug: 예외 종류"` 문자열 배열, `embedding_model`은 색인에 쓴 임베딩 모델 또는 `null`) |
+| `result_summary` | `JSONB` | YES | - | 읽은 원문 수, 보강 수, 제안 수 집계 (모닝 브리핑 데이터 소스). 수집: `{"documents_collected", "versions_created", "source_document_ids"}`, 로컬 폴더 수집(`docs/SPEC.md` §7.1): 위 세 키에 `{"folder_id", "counts", "limit_reached", "issues", "issues_truncated"}`를 더함 (`counts`는 `{"scanned", "created", "updated", "unchanged", "restored_unsupported", "excluded", "failed"}`이고 `scanned`는 나머지 여섯의 합. 앞의 세 키는 이번 Job이 새 원문 버전을 만든 문서만 셈: `source_document_ids`는 신규·변경 문서 ID를 `relative_path` 순서로, `documents_collected`·`versions_created`는 `created + updated`. `issues`는 제외·실패·복원(미지원) 항목만 `[{"relative_path", "outcome", "reason"}]`로 `relative_path` 순서 최대 100개, 넘치면 `issues_truncated: true`. `outcome`은 `excluded`·`failed`·`restored_unsupported`, `reason`은 분류 규칙의 사유 코드. `limit_reached`는 사유 `scan_limit`이 하나라도 있으면 `true`. 절대 경로와 파일 본문은 넣지 않음), 컴파일: `{"sources_read", "pages_created", "pages_updated", "wiki_page_ids", "failed_pages", "schema_id"}` (`wiki_page_ids`는 이번 결과 문서 전체, `failed_pages`는 `[{"slug", "error_code"}]`), Dreaming: `{"sources_read", "pages_created", "pages_updated", "proposals_created", "source_version_ids", "failed_source_version_ids", "wiki_version_ids", "schema_id"}` (`source_version_ids`는 처리를 마친 원문 버전, `wiki_version_ids`는 자동 반영으로 만든 버전), 재색인: `{"reindexed", "failed", "embedding_model"}` (`failed`는 `"slug: 예외 종류"` 문자열 배열, `embedding_model`은 색인에 쓴 임베딩 모델 또는 `null`) |
 | `error_message` | `TEXT` | YES | - | 실패 사유 코드·설명 (**토큰 등 자격정보 절대 제외**) |
 | `started_at` | `TIMESTAMPTZ` | YES | - | 작업 시작 시각 (UTC) |
 | `finished_at` | `TIMESTAMPTZ` | YES | - | 작업 종료 시각 (UTC) |

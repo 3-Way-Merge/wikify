@@ -100,6 +100,10 @@
 
 ## 5. 시스템 아키텍처
 
+이 절에는 지금 동작하는 "현행 구조"와 옮겨 갈 "목표 구조(로컬 실행)"가 함께 있습니다. §6~§8의 계약은 현행 구조 기준이고, 목표 구조로 옮기는 순서는 `docs/PLAN.md` §5 로드맵을 따릅니다.
+
+### 현행 구조
+
 ```text
 [Vue.js 3단 UI (김혜현)]
         │  HTTPS REST API (snake_case, Bearer 서명 토큰 / DEV_BYPASS_AUTH)
@@ -179,6 +183,60 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 - 인증 클래스와 에러 응답 변환은 `settings.py`가 연결하므로 View가 따로 부르지 않습니다.
 - MVP 2(T14)의 인증 클래스 `collector.auth.authentication.BearerTokenAuthentication`은 `collector/auth/`에 있고, `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에서 `DevBypassAuthentication` 다음에 둡니다(`AGENTS.md` §4).
 
+### 목표 구조(로컬 실행)
+
+개인 원문의 수집·저장·검색·Compile·Dreaming은 사용자 PC의 로컬 엔진에서 돌립니다(Local-first 실행). Azure에는 공용 토픽 수집, 사용자 계정 인증·관리, 업데이트 배포만 둡니다. 개인 문서를 Azure로 올려 작업을 대신 실행하는 경로는 만들지 않습니다. 결정 근거는 `docs/adr/0004-local-first-execution.md`, 용어는 `GLOSSARY.md`입니다.
+
+```text
+                 Azure Cloud
+        ┌─────────────────────────┐
+        │ 공용 토픽 수집           │
+        │ 사용자 계정 인증 및 관리 │
+        │ 업데이트 배포           │
+        └────────────┬────────────┘
+                     │
+        ┌────────────▼────────────┐
+        │ Local Wikify Engine     │
+        │                         │
+        │ 원문 수집 모듈          │
+        │ ├─ Notion               │
+        │ ├─ 뉴스 및 논문         │
+        │ └─ Local Folder         │
+        │          ↓              │
+        │ LLM API Backend         │
+        │ ├─ Compile              │
+        │ ├─ Dreaming             │
+        │ └─ Citation Validation  │
+        │          ↓              │
+        │ PostgreSQL + ES         │
+        │          ↓              │
+        │ ├─ RAG Chatbot          │
+        │ └─ Markdown Editor      │
+        └────────────┬────────────┘
+                     │
+              Vue Web Frontend
+                     │
+              Desktop WebView
+                 (향후)
+```
+
+**Local-first의 뜻**
+
+| 항목 | 기준 |
+| --- | --- |
+| 실행 위치 | 사용자 PC |
+| 데이터 기준 | PostgreSQL (단일 진실 공급원) |
+| 검색 색인 | Elasticsearch (언제든 다시 만들 수 있는 파생 색인) |
+| 배치 실행 | Airflow |
+| 사용자 인터페이스 | Vue 웹 |
+| 원문 입력 | Markdown과 외부 수집 모듈 |
+
+SQLite로 바꾸거나 Markdown 파일을 DB로 쓰는 방향은 포함하지 않습니다. Markdown 파일은 입력과 선택적 출력 형식으로만 씁니다. 원문 버전과 위키 승인본의 기준은 로컬 PostgreSQL입니다.
+
+**실행 등급**: 사용자 PC의 하드웨어에 맞춰 `Lite`, `Standard`, `Advance` 세 등급을 둡니다. 세 등급 모두 같은 위키·출처 정책을 씁니다. 등급별 하드웨어 기준과 모델은 성능 측정 뒤 확정합니다.
+
+**Dreaming**: Dreaming은 모든 실행 등급에서 Local 단일 모드입니다. 로컬 문서(`local_file`)를 Dreaming 대상으로 고르는 규칙은 §8.2에 있습니다.
+
 ---
 
 ## 6. 데이터 모델 (PostgreSQL 13개 테이블 + ES 1개 인덱스)
@@ -225,10 +283,78 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | `POST` | `/api/sources/notion/` | Notion 토큰·페이지 등록 및 수집 시작 | 동기 preflight(`GET /v1/pages/{page_id}`) 후 `401/403/404`는 `400 NOTION_AUTH_ERROR`, 상위 장애·타임아웃·429는 `502 NOTION_UPSTREAM_ERROR`, 통과 시 `202` + `job_id` |
 | `POST` | `/api/sources/upload/` | URL·PDF·텍스트 단건 입력 | 요청 시점 제한 추출·LF `content_hash` precheck로 기존 중복은 `409 DUPLICATE_SOURCE`(`detail.document_id`), 신규/수정본은 `202` + `job_id`(동시 레이스 중복 Job은 `succeeded` + `versions_created: 0`으로 멱등 종료). PDF는 `multipart/form-data`로 보내고 폼 필드는 `source_type="pdf"`, `title`, `file` |
 | `GET` | `/api/sources/` | 수집된 원문 목록 조회 | |
-| `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각 |
+| `GET` | `/api/sources/local-folders/` | 서버에 등록된 허용 폴더 목록 조회 | 요청 없음. `200 {"results": [{"id": "inbox", "name": "inbox"}]}`. 꺼져 있으면 `{"results": []}`. 페이지네이션 없음. 경로는 싣지 않음 |
+| `POST` | `/api/sources/local/` | 허용 폴더 한 개의 Markdown 가져오기 시작 | 요청 `{"folder_id": "inbox"}`. `202` + `job_id`(`job_id`, `job_type`, `status`). 같은 폴더의 가져오기가 대기·실행 중이면 새 Job을 만들지 않고 그 Job을 돌려줌(`start_job_once`). 등록되지 않은 ID, 경로 문자열, 꺼진 상태는 `400 INVALID_SOURCE_INPUT`(`등록되지 않은 로컬 폴더입니다.`, `detail: {}`)이고 입력값을 응답에 되싣지 않음. `folder_id`가 없거나 64자를 넘으면 DRF 검증 오류 `400` |
+| `GET` | `/api/chunks/{chunk_id}/` | 출처 `[1]` 팝오버용 원문 스니펫·원본 URL 조회 | `version_collected_at`은 청크가 속한 원문 버전의 수집 시각(`source_version.created_at`, FR-10 "수집 당시 날짜"), `document.collected_at`은 문서 최초 수집 시각. `version_no`는 청크가 속한 원문 버전 번호(`source_version.version_no`, 정수) |
 | `GET/POST` | `/api/topics/` | 관심 토픽 목록 조회·등록 | MVP 3. 목록은 등록순(`created_at`, `id`). 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC` |
 | `DELETE` | `/api/topics/{topic_id}/` | 관심 토픽 삭제 | MVP 3 |
 | `POST` | `/api/internal/topics/collect/` | Airflow 전용 토픽 자율 수집 트리거 | `X-Internal-Token` 필수 |
+
+#### 로컬 폴더 수집 (`local_file`)
+
+허용 폴더의 Markdown 파일을 원문으로 가져옵니다. 사용자와 클라이언트는 경로가 아니라 폴더 ID로만 가리킵니다. 두 엔드포인트의 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따르고 `AllowAny`를 붙이지 않습니다. 새 오류 코드는 없습니다.
+
+- **설정** (`backend/config/settings.py`):
+
+  ```python
+  # 로컬 폴더 수집 (docs/SPEC.md §7.1). "<폴더ID>=<컨테이너 안 절대 경로>"를 쉼표로 잇는다. 비우면 꺼짐
+  LOCAL_SOURCE_ROOTS: dict[str, str]          # 예: {"inbox": "/data/wikify/inbox"}. 입력 순서 유지
+  LOCAL_SOURCE_MAX_FILES = 100                # 한 번의 가져오기에서 읽을 파일 수 상한
+  LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서 읽을 합계 바이트 상한
+  ```
+
+  - 환경 변수 형식은 `LOCAL_SOURCE_ROOTS=inbox=/data/wikify/inbox`입니다. 폴더 ID는 `^[a-z0-9][a-z0-9_-]{0,31}$`이고 경로는 절대 경로입니다.
+  - 형식이 틀리면 기동할 때 `ImproperlyConfigured`를 냅니다. 메시지에는 경로 값을 넣지 않고 몇 번째 항목이 틀렸는지만 적습니다.
+  - 파일당 상한은 `collector.ingest.extractors.MAX_TEXT_BYTES`(1MiB)를 씁니다.
+  - 기능을 켜는 것은 `.env`의 `LOCAL_SOURCE_ROOTS`입니다. 호스트 폴더는 `infra/docker-compose.yml`이 `backend`의 `/data/wikify/inbox`에 읽기 전용으로 마운트합니다(호스트 경로 `WIKIFY_INBOX_DIR`, 기본 `../wikify/inbox`). 마운트만으로는 켜지지 않습니다.
+- **수집 엔진** (`backend/collector/ingest/local_folder.py`):
+
+  ```python
+  @dataclass(frozen=True)
+  class LocalFolder:
+      id: str      # 폴더 ID. API에 나가는 유일한 식별자
+      name: str    # 표시 이름. 지금은 id와 같다
+      root: str    # 절대 경로. API 응답·Job·로그에 절대 싣지 않는다
+
+  def allowed_folders() -> list[LocalFolder]: ...
+      # settings.LOCAL_SOURCE_ROOTS 순서. 비어 있으면 []
+
+  def get_folder(folder_id: str) -> LocalFolder: ...
+      # 없으면 InvalidSourceInputError("등록되지 않은 로컬 폴더입니다.")
+
+  def collect_local_folder(folder: LocalFolder) -> dict: ...
+      # 폴더를 한 번 훑어 수집하고 result_summary(docs/DB_SPEC.md §10)를 돌려준다. Job 함수로 쓰인다
+  ```
+
+  서비스 `collector.services.start_local_folder_collect(*, folder_id: str) -> Job`은 `get_folder`로 폴더를 찾고(없으면 `400 INVALID_SOURCE_INPUT`), `compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)`를 키로 `start_job_once(Job.JobType.COLLECT, ...)`를 부릅니다. 같은 폴더의 가져오기가 대기·실행 중이면 그 Job을 돌려줘 같은 파일의 동시 저장을 막습니다.
+- **파일 정체성**:
+  - `relative_path`는 허용 루트 기준 상대 경로를 POSIX 구분자(`/`)로 쓰고 Unicode NFC로 정규화한 문자열입니다(macOS는 파일 이름을 NFD로 줍니다).
+  - `external_id = "local:" + sha256(f"{folder.id}/{relative_path}".encode("utf-8")).hexdigest()`. 길이는 70자로 고정입니다(`docs/DB_SPEC.md` §2).
+  - `title = relative_path`(최상위 파일이면 파일명, 하위 폴더면 `notes/a.md`), `original_url = None`.
+  - `metadata_json = {"folder_id": ..., "relative_path": ..., "chunk_count": n}`. 절대 경로는 넣지 않습니다.
+  - 본문은 `normalize_newlines`·`compute_content_hash`·`split_paragraphs_to_chunks`로 만듭니다(`extract_text_source`와 같은 규칙). `source_type`만 `local_file`입니다.
+- **분류 규칙**: 탐색 항목 하나는 정확히 한 결과를 받고, 위에서부터 처음 맞는 규칙을 씁니다.
+
+  | 순서 | 판정 | 결과 | 사유 코드 |
+  |---|---|---|---|
+  | 1 | 심볼릭 링크(파일이든 디렉터리든, 가리키는 곳과 상관없이) | 제외 | `symlink` |
+  | 2 | 이름이 `.`으로 시작(파일, 디렉터리. 숨김 디렉터리 안으로는 내려가지 않는다) | 제외 | `hidden` |
+  | 3 | 일반 파일도 디렉터리도 아님 | 제외 | `not_regular_file` |
+  | 4 | 확장자가 `.md`가 아님(대소문자 무시) | 제외 | `not_markdown` |
+  | 5 | 크기(`lstat`)가 1MiB 초과 | 제외 | `too_large` |
+  | 6 | 1~5를 통과한 파일을 `relative_path` 오름차순으로 정렬해, 앞에서부터 개수 100개와 합계 20MiB 안에 드는 동안 받는다. 처음으로 넘는 파일부터 뒤는 모두 | 제외 | `scan_limit` |
+  | 7 | `os.open(..., O_RDONLY \| O_NOFOLLOW)`로 열고 읽는 중 오류. 열린 파일이 일반 파일이 아니거나 1MiB를 넘거나, 실제 경로가 허용 루트 밖인 경우도 포함 | 실패 | `read_error` |
+  | 8 | `utf-8-sig` strict로 디코딩되지 않음 | 실패 | `not_utf8` |
+  | 9 | 줄바꿈 정규화 뒤 공백뿐임 | 실패 | `empty` |
+  | 10 | 같은 `(local_file, external_id)` 문서가 없음 → 저장 | 신규 | |
+  | 11 | 문서의 최신 버전 `content_hash`와 같음 | 변경 없음 | |
+  | 12 | 최신이 아닌 과거 버전 중 같은 `content_hash`가 있음. 저장하지 않는다 | 복원(미지원) | `restored_unsupported` |
+  | 13 | 그 밖 → 저장(새 `version_no`) | 변경 | |
+  | 14 | 10·13의 저장에서 예외 | 실패 | `save_error` |
+
+  - "탐색 항목"은 허용 루트 아래에서 만난 파일 항목, 그리고 내려가지 않은 디렉터리(심볼릭 링크·숨김) 하나하나입니다. 일반 디렉터리는 항목으로 세지 않고 안으로 내려갑니다.
+  - 저장은 `save_source_version(draft)`가 파일마다 자기 트랜잭션으로 합니다. 한 파일이 실패해도 다른 파일은 계속합니다.
+  - 이 모듈은 파일마다 로그를 남기지 않습니다. 예외가 나면 `type(exc).__name__`과 사유 코드만 남기고, 경로·본문·예외 문구는 남기지 않습니다(예외 문구에 경로가 들어 있을 수 있음, 예: `OSError`).
 
 ### 7.2 스키마 · 컴파일 · 위키 · Dreaming (`wiki/`)
 | Method | Endpoint | 설명 | 비고 |
@@ -322,6 +448,11 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
   - 기존 섹션이나 문장의 **삭제(delete)**가 필요한 경우
   - 사용자가 직접 수정해 보호 표시된 **`user_edited=True`** 문서를 변경하려는 경우
 - **처리 대상 원문**: 문서마다 최신 `SourceVersion` 중 아직 처리하지 않은 것입니다. 처리한 원문 버전은 ① 어느 위키 버전에 인용됐거나 ② 그 원문으로 만든 `Proposal`이 있거나(`candidate_json.source_version_id`, 원문별 트랜잭션 안에서 기록되므로 Job이 끝나기 전에 워커가 죽어도 남음) ③ 성공한 Dreaming Job의 `result_summary.source_version_ids`에 있는 버전입니다. 원문 v2라면 이미 처리한 이전 버전과 같은 문단(공백 정규화 후 같은 청크)은 빼고 대조합니다.
+- **로컬 문서(`local_file`)**: 예약 Dreaming(`backend/wiki/services.py: select_sources`)은 `source_type == "local_file"`인 문서를 컴파일 여부와 상관없이 고르지 않습니다. 다른 유형은 위 규칙 그대로입니다. 로컬 파일은 사용자의 명시적 동의 없이 외부 LLM으로 전송하지 않는데, 동의 관리를 아직 구현하지 않았기 때문입니다. 그래서 로컬 문서는 사용자가 골라 시작한 컴파일(`POST /api/wiki/compile/`)로만 LLM에 전송됩니다. 로컬 문서로 만든 위키 문서는 다른 원문을 대조할 때 후보 문서로 LLM 문맥에 들어갈 수 있습니다(사용자가 시작한 컴파일에서 이미 한 번 전송된 내용). 이 범위는 Run 2에서 동의 범위를 정할 때 함께 다룹니다.
+  - **동의 정책(2026-12-14 사용자 결정, 로드맵 Run 2에서 구현, `docs/adr/0004-local-first-execution.md`)**:
+    - 동의는 원문 문서(`SourceDocument`) 단위로 받고, 같은 문서의 이후 버전에도 적용합니다. 철회할 수 있고, 새 문서에는 기존 동의를 자동으로 적용하지 않습니다.
+    - 최초 컴파일을 이후 자동 전송에 대한 묵시적 동의로 보지 않습니다.
+    - 컴파일할 때 "이후 수정본을 Dreaming에 자동 반영" 옵션을 따로 주고, 기본값은 꺼짐입니다. 켤 때 수정본이 설정한 외부 LLM으로 전송될 수 있다고 안내합니다.
 - **대조 방법**: 원문마다 제목과 앞 청크 3개로 `search_wiki`를 불러 후보 위키 문서 3개를 고르고, LLM에 후보 문서의 문장 목록(`s{n}`)과 원문 청크를 함께 줍니다. 출력은 §8.4 형식이며, 분기는 LLM이 아니라 코드가 `op`로 정합니다.
   - `add` → 자동 반영(그 소제목 끝에 `문장[n]`을 붙인 새 버전, `author_type=llm`). 소제목의 마지막 줄이 출처 마커로 끝나는 문장이면 그 줄에 이어 쓰고, 코드 블록·하위 소제목·출처 없는 글로 끝나면 새 단락으로 씁니다. 소제목이 없으면 본문 끝에 새 `##` 소제목을 만듭니다. 새 번호는 본문 마커와 문장 ID 중 가장 큰 번호 + 1입니다. 붙인 문장이 마커로 다시 읽히지 않으면 그 원문을 실패로 처리합니다.
   - `replace` → `Proposal(reason="conflict")`, `delete` → `Proposal(reason="delete")`
