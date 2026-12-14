@@ -7,6 +7,10 @@ const escape = md.utils.escapeHtml;
 // backend/wiki/compiler/links.py의 LINK와 같은 형식
 const WIKI_LINK = /^\[\[([a-z0-9]+(?:-[a-z0-9]+)*)(?:\|([^[\]|\n]+))?\]\]/;
 const WIKI_LINKS = new RegExp(WIKI_LINK.source.slice(1), "g");
+// 표 행에서는 [[slug|제목]]의 |가 셀 구분자로 잘린다. \|로 바꿔 두면 표 분리기가 \를 지우고 inline에 넘긴다
+const TABLE_ROW = /^[ \t]*\|.*$/gm;
+const escapeTableLinks = (body) =>
+  body.replace(TABLE_ROW, (row) => row.replace(WIKI_LINKS, (link) => link.replace("|", "\\|")));
 // backend/wiki/sentences.py의 MARKER와 같은 규칙. 앞 글자([ ] \)는 규칙 안에서 따로 본다
 const MARKER = /^\[(\d+)\](?![(\]:])/;
 
@@ -56,7 +60,7 @@ export const plainText = (text) =>
  */
 export function renderWiki(body, pages) {
   const env = { pages };
-  const tokens = md.parse(body || "", env);
+  const tokens = md.parse(escapeTableLinks(body || ""), env);
   const headings = [];
   const links = [];
   const cites = [];
