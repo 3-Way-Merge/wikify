@@ -106,7 +106,10 @@ async function decide(p, decision) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  pages.load().catch(() => {});
+});
 </script>
 
 <template>
