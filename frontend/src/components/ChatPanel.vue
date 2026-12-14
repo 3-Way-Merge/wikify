@@ -29,12 +29,13 @@ onMounted(async () => {
         key: log.id,
         question: log.question,
         answer: log.answer,
-        citations: log.citations_json,
+        citations: log.citations_json ?? [], // DB 컬럼이 NULL 허용이다
         latency_ms: log.latency_ms,
         pending: false,
         error: "",
       }));
     exchanges.value = [...recent, ...exchanges.value];
+    keepComposerInView();
   } catch {
     // 이력을 못 불러와도 새 질문은 할 수 있다
   }
@@ -185,6 +186,7 @@ function onEnter(event) {
   overflow-wrap: anywhere;
 }
 .answer {
+  white-space: pre-line;
   line-height: 1.75;
   color: var(--text);
   overflow-wrap: anywhere;
