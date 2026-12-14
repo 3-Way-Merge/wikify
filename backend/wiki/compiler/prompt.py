@@ -19,7 +19,6 @@ SYSTEM = """너는 원문 노트를 개념별 위키 문서로 정리하는 편�
   기존 문서와 같은 개념이면 그 slug를 그대로 쓰고, 기존 본문을 바탕으로 새 내용을 더해 다시 쓴다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
 - category는 스키마 categories의 name 중 하나이거나 null이다.
-- relations는 스키마 relation_types의 criteria에 맞는 관계만 {target_slug, relation_type}로 넣는다.
 - preserve_questions가 true면 원문의 미해소 질문도 출처 마커를 달아 본문에 남긴다."""
 
 
@@ -161,9 +160,7 @@ COMPACT_SYSTEM = """너는 패치가 누적된 위키 문서 하나를 연결된
 - source_chunk_id는 아래 연결된 원문 청크 id 중 하나만 쓴다. quote_text는 그 청크 본문에서
   10자 이상을 글자 그대로 복사한다. 원문에 없는 내용은 쓰지 않는다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
-- category는 스키마 categories의 name 중 하나이거나 null이다.
-- relations는 스키마 relation_types의 criteria에 맞는 관계만
-  {target_slug, relation_type}로 넣는다."""
+- category는 스키마 categories의 name 중 하나이거나 null이다."""
 
 COMPACT_REPAIR = (
     "아래 문서 다듬기(Compaction) 결과가 출처 또는 형식 검증에 실패했다. "

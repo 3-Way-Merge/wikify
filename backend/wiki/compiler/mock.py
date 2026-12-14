@@ -60,13 +60,12 @@ def _mechanical_pages(sources, rules: dict) -> list[LlmPage]:
                 body_md=f"## {section}\n{body}",
                 sentences=sentences,
                 category=None,
-                relations=[],
             )
         )
     return pages
 
 
-def dreaming_result(document, chunks, candidates, rules) -> LlmDreamingResult:
+def dreaming_result(document, chunks, candidates) -> LlmDreamingResult:
     """후보 1위 문서 끝에 첫 문장을 보강(add)하고, 후보가 없으면 무관으로 본다."""
     picked = _mechanical_pages([(document, chunks)], {})
     if not candidates or not picked:
@@ -127,7 +126,6 @@ def compaction_result(page: WikiPage, current, sources, rules: dict) -> LlmCompi
                 body_md=body,
                 sentences=sentences,
                 category=category,
-                relations=[],
             )
         ]
     )

@@ -1,5 +1,3 @@
-import json
-import pathlib
 import time
 
 import pytest
@@ -8,12 +6,56 @@ from rest_framework.test import APIClient
 
 from collector.models import SourceDocument, SourceVersion
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
-from wiki.versions import citations_of, create_version, relations_of
+from wiki.versions import citations_of, create_version
 
-API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 RAG_ID = "00000006-0000-4000-8000-000000000001"
 DOC_IDS = ["00000002-0000-4000-8000-000000000001", "00000002-0000-4000-8000-000000000002"]
 SCHEMA_ID = "00000005-0000-4000-8000-000000000001"
+
+PAGE_LIST_KEYS = {
+    "count": None,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "id": None,
+            "slug": None,
+            "title": None,
+            "current_version_no": None,
+            "user_edited": None,
+            "updated_at": None,
+            "pending_proposal_count": None,
+        }
+    ],
+}
+PAGE_DETAIL_KEYS = {
+    "id": None,
+    "slug": None,
+    "title": None,
+    "current_version_no": None,
+    "user_edited": None,
+    "versions_since_compaction": None,
+    "needs_compaction": None,
+    "updated_at": None,
+    "version": {
+        "id": None,
+        "version_no": None,
+        "schema_id": None,
+        "body_md": None,
+        "metadata_json": {},
+        "change_summary": None,
+        "author_type": None,
+        "created_at": None,
+        "sentences": [
+            {
+                "sentence_id": None,
+                "text": None,
+                "user_edited": None,
+                "citations": [{"source_chunk_id": None, "quote_text": None, "original_url": None}],
+            }
+        ],
+    },
+}
 
 
 @pytest.fixture
@@ -21,11 +63,6 @@ def api(db, settings):
     settings.DEV_BYPASS_AUTH = True
     call_command("loaddata", "demo", verbosity=0)
     return APIClient()
-
-
-def _example(endpoint, status=200):
-    examples = json.loads(API_EXAMPLES.read_text(encoding="utf-8"))[endpoint]["examples"]
-    return next(e for e in examples if e["status"] == status)
 
 
 def _keys(value):
@@ -92,8 +129,7 @@ def test_list_matches_contract_keys_and_counts_pending_proposals(api):
 
     body = api.get("/api/wiki/pages/").json()
 
-    expected = _example("GET /api/wiki/pages/")["body"]
-    assert _keys(body) == _keys(expected)
+    assert _keys(body) == PAGE_LIST_KEYS
     counts = {item["slug"]: item["pending_proposal_count"] for item in body["results"]}
     assert counts["rag"] == 1 and counts["bm25"] == 0
 
@@ -101,7 +137,7 @@ def test_list_matches_contract_keys_and_counts_pending_proposals(api):
 def test_detail_matches_contract_keys(api):
     body = api.get(f"/api/wiki/pages/{RAG_ID}/").json()
 
-    assert _keys(body) == _keys(_example("GET /api/wiki/pages/{page_id}/")["body"])
+    assert _keys(body) == PAGE_DETAIL_KEYS
     assert body["version"]["sentences"][0]["citations"][0]["original_url"].startswith("https://")
 
 
@@ -190,10 +226,9 @@ def test_compile_job_runs_to_success_and_is_polled(settings):
     assert job["result_summary"]["pages_created"] == 2
 
 
-def test_put_accept_and_rollback_carry_relations_and_category(api):
+def test_put_accept_and_rollback_carry_category(api):
     page = WikiPage.objects.get(pk=RAG_ID)
     v1 = WikiVersion.objects.get(wiki_page=page, version_no=1)
-    related = {(str(WikiPage.objects.get(slug="bm25").id), "contrasts")}
     category = {"category": "검색"}
     create_version(
         page,
@@ -201,9 +236,8 @@ def test_put_accept_and_rollback_carry_relations_and_category(api):
         body_md=v1.body_md,
         sentences=v1.sentences_json,
         citations=list(citations_of(v1)),
-        relations=related,
         metadata=category,
-        change_summary="관계 추가",
+        change_summary="분류 추가",
         author_type="llm",
     )
     body = _rag_body().replace("덕분에 모델이", "덕분에 LLM이")
@@ -230,9 +264,9 @@ def test_put_accept_and_rollback_carry_relations_and_category(api):
         api.post(f"/api/wiki/pages/{RAG_ID}/rollback/", {"version_no": version_no}, format="json")
 
     versions = WikiVersion.objects.filter(wiki_page=page, version_no__gte=3).order_by("version_no")
-    assert [(v.author_type, relations_of(v), v.metadata_json) for v in versions] == [
-        ("user", related, category),
-        ("proposal_accept", related, category),
-        ("rollback", set(), {}),
-        ("rollback", related, category),
+    assert [(v.author_type, v.metadata_json) for v in versions] == [
+        ("user", category),
+        ("proposal_accept", category),
+        ("rollback", {}),
+        ("rollback", category),
     ]

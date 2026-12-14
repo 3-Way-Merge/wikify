@@ -16,8 +16,11 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "UP", "B"]
-ignore = []
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "PIE", "ARG", "RUF"]
+ignore = ["RUF012", "ARG002"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/tests/*.py" = ["ARG001", "ARG002", "ARG005"]
 
 [tool.ruff.format]
 quote-style = "double"

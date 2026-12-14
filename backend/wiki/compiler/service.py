@@ -140,7 +140,7 @@ def check_pages(result: LlmCompileResult, chunk_texts, passed) -> list[tuple]:
     return failed
 
 
-def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, str]:
+def _final_bodies(passed: dict[str, CompileOutput]) -> dict[str, str]:
     """기존 위키와 이번 결과 문서의 제목을 찾아 내부 링크(`[[slug|제목]]`)를 삽입한다."""
     existing = dict(WikiPage.objects.values_list("slug", "title"))
     titles = {**{slug: out.title for slug, out in passed.items()}, **existing}
@@ -150,11 +150,9 @@ def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, st
 def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, codes) -> dict:
     rules = schema.rules_json
     category_names = {c["name"] for c in rules.get("categories", [])}
-    relation_types = {r["type"] for r in rules.get("relation_types", [])}
     created, updated = 0, 0
-    bodies = _final_bodies(passed, codes)
+    bodies = _final_bodies(passed)
     with transaction.atomic():
-        # 같은 Job에서 만드는 문서도 관계 대상이 되도록 페이지 행을 먼저 모두 만든다
         locked, new_slugs = {}, set()
         for slug in bodies:
             out = passed[slug]
@@ -166,7 +164,6 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
                 codes[slug] = "VERSION_CONFLICT"
                 continue
             locked[slug] = page
-        page_ids = {slug: str(pk) for slug, pk in WikiPage.objects.values_list("slug", "id")}
         for slug, page in locked.items():
             out = passed[slug]
             body = bodies[slug]
@@ -182,13 +179,6 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
                     for s in sentences
                     for c in cited[s["sentence_id"]]
                 ],
-                relations={
-                    (page_ids[r.target_slug], r.relation_type)
-                    for r in out.relations
-                    if r.relation_type in relation_types
-                    and r.target_slug in page_ids
-                    and r.target_slug != slug
-                },
                 metadata={"category": out.category} if out.category in category_names else {},
                 change_summary=out.change_summary,
                 author_type=WikiVersion.AuthorType.LLM,

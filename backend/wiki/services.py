@@ -26,6 +26,7 @@ from wiki.compiler.service import check_pages, save_pages
 from wiki.errors import CitationVerificationFailed, LlmOutputInvalid, VersionConflict
 from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
+from wiki.proposals import ProposalCitation, SentencePatchCandidate
 from wiki.sentences import (
     MARKER,
     append_sentence,
@@ -35,7 +36,7 @@ from wiki.sentences import (
     sentence_text,
 )
 from wiki.validator.citations import match_quote
-from wiki.versions import create_version, current_version, relations_of
+from wiki.versions import create_version, current_version
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,6 @@ def save_user_edit(
             body_md=body_md,
             sentences=sentences,
             citations=citations,
-            relations=relations_of(current),
             metadata=current.metadata_json,
             change_summary=change_summary,
             author_type=WikiVersion.AuthorType.USER,
@@ -249,10 +249,10 @@ def _candidates(
     return [(pages[i], current_version(pages[i])) for i in ids if i in pages], matched_sections
 
 
-def _generate_dreaming(messages, document, chunks, candidates, rules) -> LlmDreamingResult:
+def _generate_dreaming(messages, document, chunks, candidates) -> LlmDreamingResult:
     if settings.USE_MOCK_LLM:
         pages = [page for page, _ in candidates]
-        return mock.dreaming_result(document, chunks, pages, rules)
+        return mock.dreaming_result(document, chunks, pages)
     try:
         return llm.invoke_structured(messages, LlmDreamingResult)
     except LlmOutputInvalid:
@@ -276,14 +276,13 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
         matched_sections=matched_sections,
         max_candidate_chars=settings.WIKI_DREAMING_MAX_CANDIDATE_CHARS,
     )
-    rules = schema.rules_json
-    result = _generate_dreaming(messages, version.document, chunks, candidates, rules)
+    result = _generate_dreaming(messages, version.document, chunks, candidates)
     errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
     if errors:
         repair = prompt.build_repair_messages(
             messages, [(result.model_dump(), errors)], prompt.DREAMING_REPAIR
         )
-        result = _generate_dreaming(repair, version.document, chunks, candidates, rules)
+        result = _generate_dreaming(repair, version.document, chunks, candidates)
         errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
         if errors:
             raise CitationVerificationFailed()
@@ -402,7 +401,6 @@ def _apply_update(
                 for c in WikiCitation.objects.filter(wiki_version=current)
             ]
             + added,
-            relations=relations_of(current),
             metadata=current.metadata_json,
             change_summary=update.change_summary,
             author_type=WikiVersion.AuthorType.LLM,
@@ -423,22 +421,23 @@ def _apply_update(
             reason = Proposal.Reason.USER_EDITED
         else:
             reason = Proposal.Reason.CONFLICT if op.op == "replace" else Proposal.Reason.DELETE
+        candidate = SentencePatchCandidate(
+            op=op.op,
+            before_text=texts.get(op.sentence_id, ""),
+            after_text="" if op.op == "delete" else op.text,
+            citations=[
+                ProposalCitation(source_chunk_id=c.source_chunk_id, quote_text=c.quote_text)
+                for c in op.citations
+            ],
+            sentence_id=op.sentence_id,
+            section_title=op.section_title,
+            change_summary=update.change_summary,
+            source_version_id=source_version_id,
+        )
         Proposal.objects.create(
             wiki_page=page,
             base_version=base,
             reason=reason,
-            candidate_json={
-                "before_text": texts.get(op.sentence_id, ""),
-                "after_text": "" if op.op == "delete" else op.text,
-                "citations": [
-                    {"source_chunk_id": c.source_chunk_id, "quote_text": c.quote_text}
-                    for c in op.citations
-                ],
-                "op": op.op,
-                "sentence_id": op.sentence_id,
-                "section_title": op.section_title,
-                "change_summary": update.change_summary,
-                "source_version_id": source_version_id,
-            },
+            candidate_json=candidate.model_dump(),
         )
         stats["proposals_created"] += 1

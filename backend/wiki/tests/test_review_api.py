@@ -1,17 +1,23 @@
-import json
-import pathlib
-
 import pytest
 from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
+from wiki.review.services import STALE_PROPOSAL
 
-API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 CHUNKING_ID = "00000006-0000-4000-8000-000000000005"
 CHUNK_ID = "00000004-0000-4000-8000-000001000004"
 QUOTE = "청크 크기는 보통 500토큰 안팎으로 잡고"
+PROPOSAL_KEYS = {
+    "id",
+    "wiki_page_id",
+    "base_version_id",
+    "reason",
+    "candidate_json",
+    "status",
+    "wiki_page_title",
+}
 
 
 @pytest.fixture
@@ -19,11 +25,6 @@ def api(db, settings):
     settings.DEV_BYPASS_AUTH = True
     call_command("loaddata", "demo", verbosity=0)
     return APIClient()
-
-
-def _example(endpoint, status=200):
-    examples = json.loads(API_EXAMPLES.read_text(encoding="utf-8"))[endpoint]["examples"]
-    return next(e for e in examples if e["status"] == status)
 
 
 def _v1():
@@ -62,8 +63,7 @@ def test_pending_proposals_are_listed_with_page_title(api):
     body = api.get("/api/proposals/").json()
 
     assert body["count"] == 1
-    expected = _example("GET /api/proposals/")["body"]["results"][0]
-    assert set(body["results"][0]) == set(expected)
+    assert set(body["results"][0]) == PROPOSAL_KEYS
     assert body["results"][0]["wiki_page_title"] == "청킹"
 
 
@@ -128,7 +128,11 @@ def test_proposal_whose_sentence_changed_is_rejected_with_409(api):
     response = _decide(api, proposal)
 
     assert response.status_code == 409
-    assert response.json() == _example("POST /api/proposals/{proposal_id}/decision/", 409)["body"]
+    assert response.json() == {
+        "error_code": "VERSION_CONFLICT",
+        "message": STALE_PROPOSAL,
+        "detail": {},
+    }
     assert Proposal.objects.get(pk=proposal.pk).status == "pending"
 
 
@@ -177,7 +181,13 @@ def test_briefing_summarizes_latest_succeeded_dreaming(api):
 
     body = api.get("/api/briefing/latest/").json()
 
-    assert _example("GET /api/briefing/latest/")["body"].keys() == body.keys()
+    assert set(body) == {
+        "job_id",
+        "finished_at",
+        "result_summary",
+        "updated_pages",
+        "pending_proposal_count",
+    }
     assert body["job_id"] == str(job.id)
     assert body["result_summary"] == {"sources_read": 2, "pages_updated": 1, "proposals_created": 1}
     assert body["updated_pages"] == [

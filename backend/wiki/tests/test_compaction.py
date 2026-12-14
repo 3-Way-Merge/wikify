@@ -144,7 +144,6 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
-        relations=[],
     )
     valid_page = LlmPage(
         title=page.title,
@@ -159,7 +158,6 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
-        relations=[],
     )
 
     calls = []

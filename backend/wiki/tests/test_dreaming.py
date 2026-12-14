@@ -266,6 +266,12 @@ def test_dreaming_endpoint_starts_once_and_job_is_readable_with_token(db, settin
     assert APIClient().get(f"/api/jobs/{first.json()['job_id']}/").status_code == 401
 
 
+def test_ui_dreaming_endpoint_starts_with_authenticated_user(db, settings):
+    settings.DEV_BYPASS_AUTH = True
+    response = APIClient().post("/api/wiki/dreaming/run/")
+    assert response.status_code == 202 and response.json()["job_type"] == "dreaming"
+
+
 def test_op_text_with_adjacent_markers_is_cleaned_and_bracket_ending_is_rejected():
     chunk_texts = {"c1": "RRF는 순위만으로 두 검색 결과를 결합한다."}
     citation = [LlmCitation(source_chunk_id="c1", quote_text="RRF는 순위만으로 두 검색 결과를")]

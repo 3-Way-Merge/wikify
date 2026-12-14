@@ -1,11 +1,9 @@
 from pydantic import ValidationError
 from rest_framework import generics, serializers
-from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from wiki.models import WikiSchema
 from wiki.schema.rules import RulesJson
-from wiki.schema.services import chat_schema, create_schema
+from wiki.schema.services import create_schema
 
 
 def pydantic_errors(exc: ValidationError) -> list[str]:
@@ -31,19 +29,3 @@ class WikiSchemaSerializer(serializers.ModelSerializer):
 class WikiSchemaListView(generics.ListCreateAPIView):
     queryset = WikiSchema.objects.order_by("created_at", "id")
     serializer_class = WikiSchemaSerializer
-
-
-class SchemaChatRequestSerializer(serializers.Serializer):
-    schema_id = serializers.PrimaryKeyRelatedField(
-        queryset=WikiSchema.objects.all(), required=False, allow_null=True
-    )
-    message = serializers.CharField()
-
-
-class SchemaChatView(APIView):
-    def post(self, request):
-        serializer = SchemaChatRequestSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        base = serializer.validated_data.get("schema_id")
-        schema, reply = chat_schema(base and base.pk, serializer.validated_data["message"])
-        return Response({"schema": WikiSchemaSerializer(schema).data, "reply": reply})

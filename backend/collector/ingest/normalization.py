@@ -63,10 +63,7 @@ def normalize_url(raw_url: str) -> str:
         raise InvalidSourceInputError("URL 포트 번호가 올바르지 않습니다.") from exc
 
     is_default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
-    if ":" in host:
-        host_display = f"[{host}]"
-    else:
-        host_display = host
+    host_display = f"[{host}]" if ":" in host else host
     netloc = host_display if (port is None or is_default_port) else f"{host_display}:{port}"
 
     path = parsed.path or "/"

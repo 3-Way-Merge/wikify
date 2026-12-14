@@ -25,8 +25,9 @@ from wiki.errors import (
 )
 from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
+from wiki.proposals import CompactionCandidate
 from wiki.sentences import build_sentences
-from wiki.versions import citations_of, current_version, relations_of
+from wiki.versions import citations_of, current_version
 
 
 def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, list[SourceChunk]]]:
@@ -164,8 +165,7 @@ def compact_page(page_id, schema_id=None) -> dict:
     if compiled is None:
         raise CitationVerificationFailed()
 
-    codes: dict[str, str] = {}
-    bodies = _final_bodies({page.slug: compiled}, codes)
+    bodies = _final_bodies({page.slug: compiled})
     if page.slug not in bodies:
         raise CitationVerificationFailed()
     final_body = bodies[page.slug]
@@ -181,15 +181,6 @@ def compact_page(page_id, schema_id=None) -> dict:
         for c in cited_map[s["sentence_id"]]
     ]
     category_names = {c["name"] for c in rules.get("categories", [])}
-    relation_types = {r["type"] for r in rules.get("relation_types", [])}
-    page_ids = {slug: str(pk) for slug, pk in WikiPage.objects.values_list("slug", "id")}
-    relations = [
-        {"target_page_id": page_ids[r.target_slug], "relation_type": r.relation_type}
-        for r in compiled.relations
-        if r.relation_type in relation_types
-        and r.target_slug in page_ids
-        and r.target_slug != page.slug
-    ]
     metadata = {"category": compiled.category} if compiled.category in category_names else {}
 
     with transaction.atomic():
@@ -200,14 +191,10 @@ def compact_page(page_id, schema_id=None) -> dict:
         same_citations = citations_of(latest) == {
             (c["sentence_id"], c["source_chunk_id"], c["quote_text"]) for c in citations
         }
-        same_relations = relations_of(latest) == {
-            (r["target_page_id"], r["relation_type"]) for r in relations
-        }
         existing_category = (latest.metadata_json or {}).get("category")
         if (
             latest.body_md == final_body
             and same_citations
-            and same_relations
             and existing_category == metadata.get("category")
         ):
             return {
@@ -223,24 +210,21 @@ def compact_page(page_id, schema_id=None) -> dict:
             status=Proposal.Status.PENDING,
             reason=Proposal.Reason.COMPACTION,
         ).update(status=Proposal.Status.REJECTED)
+        candidate = CompactionCandidate(
+            before_body_md=latest.body_md,
+            after_body_md=final_body,
+            sentences=sentences,
+            citations=citations,
+            metadata=metadata,
+            schema_id=str(schema.id),
+            change_summary=compiled.change_summary or f"{locked.title} 문서 다듬기",
+            versions_since_compaction=versions_since_compaction(locked, latest),
+        )
         proposal = Proposal.objects.create(
             wiki_page=locked,
             base_version=latest,
             reason=Proposal.Reason.COMPACTION,
-            candidate_json={
-                "op": "compact",
-                "before_text": latest.body_md,
-                "after_text": final_body,
-                "before_body_md": latest.body_md,
-                "after_body_md": final_body,
-                "sentences": sentences,
-                "citations": citations,
-                "relations": relations,
-                "metadata": metadata,
-                "schema_id": str(schema.id),
-                "change_summary": compiled.change_summary or f"{locked.title} 문서 다듬기",
-                "versions_since_compaction": versions_since_compaction(locked, latest),
-            },
+            candidate_json=candidate.model_dump(),
         )
     return {
         "wiki_page_id": str(page.id),

@@ -7,7 +7,7 @@ from wiki.compiler.output import CompileOutput
 from wiki.sentences import mask_code, parse_markers
 
 MIN_QUOTE_LEN = 10
-_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
 _TOKEN = re.compile(r"(\*\*|__|`)|(\s+)|(.)", re.S)
 
 

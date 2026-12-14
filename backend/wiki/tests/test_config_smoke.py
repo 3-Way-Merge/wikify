@@ -71,7 +71,7 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
     # .env.example 값은 저장소 루트 기준이라 backend/에서 실행해도 같은 곳이어야 한다
     monkeypatch.delenv("LOCAL_MEDIA_ROOT", raising=False)
     s = _fresh_settings(monkeypatch)
-    assert s.LOCAL_MEDIA_ROOT == str(s.BASE_DIR / "media")
+    assert str(s.BASE_DIR / "media") == s.LOCAL_MEDIA_ROOT
     absolute = _fresh_settings(monkeypatch, LOCAL_MEDIA_ROOT="/app/media")
     assert absolute.LOCAL_MEDIA_ROOT == "/app/media"
 
