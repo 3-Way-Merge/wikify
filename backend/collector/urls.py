@@ -2,6 +2,7 @@
 
 from django.urls import path
 
+from collector.auth.views import GoogleLoginView
 from collector.views import (
     ChunkDetailView,
     NotionCollectView,
@@ -12,6 +13,7 @@ from collector.views import (
 )
 
 urlpatterns = [
+    path("auth/google/", GoogleLoginView.as_view(), name="auth-google"),
     path("sources/", SourceListView.as_view(), name="source-list"),
     path("sources/notion/", NotionCollectView.as_view(), name="sources-notion"),
     path("sources/upload/", UploadSourceView.as_view(), name="sources-upload"),
