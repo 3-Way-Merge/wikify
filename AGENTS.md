@@ -73,12 +73,13 @@
 | 문서 | 언제 읽는가 |
 | --- | --- |
 | `docs/SPEC.md` §1~4 | FR·기능별 예정 경로·단위/종합 테스트 기준을 볼 때 |
-| `docs/SPEC.md` §5~8 | 아키텍처·환경변수·ES 필드·REST API·LLM 출력·Dreaming 분기를 구현할 때 |
+| `docs/SPEC.md` §5~8 | 아키텍처·환경변수·ES 필드·REST API·LLM 출력·Dreaming 분기를 구현할 때, 목표 구조(로컬 실행)를 볼 때 |
 | `docs/DB_SPEC.md` | 모델·마이그레이션·쿼리를 쓸 때(테이블별 앱 배치 포함) |
 | `docs/CONVENTIONS.md` | 브랜치·커밋·PR, 코드 스타일, 응답·에러 형식 |
-| `docs/WBS.md` · `docs/PLAN.md` | 작업 ID·선행작업, 일정·통합 시나리오·Non-Goals·Plan B |
-| `docs/WIKIFY_HANDOFF.md` | 로컬 실행 구조(Azure 역할, 워크스페이스, 실행 등급, 데몬·MCP)와 Post-MVP 리팩토링을 설계할 때. 현행 계약은 SPEC·DB_SPEC이 우선 |
-| `docs/adr/` | 검색·임베딩(0001), BYOK 키(0002), 구독 CLI(0003)를 바꾸기 전에 |
+| `docs/WBS.md` · `docs/PLAN.md` | 작업 ID·선행작업, 일정·통합 시나리오·Non-Goals·Plan B, Wikify 전환 로드맵(§5) |
+| `docs/WIKIFY_HANDOFF.md` | 로컬 실행 구조(Azure 역할, 워크스페이스, 실행 등급, 데몬·MCP)와 Post-MVP 리팩토링을 설계할 때, 현재 HEAD 상태(§3)를 볼 때. 현행 계약은 SPEC·DB_SPEC이 우선 |
+| `docs/adr/` | 검색·임베딩(0001), BYOK 키(0002), 구독 CLI(0003), 로컬 실행 전환(0004)을 바꾸기 전에 |
+| `GLOSSARY.md` | Wikify 용어를 쓸 때 |
 | `docs/contracts/` | API 요청·응답 예시 |
 | `README.md` + `docs/proposal/` | 기획 의도·시연 대본·결정 기록(교육 과정 산출물). 명세와 다르면 명세가 우선 |
 | 디렉터리별 `README.md` | 실행 명령, 인계 상태, 임시 구현과 남은 일 |
