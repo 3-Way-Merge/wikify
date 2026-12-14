@@ -48,7 +48,7 @@ python manage.py loaddata demo             # 사용자 · 프리셋 3종 · 초�
 python manage.py reindex_wiki              # 위키 5건을 검색 색인에 다시 넣음 (search_rag 구현 병합 후)
 ```
 
-1. 위 명령으로 "초기 컴파일이 끝난 상태"가 됩니다. fixture 적재는 재색인을 부르지 않으므로 `reindex_wiki`를 꼭 실행합니다. `search_rag`가 아직 `NotImplementedError`면 이 명령이 그 사실을 알리고 멈춥니다.
+1. 위 명령으로 "초기 컴파일이 끝난 상태"가 됩니다. fixture 적재는 재색인을 부르지 않으므로 `reindex_wiki`를 꼭 실행합니다. MVP 1의 DB 검색은 색인이 없어 이 명령이 아무것도 하지 않지만, ES(T16) 뒤에는 꼭 필요합니다.
 2. 밤사이 수집된 원문을 넣습니다. 수집기(T05~T07)가 있으면 S02 화면에서 원문 03~05를 텍스트로 입력하고, 없으면 아래 fixture로 같은 원문 3건을 넣습니다(수집 시각 2026-12-07T17:00Z = KST 02:00).
    ```bash
    python manage.py loaddata dreaming

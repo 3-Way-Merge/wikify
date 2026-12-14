@@ -67,10 +67,10 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$API/wiki/pages/$PAGE/" -H 'Con
 | --- | --- | --- |
 | #9 → #10 → #11 → #12 → #13 → #14 | 컴파일·위키 API·버전·Dreaming·검수·타임라인 (스택) | 병합 |
 | #15~#23, #25 | 기획서, 운영 settings, 시연 데이터·재색인 명령, 배치 실패 알림, 녹화 Mock, 인계 노트, 503, LLM·임베딩 키 분리, 실제 LLM 녹화 4건, 문서 윤문 | 병합 |
-| #26 | `config/urls.py`에 `include("collector.urls")` | 승인. 최수빈 #24 위에 쌓아 #24 병합을 기다림 |
+| #24, #26, #36 | Notion·업로드 수집(최수빈), `config/urls.py`에 `include("collector.urls")`, #24 리뷰 수정 | 병합 |
 | #27~#33 | 상태·예시 정정, IT01 스모크 키트, 명세 테스트 보강, 검색 ADR, GMS 게이트웨이, 점검 결함 수정, ADR 보완안 | 병합 |
-| #34 → #35 | BYOK 다중 연결과 모델 선택, 구독 CLI 래퍼 (스택) | 승인. 병합 대기 |
-| #36 | #24 리뷰의 BLOCKER·FOLLOWUP 수정 제안(collector) | 승인. 최수빈 검토 대기, #24 위에 쌓음 |
+| #34 → #35, #37~#39 | BYOK 다중 연결과 모델 선택, 구독 CLI 래퍼, 자리표시 비밀값 차단, 이력 일괄 수정 차단, 제안 예시 정정 | 병합 |
+| `feat/T21-mvp1-demo` | MVP 1 시연본: DB 검색·챗봇(`search_rag`), 원문·청크·토픽 API와 Google 로그인(`collector`), Vue 화면 전체(`frontend`). 각 디렉터리 `README.md`가 인계 노트 | PR 전 |
 
 - 스택 PR은 앞 PR이 병합되면 GitHub이 다음 PR의 base를 바꿉니다. 리뷰 반영은 결함이 생긴 브랜치에서 고친 뒤 위로 merge해 전파했습니다(force-push 없음).
 - 다른 세션의 독립 리뷰가 #9~#13에서 BLOCKER 14건을 지적했고 모두 반영했습니다. #14는 승인됐습니다. 각 PR 댓글에 항목별 대응이 있습니다.
@@ -89,10 +89,10 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$API/wiki/pages/$PAGE/" -H 'Con
 
 | 항목 | 상태 | 풀리는 조건 |
 | --- | --- | --- |
-| Dreaming 실경로·챗봇·재색인 | `search_rag/contracts.py`가 `NotImplementedError` → Dreaming은 원문마다 실패(Mock·녹화 모드도 같음, 12/11 스모크), 재색인은 경고 로그만 | 김혜현 DB Mock 또는 ES(T16) 병합 |
+| 검색 품질 | `search_wiki`가 DB에서 섹션 BM25를 직접 계산(형태소 분석·임베딩 없음). Dreaming·챗봇은 동작하고 재색인은 할 일이 없음 | ES(T16), `backend/search_rag/README.md` |
 | 실제 LLM 품질 | 녹화 4건(컴파일 1·Dreaming 3, 2026-12-10)만 실제 호출로 확인함. 시연 전 실제 LLM으로 대본을 한 번 더 돌려 볼 것 | `seeds/llm_recordings/README.md` |
-| 수집·원문 조회 URL | collector 연결은 #26(승인)이 #24 위에서 대기. 원문 목록·청크 API(T07)와 `search_rag` URL(챗봇)은 아직 없음 | #24 병합 → #26 병합, T07(최수빈)·T17(김혜현) |
-| JWT 인증 | `collector/auth/`에 클래스 없음 | T14 PR → `DEFAULT_AUTHENTICATION_CLASSES`에 추가(DevBypass를 맨 앞에 두어야 미인증이 `401`) |
+| 토픽 자동 수집 | `topic_collect` DAG가 부르는 `POST /api/internal/topics/collect/`가 없어 404 | T22(최수빈), `backend/collector/README.md` |
+| Google 로그인 | 구현했지만 실제 Google 계정으로 끝까지 로그인해 보지 않음 | `.env`에 클라이언트 ID·보안 비밀·허용 이메일을 넣고 `DEV_BYPASS_AUTH=false`로 확인 |
 | 운영 배포 | 운영 compose의 backend·nginx·airflow가 TODO, 엔트리포인트가 `runserver` | T20(최수빈). Nginx는 `Host`·`X-Forwarded-Proto` 전달 필요 |
 | 버려진 Job | heartbeat 없이 시간 기준(10분 `queued`, 2시간 `running`)으로만 판단 | 장시간 작업이 생기면 기준 조정 |
-| 팀 합의 대기 | `AGENTS.md` §7.3 문서 단위 부분 성공, §6.1 재색인 시점, `news` 채널 범위 | README "팀이 정해야 할 결정"(PR #15) |
+| 팀 합의 대기 | `AGENTS.md` §7.3 문서 단위 부분 성공(`feat/T21-mvp1-demo`에서 코드에 맞춰 문구를 고침, 팀 확인 필요), §6.1 재색인 시점, `news` 채널 범위 | README "팀이 정해야 할 결정"(PR #15) |
