@@ -1,9 +1,10 @@
-"""F02 · F03: Notion·단건(URL/PDF/텍스트) 수집 REST API 뷰."""
+"""F02 · F03: Notion·단건(URL/PDF/텍스트) 수집, 원문 목록·청크 조회 REST API 뷰."""
 
 from __future__ import annotations
 
+from django.db.models import Max
 from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from rest_framework import generics, status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -11,9 +12,12 @@ from rest_framework.views import APIView
 
 from collector.exceptions import InvalidSourceInputError
 from collector.ingest.extractors import MAX_PDF_BYTES
+from collector.models import SourceChunk, SourceDocument
 from collector.serializers import (
     JobAcceptedResponseSerializer,
     NotionCollectRequestSerializer,
+    SourceChunkSerializer,
+    SourceDocumentSerializer,
     UploadSourceRequestSerializer,
 )
 from collector.services import start_notion_collect, start_upload_collect
@@ -74,3 +78,20 @@ class UploadSourceView(APIView):
             JobAcceptedResponseSerializer(job).data,
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class SourceListView(generics.ListAPIView):
+    """GET /api/sources/ — 수집된 원문 목록 (수집 순)."""
+
+    serializer_class = SourceDocumentSerializer
+    queryset = SourceDocument.objects.annotate(
+        latest_version_no=Max("sourceversion__version_no")
+    ).order_by("collected_at", "id")
+
+
+class ChunkDetailView(generics.RetrieveAPIView):
+    """GET /api/chunks/{chunk_id}/ — 출처 팝오버용 원문 구간."""
+
+    serializer_class = SourceChunkSerializer
+    queryset = SourceChunk.objects.select_related("source_version__document")
+    lookup_url_kwarg = "chunk_id"

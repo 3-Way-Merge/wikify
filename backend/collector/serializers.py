@@ -5,6 +5,7 @@ from __future__ import annotations
 from rest_framework import serializers
 
 from collector.ingest.extractors import MAX_PDF_BYTES
+from collector.models import SourceChunk, SourceDocument
 
 
 class NotionCollectRequestSerializer(serializers.Serializer):
@@ -55,3 +56,48 @@ class JobAcceptedResponseSerializer(serializers.Serializer):
     job_id = serializers.CharField(source="id")
     job_type = serializers.CharField()
     status = serializers.CharField()
+
+
+class SourceDocumentSerializer(serializers.ModelSerializer):
+    topic_id = serializers.UUIDField(read_only=True)
+    latest_version_no = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SourceDocument
+        fields = [
+            "id",
+            "topic_id",
+            "source_type",
+            "external_id",
+            "title",
+            "original_url",
+            "collected_at",
+            "latest_version_no",
+        ]
+
+
+class ChunkDocumentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SourceDocument
+        fields = ["id", "title", "source_type", "original_url", "collected_at"]
+
+
+class SourceChunkSerializer(serializers.ModelSerializer):
+    source_version_id = serializers.UUIDField(read_only=True)
+    # 문서 최초 수집 시각이 아니라 이 청크가 속한 원문 버전의 수집 시각 (FR-10 "수집 당시 날짜")
+    version_collected_at = serializers.DateTimeField(
+        source="source_version.created_at", read_only=True
+    )
+    document = ChunkDocumentSerializer(source="source_version.document", read_only=True)
+
+    class Meta:
+        model = SourceChunk
+        fields = [
+            "id",
+            "source_version_id",
+            "version_collected_at",
+            "locator",
+            "body_text",
+            "ordinal",
+            "document",
+        ]
