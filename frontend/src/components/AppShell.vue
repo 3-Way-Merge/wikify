@@ -111,14 +111,34 @@ function logout() {
   padding: 6px;
   color: var(--muted);
 }
+/* 좁은 화면에서는 레일이 상단 54px 띠가 되므로, 메뉴는 초안의 모바일 도구줄처럼 아래에 고정한다 */
 @media (max-width: 920px) {
   .app-nav {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 4;
     display: flex;
-    overflow-x: auto;
-    padding: 4px 12px;
+    justify-content: space-around;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: var(--paper);
+    border-top: 1px solid var(--line);
   }
   .app-nav a {
+    position: relative;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 8px;
+    font-size: 11px;
     white-space: nowrap;
+  }
+  .badge {
+    position: absolute;
+    top: 0;
+    right: 2px;
+    margin: 0;
+    min-width: 16px;
+    line-height: 16px;
+    font-size: 10px;
   }
 }
 </style>

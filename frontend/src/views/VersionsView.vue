@@ -6,7 +6,7 @@ import { createTwoFilesPatch } from "diff";
 import { html as diffHtml } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
 import { ArrowLeft, ArrowRight, ChevronRight, Library } from "lucide-vue-next";
-import { api, ApiError } from "@/api/client";
+import { api, ApiError, errorText } from "@/api/client";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
@@ -32,8 +32,6 @@ const rollingBack = ref(null);
 
 const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const authorOf = (v) => AUTHORS[v.author_type] || v.author_type;
-const errorText = (e) =>
-  e instanceof ApiError ? e.message : "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
 
 // 좁은 화면에서는 좌우 대신 위아래(line-by-line)로 비교한다
 const narrowQuery = window.matchMedia("(max-width: 900px)");

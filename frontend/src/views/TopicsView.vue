@@ -2,7 +2,7 @@
 // S08 관심 토픽: 키워드·채널·제외 조건을 등록하고 지운다. 수집은 야간 DAG가 한다.
 import { onMounted, ref } from "vue";
 import { Rss, Trash2 } from "lucide-vue-next";
-import { ApiError, api } from "@/api/client";
+import { api, errorText } from "@/api/client";
 import { formatDate } from "@/lib/format";
 import AppShell from "@/components/AppShell.vue";
 
@@ -24,15 +24,6 @@ const rowError = ref("");
 
 // 인라인 삭제 확인이 열리면 지운 버튼 대신 [취소]로 포커스를 옮긴다
 const vFocus = { mounted: (el) => el.focus() };
-
-const texts = (v) => (typeof v === "string" ? [v] : Object.values(v ?? {}).flatMap(texts));
-
-function errorText(e) {
-  if (!(e instanceof ApiError)) return "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
-  // DRF 검증 오류는 message가 영어 기본 문구라 detail의 사유를 보여 준다
-  if (e.code === "INVALID") return texts(e.detail).join(" ") || e.message;
-  return e.message;
-}
 
 async function load() {
   try {

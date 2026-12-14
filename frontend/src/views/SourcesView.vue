@@ -3,7 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { Files, Sparkles } from "lucide-vue-next";
-import { ApiError, api, waitForJob } from "@/api/client";
+import { api, errorText, waitForJob } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
@@ -42,15 +42,6 @@ const rows = computed(() => {
   return [...sessionRows.value.filter((r) => !listed.has(r.id)), ...sources.value];
 });
 const schema = computed(() => schemas.value?.find((s) => s.id === schemaId.value));
-
-const texts = (v) => (typeof v === "string" ? [v] : Object.values(v ?? {}).flatMap(texts));
-
-function errorText(e) {
-  if (!(e instanceof ApiError)) return "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
-  // DRF 검증 오류(없는 스키마, 청크 없는 원문)는 message가 영어 기본 문구라 detail의 사유를 보여 준다
-  if (e.code === "INVALID") return texts(e.detail).join(" ") || e.message;
-  return e.message;
-}
 
 async function loadSources() {
   try {

@@ -2,7 +2,7 @@
 // S05 제안 검수: Dreaming이 바로 반영하지 않은 변경을 기존 문장·변경안·근거 원문 3단으로 보고 결정한다.
 import { computed, onMounted, reactive, ref } from "vue";
 import { ListChecks } from "lucide-vue-next";
-import { api, ApiError } from "@/api/client";
+import { api, ApiError, errorText } from "@/api/client";
 import { formatDate } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
@@ -32,8 +32,6 @@ const plain = (text) =>
     .trim();
 const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const opOf = (p) => p.candidate_json.op || "replace";
-const errorText = (e) =>
-  e instanceof ApiError ? e.message : "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
 
 const pageById = computed(() => Object.fromEntries(pages.pages.map((p) => [p.id, p])));
 // 서버 순서(기준 버전이 최근인 순)를 지키며 문서별로 묶는다

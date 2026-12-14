@@ -3,7 +3,7 @@
 // 입력 칸의 name이 곧 API 필드명이라 폼 값을 그대로 요청 본문으로 쓴다.
 import { ref } from "vue";
 import { FilePlus } from "lucide-vue-next";
-import { ApiError, api, waitForJob } from "@/api/client";
+import { api, errorText, waitForJob } from "@/api/client";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
 
 // 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]
@@ -20,15 +20,6 @@ const busy = ref(false);
 const job = ref(null);
 const error = ref("");
 const result = ref("");
-
-const texts = (v) => (typeof v === "string" ? [v] : Object.values(v ?? {}).flatMap(texts));
-
-function errorText(e) {
-  if (!(e instanceof ApiError)) return "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
-  // DRF 검증 오류는 message가 영어 기본 문구라 detail의 사유를 보여 준다
-  if (e.code === "INVALID") return texts(e.detail).join(" ") || e.message;
-  return e.message;
-}
 
 function send(data) {
   if (tab.value === "notion") {

@@ -59,6 +59,15 @@ export async function api(path, { method = "GET", body, form } = {}) {
   return data;
 }
 
+const texts = (v) => (typeof v === "string" ? [v] : Object.values(v ?? {}).flatMap(texts));
+
+/** 화면에 보일 오류 문구. DRF 검증 오류(INVALID)는 message가 영어 기본 문구라 detail의 사유를 쓴다. */
+export function errorText(e) {
+  if (!(e instanceof ApiError)) return "서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
+  if (e.code === "INVALID") return texts(e.detail).join(" ") || e.message;
+  return e.message;
+}
+
 /** Job이 끝날 때까지 2.5초마다 조회한다. 상태가 바뀔 때마다 onUpdate(job)를 부른다. */
 export async function waitForJob(jobId, onUpdate = () => {}) {
   for (;;) {
