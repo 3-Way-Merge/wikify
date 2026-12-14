@@ -2,6 +2,7 @@
 const TOKEN_KEY = "wikify-token";
 const USER_KEY = "wikify-user";
 const POLL_MS = 2500;
+const JOB_WAIT_MS = 10 * 60 * 1000;
 
 let onUnauthorized = () => {};
 
@@ -68,12 +69,22 @@ export function errorText(e) {
   return e.message;
 }
 
-/** Job이 끝날 때까지 2.5초마다 조회한다. 상태가 바뀔 때마다 onUpdate(job)를 부른다. */
-export async function waitForJob(jobId, onUpdate = () => {}) {
+/**
+ * Job이 끝날 때까지 2.5초마다 조회한다. 상태가 바뀔 때마다 onUpdate(job)를 부른다.
+ * signal이 abort되면(화면을 떠나면) 멈춘다. 서버가 죽어 running으로 남은 Job에 화면이 잠기지 않게 10분이 상한이다.
+ */
+export async function waitForJob(jobId, onUpdate = () => {}, signal) {
+  const deadline = Date.now() + JOB_WAIT_MS;
   for (;;) {
+    signal?.throwIfAborted();
     const job = await api(`/jobs/${jobId}/`);
     onUpdate(job);
     if (job.status === "succeeded" || job.status === "failed") return job;
+    if (Date.now() > deadline)
+      throw new ApiError(0, {
+        error_code: "JOB_TIMEOUT",
+        message: "작업이 오래 걸립니다. 잠시 뒤 원문 목록에서 결과를 확인하세요.",
+      });
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
 }

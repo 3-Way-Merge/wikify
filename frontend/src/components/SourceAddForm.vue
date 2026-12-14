@@ -1,13 +1,15 @@
 <script setup>
 // S02 (1) 원문 추가: 텍스트·URL·PDF·Notion 한 건을 보내고 수집 Job이 끝날 때까지 따라간다.
 // 입력 칸의 name이 곧 API 필드명이라 폼 값을 그대로 요청 본문으로 쓴다.
-import { ref } from "vue";
+import { onUnmounted, ref } from "vue";
 import { FilePlus } from "lucide-vue-next";
 import { api, errorText, waitForJob } from "@/api/client";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
 
 // 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]
 const emit = defineEmits(["collected"]);
+const leaving = new AbortController();
+onUnmounted(() => leaving.abort());
 
 const TABS = [
   ["text", "텍스트"],
@@ -48,7 +50,7 @@ async function submit(event) {
   try {
     const accepted = await send(data);
     job.value = accepted;
-    const done = await waitForJob(accepted.job_id, (j) => (job.value = j));
+    const done = await waitForJob(accepted.job_id, (j) => (job.value = j), leaving.signal);
     if (done.status === "failed") {
       error.value = done.error_message.replace(/^[A-Z_]+: /, "");
       return;

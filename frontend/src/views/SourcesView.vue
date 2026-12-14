@@ -31,11 +31,9 @@ const compileError = ref("");
 const compileNote = ref("");
 const openPath = ref("");
 
-// waitForJob은 멈출 수 없어서, 화면을 떠난 뒤 끝난 컴파일이 사용자를 끌고 가지 않게 막는다
-let alive = true;
-onUnmounted(() => {
-  alive = false;
-});
+// 화면을 떠나면 폴링을 멈추고, 끝난 컴파일이 사용자를 끌고 가지 않게 한다
+const leaving = new AbortController();
+onUnmounted(() => leaving.abort());
 
 const rows = computed(() => {
   const listed = new Set(sources.value.map((s) => s.id));
@@ -85,14 +83,14 @@ async function compile() {
     });
     // 같은 입력의 Job이 이미 돌고 있으면 서버가 그 job_id를 돌려주므로 그대로 따라간다
     compileJob.value = accepted;
-    const done = await waitForJob(accepted.job_id, (j) => (compileJob.value = j));
+    const done = await waitForJob(accepted.job_id, (j) => (compileJob.value = j), leaving.signal);
     if (done.status === "failed") {
       const reason = done.error_message.replace(/^[A-Z_]+: /, "");
       compileError.value = `${reason} 기존 위키는 바뀌지 않았습니다.`;
       return;
     }
     await pages.load();
-    if (!alive) return;
+    if (leaving.signal.aborted) return;
     const firstId = done.result_summary.wiki_page_ids[0];
     const page = pages.pages.find((p) => p.id === firstId) ?? pages.pages[0];
     const failed = done.result_summary.failed_pages;
