@@ -1,7 +1,7 @@
-"""허용된 로컬 폴더의 Markdown 파일을 훑어 원문 버전으로 수집한다 (docs/SPEC.md §7.1).
+"""허용된 로컬 폴더의 Markdown 파일을 읽어 원문 버전으로 수집한다 (docs/SPEC.md §7.1).
 
-절대 경로·본문·예외 문구는 반환값과 로그에 싣지 않는다.
-항목은 허용 폴더 안의 상대 경로로만 가리킨다.
+절대 경로·본문은 응답과 로그에 싣지 않고 상대 경로만 사용한다.
+저빈도 OS 엣지케이스는 `docs/ARCHIVE_POST_MVP.md` §3 참조.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import stat
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -32,9 +31,9 @@ ISSUE_OUTCOMES = ("excluded", "failed", "restored_unsupported")
 
 @dataclass(frozen=True)
 class LocalFolder:
-    id: str  # 폴더 ID. API에 나가는 유일한 식별자
-    name: str  # 표시 이름. 지금은 id와 같다
-    root: str  # 절대 경로. API 응답·Job·로그에 절대 싣지 않는다
+    id: str
+    name: str
+    root: str
 
 
 def allowed_folders() -> list[LocalFolder]:
@@ -52,49 +51,34 @@ def get_folder(folder_id: str) -> LocalFolder:
 
 
 def collect_local_folder(folder: LocalFolder) -> dict:
-    """폴더를 한 번 훑어 분류 규칙 1~16대로 수집하고 result_summary를 돌려준다."""
+    """허용 폴더의 `.md` 파일을 훑어 원문 버전으로 저장하고 result_summary를 돌려준다."""
     root = os.path.realpath(folder.root)
-    results: list[tuple[str, str, str | None]] = []  # (relative_path, outcome, reason)
-    candidates: list[tuple[str, str, int]] = []  # (relative_path, 디스크 경로, lstat 크기)
-    _walk(root, "", results, candidates)
-    # 규칙 7: NFC로 같은 이름이 된 파일은 어느 쪽이 그 문서인지 알 수 없어 모두 읽지 않고 뺀다
-    names = Counter(relative_path for relative_path, _, _ in candidates)
-    for relative_path, _, _ in candidates:
-        if names[relative_path] > 1:
-            results.append((relative_path, "excluded", "name_conflict"))
-    candidates = [candidate for candidate in candidates if names[candidate[0]] == 1]
+    results: list[tuple[str, str, str | None]] = []
+    candidates: list[tuple[str, str, int]] = []
+    _scan(root, "", results, candidates)
 
     max_files = settings.LOCAL_SOURCE_MAX_FILES
     max_bytes = settings.LOCAL_SOURCE_MAX_TOTAL_BYTES
     accepted = total = 0
     limited = False
     document_ids: list[str] = []
-    for relative_path, path, size in sorted(candidates):
-        limited = limited or accepted + 1 > max_files or total + size > max_bytes
-        if limited:
-            results.append((relative_path, "excluded", "scan_limit"))
+
+    for rel_path, path, size in sorted(candidates):
+        if limited or accepted + 1 > max_files or total + size > max_bytes:
+            limited = True
+            results.append((rel_path, "excluded", "scan_limit"))
             continue
         accepted += 1
-        try:
-            data = _read(root, path)
-        except OSError as exc:
-            _log_failure("read_error", exc)
-            data = None
-        # 훑은 뒤 커진 파일도 합계 상한을 넘기지 않게 실제로 읽은 바이트로 다시 잰다
-        if data is not None and total + len(data) > max_bytes:
-            limited = True
-            results.append((relative_path, "excluded", "scan_limit"))
-            continue
-        total += len(data or b"")
-        outcome, reason, document_id = _collect_file(folder, relative_path, data)
-        results.append((relative_path, outcome, reason))
-        if document_id is not None:
-            document_ids.append(document_id)
+        outcome, reason, doc_id = _import_file(folder, root, rel_path, path)
+        total += size
+        results.append((rel_path, outcome, reason))
+        if doc_id is not None:
+            document_ids.append(doc_id)
 
     counts = Counter(outcome for _, outcome, _ in results)
     issues = [
-        {"relative_path": relative_path, "outcome": outcome, "reason": reason}
-        for relative_path, outcome, reason in sorted(results)
+        {"relative_path": rel, "outcome": outcome, "reason": reason}
+        for rel, outcome, reason in sorted(results)
         if outcome in ISSUE_OUTCOMES
     ]
     return {
@@ -102,80 +86,66 @@ def collect_local_folder(folder: LocalFolder) -> dict:
         "documents_collected": len(document_ids),
         "versions_created": len(document_ids),
         "source_document_ids": document_ids,
-        "counts": {"scanned": len(results), **{key: counts[key] for key in OUTCOMES}},
+        "counts": {"scanned": len(results), **{k: counts[k] for k in OUTCOMES}},
         "limit_reached": limited,
         "issues": issues[:MAX_ISSUES],
         "issues_truncated": len(issues) > MAX_ISSUES,
     }
 
 
-def _walk(
-    directory: str,
-    prefix: str,
-    results: list[tuple[str, str, str | None]],
-    candidates: list[tuple[str, str, int]],
-) -> None:
-    """규칙 1~6으로 제외할 항목을 results에, 통과한 파일을 candidates에 담는다."""
+def _scan(directory: str, prefix: str, results: list, candidates: list) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
-            # macOS는 파일 이름을 NFD로 준다. 정체성과 표시는 NFC, 열기는 디스크 이름으로 한다
-            # UTF-8이 아닌 이름의 바이트(surrogateescape)는 U+FFFD로 바꿔 JSON에 실을 수 있게 한다
-            shown = os.fsencode(entry.name).decode("utf-8", "replace")
-            relative_path = unicodedata.normalize("NFC", prefix + shown)
+            rel = unicodedata.normalize("NFC", f"{prefix}{entry.name}")
             if entry.is_symlink():
-                results.append((relative_path, "excluded", "symlink"))
-            elif shown != entry.name:
-                results.append((relative_path, "excluded", "invalid_name"))
+                results.append((rel, "excluded", "symlink"))
             elif entry.name.startswith("."):
-                results.append((relative_path, "excluded", "hidden"))
+                results.append((rel, "excluded", "hidden"))
             elif entry.is_dir(follow_symlinks=False):
-                _walk(entry.path, relative_path + "/", results, candidates)
+                _scan(entry.path, f"{rel}/", results, candidates)
             elif not entry.is_file(follow_symlinks=False):
-                results.append((relative_path, "excluded", "not_regular_file"))
+                results.append((rel, "excluded", "not_regular_file"))
             elif not entry.name.lower().endswith(".md"):
-                results.append((relative_path, "excluded", "not_markdown"))
+                results.append((rel, "excluded", "not_markdown"))
             else:
-                try:
-                    size = entry.stat(follow_symlinks=False).st_size
-                except OSError as exc:
-                    _log_failure("read_error", exc)
-                    results.append((relative_path, "failed", "read_error"))
-                    continue
+                size = entry.stat(follow_symlinks=False).st_size
                 if size > MAX_TEXT_BYTES:
-                    results.append((relative_path, "excluded", "too_large"))
+                    results.append((rel, "excluded", "too_large"))
                 else:
-                    candidates.append((relative_path, entry.path, size))
+                    candidates.append((rel, entry.path, size))
 
 
-def _collect_file(
-    folder: LocalFolder, relative_path: str, data: bytes | None
+def _import_file(
+    folder: LocalFolder, root: str, relative_path: str, path: str
 ) -> tuple[str, str | None, str | None]:
-    """규칙 9~16. data가 None이면 읽기 실패다. (outcome, reason, 새 버전을 만든 문서 ID)."""
-    if data is None:
+    real = os.path.realpath(path)
+    if os.path.commonpath([root, real]) != root:
         return "failed", "read_error", None
     try:
-        text = data.decode("utf-8-sig")
+        with open(real, "rb") as handle:
+            data = handle.read(MAX_TEXT_BYTES + 1)
+    except OSError as exc:
+        logger.warning("Local folder file read failed (%s)", type(exc).__name__)
+        return "failed", "read_error", None
+    if len(data) > MAX_TEXT_BYTES:
+        return "failed", "read_error", None
+    try:
+        body_md = normalize_newlines(data.decode("utf-8-sig"))
     except UnicodeDecodeError:
         return "failed", "not_utf8", None
-    body_md = normalize_newlines(text)
     if not body_md.strip():
         return "failed", "empty", None
 
+    external_id = "local:" + hashlib.sha256(f"{folder.id}/{relative_path}".encode()).hexdigest()
     content_hash = compute_content_hash(body_md)
-    identity = f"{folder.id}/{relative_path}".encode()
-    external_id = "local:" + hashlib.sha256(identity).hexdigest()
-    document = SourceDocument.objects.filter(
+    existing = SourceDocument.objects.filter(
         source_type=SourceDocument.SourceType.LOCAL_FILE, external_id=external_id
     ).first()
-    if document is not None:
-        versions = SourceVersion.objects.filter(document=document)
-        latest_hash = (
-            versions.order_by("-version_no").values_list("content_hash", flat=True).first()
-        )
-        if latest_hash == content_hash:
+    if existing is not None:
+        latest = SourceVersion.objects.filter(document=existing).order_by("-version_no").first()
+        if latest is not None and latest.content_hash == content_hash:
             return "unchanged", None, None
-        # shortcut: 과거 버전으로 되돌린 파일은 저장하지 않고 알리기만 한다. 복원 구조는 Run 2
-        if versions.filter(content_hash=content_hash).exists():
+        if SourceVersion.objects.filter(document=existing, content_hash=content_hash).exists():
             return "restored_unsupported", "restored_unsupported", None
 
     chunks = split_paragraphs_to_chunks(body_md)
@@ -194,31 +164,9 @@ def _collect_file(
         },
     )
     try:
-        result = save_source_version(draft)
-    except Exception as exc:  # 한 파일의 저장 실패가 나머지 파일 수집을 막지 않게 한다
-        _log_failure("save_error", exc)
+        saved = save_source_version(draft)
+    except Exception as exc:
+        logger.warning("Local folder file save failed (%s)", type(exc).__name__)
         return "failed", "save_error", None
-    return ("created" if document is None else "updated"), None, str(result.document.id)
-
-
-def _read(root: str, path: str) -> bytes | None:
-    """링크를 따라가지 않고 연다. 일반 파일이 아니거나, 1MiB를 넘거나, 루트 밖이면 None."""
-    # O_NONBLOCK: 훑은 뒤 FIFO로 바뀐 항목을 열 때 멈추지 않게 한다(일반 파일에는 영향 없음)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as file:
-        opened = os.fstat(file.fileno())
-        real = os.path.realpath(path)
-        if (
-            not stat.S_ISREG(opened.st_mode)
-            or opened.st_size > MAX_TEXT_BYTES
-            or os.path.commonpath([root, real]) != root
-            or not os.path.samestat(opened, os.stat(real))
-        ):
-            return None
-        data = file.read(MAX_TEXT_BYTES + 1)
-    return data if len(data) <= MAX_TEXT_BYTES else None
-
-
-def _log_failure(reason: str, exc: Exception) -> None:
-    # 예외 문구에는 경로·본문이 들어 있으므로 종류와 사유 코드만 남긴다
-    logger.warning("local folder file failed: reason=%s error=%s", reason, type(exc).__name__)
+    outcome = "created" if existing is None else "updated"
+    return outcome, None, str(saved.document.id)
