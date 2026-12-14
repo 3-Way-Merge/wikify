@@ -166,13 +166,14 @@ def test_invalid_chat_request_returns_400(api, request_body):
 
 
 def test_chat_logs_are_listed_newest_first(api):
-    api.post("/api/chat/", {"question": UNRELATED, "retrieval_mode": "keyword"}, format="json")
+    # 계약 예시와 같은 순서(답변 → 보류)로 묻는다. 최신순이라 보류가 먼저 나온다
     api.post("/api/chat/", {"question": ANSWERABLE}, format="json")
+    api.post("/api/chat/", {"question": UNRELATED, "retrieval_mode": "keyword"}, format="json")
 
     body = api.get("/api/chat/logs/").json()
 
     assert _keys(body) == _keys(_example("GET /api/chat/logs/")["body"])
     assert body["count"] == 2
-    assert [r["question"] for r in body["results"]] == [ANSWERABLE, UNRELATED]
-    assert [r["retrieval_mode"] for r in body["results"]] == ["hybrid", "keyword"]
-    assert body["results"][1]["citations_json"] == []
+    assert [r["question"] for r in body["results"]] == [UNRELATED, ANSWERABLE]
+    assert [r["retrieval_mode"] for r in body["results"]] == ["keyword", "hybrid"]
+    assert body["results"][0]["citations_json"] == []
