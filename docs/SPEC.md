@@ -253,12 +253,13 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 | Method | Endpoint | 설명 | 비고 |
 | --- | --- | --- | --- |
 | `POST` | `/api/chat/` | 하이브리드 검색 기반 RAG 질문·답변 생성 | `retrieval_mode` 파라미터 지원(평가용). 보류 판정은 아래 두 관문을 따름 |
-| `GET` | `/api/chat/logs/` | 최근 대화 이력 조회 | |
+| `GET` | `/api/chat/logs/` | 최근 대화 이력 조회 | 답변·보류한 질문 모두, `created_at` 내림차순 |
 
 **근거 부족 보류** (`AGENTS.md` §7.6, 근거는 `docs/adr/0001-wiki-retrieval-design.md` §6.1)
 - 1차 관문(검색 점수): `keyword`는 결과가 0건이거나 최상위 BM25 `_score`가 `RAG_SCORE_THRESHOLD_KEYWORD` 미만이면 보류합니다. `vector`는 최상위 cosine `_score`가 `RAG_SCORE_THRESHOLD_VECTOR` 미만이면 보류합니다. `hybrid`는 순서는 결합으로 정하되 판정은 vector 점수로 하고, 임베딩이 없어 keyword로 내려갔으면 keyword 기준을 씁니다.
 - 2차 관문(답변 LLM): 답변 출력 스키마에 "근거 부족" 판정을 둡니다. 답변의 인용이 이번에 반환된 섹션의 `citations`로 이어지지 않으면 보류합니다.
 - 보류하면 `answer`는 "현재 위키에서 근거를 찾지 못했습니다.", `citations`는 `[]`입니다.
+- 답변의 출처 마커 `[n]`은 응답 `citations[n-1]`을 가리킵니다. 인용한 섹션마다 그 섹션 `citations`의 첫 항목 하나를 처음 인용한 순서대로 싣고, 반환된 섹션에 없는 번호의 마커는 지웁니다.
 - 임계값은 10문항 평가 세트로 정하지 않습니다. 답이 있는 질문 5개와 근거 없는 질문 5개로 만든 별도 개발용 세트로 정해 `.env`에 적습니다. 값이 비어 있으면(`None`) 챗봇은 모든 질문을 보류합니다. 정하지 않은 임계값으로 일반 상식 답변이 나가지 않게 하기 위함입니다.
 
 ---
