@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
@@ -12,6 +13,7 @@ from collector.exceptions import (
     DuplicateSourceError,
     DuplicateTopicError,
     InvalidSourceInputError,
+    NotionPageAccessError,
 )
 from collector.ingest.extractors import (
     extract_pdf_source,
@@ -30,6 +32,9 @@ from collector.ingest.types import NotionPageMeta, SaveSourceResult
 from collector.models import SourceDocument, SourceVersion, Topic
 from wiki.jobs import start_job, start_job_once
 from wiki.models import Job
+
+MAX_NOTION_PAGES = 50
+MAX_NOTION_PAGE_DEPTH = 3
 
 
 def _edit_minute_passed(page: NotionPageMeta) -> bool:
@@ -56,6 +61,8 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
         page.last_edited_time
         and meta.get("last_edited_time") == page.last_edited_time
         and meta.get("skip_until_edited") is True
+        # 분리 수집 도입 전에 하위 본문까지 합쳐 저장한 버전은 다시 읽는다.
+        and not meta.get("block_types", {}).get("child_page")
     ):
         return latest
     return None
@@ -72,25 +79,52 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
     )
 
     def _collect() -> dict[str, object]:
-        latest = _unchanged_notion_version(page_meta)
-        if latest:
-            result = SaveSourceResult(latest.document, latest, created_version=False)
-            return build_collect_result_summary([result])
+        queue = deque([(page_meta.external_id, 0)])
+        visited = {page_meta.external_id}
+        results = []
+        while queue:
+            page_id, depth = queue.popleft()
+            try:
+                page = page_meta
+                if depth:
+                    page = preflight_notion_page(
+                        notion_token=notion_token, page_url=f"https://www.notion.so/{page_id}"
+                    )
+                latest = _unchanged_notion_version(page)
+                if latest:
+                    results.append(SaveSourceResult(latest.document, latest, created_version=False))
+                    continue
 
-        settled = _edit_minute_passed(page_meta)
-        draft = build_notion_ingest_draft(
-            notion_token=notion_token,
-            page_meta=page_meta,
-        )
-        meta = draft.metadata_json
-        # 동기화 원본과 외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
-        meta["skip_until_edited"] = (
-            settled
-            and not meta.get("block_types", {}).get("synced_block")
-            and not meta.get("has_external_images")
-        )
-        result = save_source_version(draft)
-        return build_collect_result_summary([result])
+                settled = _edit_minute_passed(page)
+                draft = build_notion_ingest_draft(notion_token=notion_token, page_meta=page)
+            except NotionPageAccessError:
+                if depth == 0:
+                    raise
+                continue
+
+            meta = draft.metadata_json
+            child_ids = meta.pop("child_page_ids", [])
+            if depth == 0 and not draft.chunks and not child_ids:
+                raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
+
+            # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
+            meta["skip_until_edited"] = (
+                settled
+                and not child_ids
+                and not meta.get("block_types", {}).get("synced_block")
+                and not meta.get("has_external_images")
+            )
+            results.append(save_source_version(draft))
+
+            if depth < MAX_NOTION_PAGE_DEPTH:
+                for child_id in child_ids:
+                    if len(visited) >= MAX_NOTION_PAGES:
+                        break
+                    if child_id not in visited:
+                        visited.add(child_id)
+                        queue.append((child_id, depth + 1))
+
+        return build_collect_result_summary(results)
 
     return start_job(Job.JobType.COLLECT, input_hash, _collect)
 

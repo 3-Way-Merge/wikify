@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from rest_framework.test import APIClient
 
 from collector.ingest.extractors import extract_text_source
 from collector.ingest.normalization import compute_content_hash
+from collector.ingest.notion import compile_notion_blocks
 from collector.ingest.security import FetchedResource
 from collector.ingest.storage import build_collect_result_summary, save_source_version
 from collector.ingest.types import ChunkDraft, NotionPageMeta, SourceIngestDraft
@@ -131,6 +133,201 @@ def test_notion_collect_endpoint_succeeds_and_never_leaks_token(monkeypatch, cap
 
 def _paragraph(text):
     return {"id": "blk1", "type": "paragraph", "paragraph": {"rich_text": [{"plain_text": text}]}}
+
+
+def _child(page_id):
+    return {
+        "id": page_id,
+        "type": "child_page",
+        "has_children": True,
+        "child_page": {"title": "하위 페이지 제목"},
+    }
+
+
+def test_compile_notion_blocks_stops_at_page_and_database_boundaries():
+    child = _child(NOTION_UUID)
+    database = {"id": "db", "type": "child_database"}
+    for block in (child, database):
+        block["_children"] = [_paragraph("하위 본문")]
+    compiled = compile_notion_blocks([child, database], title="허브")
+    assert compiled.metadata_json["child_page_ids"] == [NOTION_HEX_ID]
+    assert compiled.body_md == "# 허브"
+    assert compiled.chunks == ()
+
+
+@pytest.fixture
+def collect_tree(monkeypatch, settings, caplog):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+
+    def collect(blocks, *, edited=None, denied=None):
+        calls = []
+
+        def request(_client, method, url, **_kwargs):
+            assert method == "GET"
+            path = url.removeprefix("https://api.notion.com/v1/")
+            calls.append(path)
+            if denied and path in denied:
+                return httpx.Response(denied[path], json={"message": SENTINEL_TOKEN})
+            if path.startswith("pages/"):
+                page_id = path.removeprefix("pages/")
+                title = {"type": "title", "title": [{"plain_text": page_id}]}
+                return httpx.Response(
+                    200,
+                    json={
+                        "properties": {"title": title},
+                        "last_edited_time": (edited or {}).get(page_id, "2024-01-01T00:00:00Z"),
+                    },
+                )
+            assert path.startswith("blocks/") and path.endswith("/children")
+            return httpx.Response(200, json={"results": blocks[path.split("/")[1]]})
+
+        monkeypatch.setattr(httpx.Client, "request", request)
+        res = APIClient().post(
+            "/api/sources/notion/",
+            {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+            format="json",
+        )
+        assert res.status_code == 202
+        job = _wait_job(res.json()["job_id"])
+        assert SENTINEL_TOKEN not in caplog.text
+        assert SENTINEL_TOKEN not in str((job.error_message, job.result_summary, res.json()))
+        assert SENTINEL_TOKEN not in str(list(SourceVersion.objects.values("metadata_json")))
+        assert job.status == Job.Status.SUCCEEDED
+        summary = job.result_summary
+        assert summary["documents_collected"] == SourceDocument.objects.count()
+        assert sorted(summary["source_document_ids"]) == sorted(
+            str(pk) for pk in SourceDocument.objects.values_list("pk", flat=True)
+        )
+        return summary["versions_created"], calls
+
+    return collect
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_separates_nested_pages_and_rechecks_only_parents_and_changed_leaves(collect_tree):
+    child, leaf, new = (str(UUID(int=i)) for i in (1, 2, 3))
+    toggle = {"id": "toggle", "type": "toggle", "has_children": True}
+    blocks = {
+        NOTION_UUID: [_paragraph("상위"), toggle],
+        "toggle": [_child(child)],
+        child: [_paragraph("하위"), _child(leaf)],
+        leaf: [_paragraph("손자")],
+    }
+    parents = [
+        f"pages/{NOTION_UUID}",
+        f"blocks/{NOTION_UUID}/children",
+        "blocks/toggle/children",
+        f"pages/{child}",
+        f"blocks/{child}/children",
+    ]
+    unchanged = [*parents, f"pages/{leaf}"]
+    changed = [*unchanged, f"blocks/{leaf}/children"]
+    assert collect_tree(blocks) == (3, changed)
+    for page, text in [(NOTION_UUID, "상위"), (child, "하위"), (leaf, "손자")]:
+        version = SourceVersion.objects.get(document__external_id=UUID(page).hex)
+        assert version.body_md == f"# {page}\n\n{text}"
+        assert version.sourcechunk_set.get().body_text == text
+        assert version.metadata_json["skip_until_edited"] is (page == leaf)
+
+    assert collect_tree(blocks) == (0, unchanged)
+    blocks[leaf] = [_paragraph("손자 수정")]
+    edited = {leaf: "2024-01-02T00:00:00Z"}
+    assert collect_tree(blocks, edited=edited) == (1, changed)
+    assert SourceVersion.objects.get(version_no=2).document.external_id == UUID(leaf).hex
+    blocks[child].append(_child(new))
+    blocks[new] = [_paragraph("추가")]
+    assert collect_tree(blocks, edited=edited) == (
+        1,
+        [*unchanged, f"pages/{new}", f"blocks/{new}/children"],
+    )
+    assert SourceVersion.objects.get(document__external_id=UUID(new).hex).version_no == 1
+    assert SourceVersion.objects.count() == 5
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_splits_legacy_parent_without_changing_its_first_version(collect_tree):
+    child = str(UUID(int=1))
+    doc = SourceDocument.objects.create(
+        source_type="notion", external_id=NOTION_HEX_ID, title="상위"
+    )
+    legacy = SourceVersion.objects.create(
+        document=doc,
+        version_no=1,
+        body_md="상위\n\n하위",
+        content_hash=compute_content_hash("상위\n\n하위"),
+        metadata_json={
+            "block_types": {"child_page": 1},
+            "last_edited_time": "2024-01-01T00:00:00Z",
+            "skip_until_edited": True,
+        },
+    )
+    blocks = {NOTION_UUID: [_paragraph("상위"), _child(child)], child: [_paragraph("하위")]}
+    assert collect_tree(blocks)[0] == 2
+    legacy.refresh_from_db()
+    assert legacy.body_md == "상위\n\n하위"
+    assert legacy.metadata_json["skip_until_edited"] is True
+    assert (
+        SourceVersion.objects.get(document=doc, version_no=2).body_md == f"# {NOTION_UUID}\n\n상위"
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_hub_skips_inaccessible_children_databases_and_links(collect_tree):
+    forbidden, missing, child = (str(UUID(int=i)) for i in (1, 2, 3))
+    blocks = {
+        NOTION_UUID: [
+            {"id": "db", "type": "child_database", "has_children": True},
+            {"id": "link", "type": "link_to_page", "link_to_page": {"page_id": "other"}},
+            _child(forbidden),
+            _child(missing),
+            _child(child),
+        ],
+        child: [_paragraph("접근 가능")],
+    }
+    denied = {f"pages/{forbidden}": 403, f"blocks/{missing}/children": 404}
+    assert collect_tree(blocks, denied=denied) == (
+        2,
+        [
+            f"pages/{NOTION_UUID}",
+            f"blocks/{NOTION_UUID}/children",
+            f"pages/{forbidden}",
+            f"pages/{missing}",
+            f"blocks/{missing}/children",
+            f"pages/{child}",
+            f"blocks/{child}/children",
+        ],
+    )
+    hub = SourceVersion.objects.get(document__external_id=NOTION_HEX_ID)
+    assert hub.body_md == f"# {NOTION_UUID}"
+    assert not hub.sourcechunk_set.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_limits_depth_and_visits_each_page_once(collect_tree):
+    a, b, c, d = (str(UUID(int=i)) for i in range(1, 5))
+    blocks = {
+        NOTION_UUID: [_child(a), _child(UUID(a).hex), _child(NOTION_HEX_ID)],
+        a: [_child(b)],
+        b: [_child(c)],
+        c: [_child(d)],
+    }
+    created, calls = collect_tree(blocks)
+    assert created == 4
+    assert [p for p in calls if p.startswith("pages/")] == [
+        f"pages/{page}" for page in (NOTION_UUID, a, b, c)
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_page_limit_includes_root(collect_tree):
+    children = [str(UUID(int=i)) for i in range(1, 51)]
+    blocks = {page: [_paragraph("본문")] for page in children}
+    blocks[NOTION_UUID] = [dict(_child(page), has_children=False) for page in children]
+    created, calls = collect_tree(blocks)
+    assert created == 50
+    assert len(calls) == 100
+    assert all(children[-1] not in path for path in calls)
 
 
 @pytest.fixture

@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 
@@ -85,7 +86,7 @@ def preflight_notion_page(
     deadline_seconds: float = PREFLIGHT_DEADLINE_SECONDS,
     client: httpx.Client | None = None,
 ) -> NotionPageMeta:
-    """start_job 호출 전 고정 Notion API 호스트로 짧은 동기 인증/권한 preflight를 수행한다."""
+    """고정 Notion API 호스트에서 페이지 접근 권한과 수정 시각을 확인한다."""
     token = notion_token.strip()
     if not token:
         raise NotionAuthError()
@@ -230,7 +231,12 @@ def fetch_notion_blocks_recursive(
                             depth + 1,
                             ancestors | {b_id},
                         )
-                elif block.get("has_children") and b_id and b_id not in ancestors:
+                elif (
+                    b_type not in ("child_page", "child_database")
+                    and block.get("has_children")
+                    and b_id
+                    and b_id not in ancestors
+                ):
                     block["_children"] = _fetch_children(
                         b_id,
                         depth + 1,
@@ -376,6 +382,7 @@ def compile_notion_blocks(
     chunks: list[ChunkDraft] = []
     used_locators: set[str] = set()
     block_types: Counter[str] = Counter()
+    child_page_ids: list[str] = []
     local_images: list[str] = []
     has_external_images = False
     block_count = 0
@@ -409,6 +416,12 @@ def compile_notion_blocks(
 
             if b_type != "numbered_list_item":
                 numbered_index = 0
+
+            if b_type == "child_page":
+                child_page_ids.append(UUID(b_id).hex)
+                continue
+            if b_type == "child_database":
+                continue
 
             if b_type in ("heading_1", "heading_2", "heading_3"):
                 level = int(b_type.rsplit("_", 1)[1])
@@ -552,6 +565,8 @@ def compile_notion_blocks(
         "block_types": dict(sorted(block_types.items())),
         "local_images": local_images,
     }
+    if child_page_ids:
+        metadata["child_page_ids"] = child_page_ids
     if local_images:
         metadata["has_external_images"] = has_external_images
     if last_edited_time:
@@ -583,9 +598,6 @@ def build_notion_ingest_draft(
         last_edited_time=page_meta.last_edited_time,
         image_persister=image_persister,
     )
-    if not compiled.chunks:
-        raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
-
     content_hash = compute_content_hash(compiled.body_md)
     return SourceIngestDraft(
         source_type=SourceDocument.SourceType.NOTION,
