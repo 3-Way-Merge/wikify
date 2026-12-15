@@ -12,6 +12,10 @@
 1. **명세 먼저**: 모델·API·공용 함수·LLM 출력을 다루기 전에 해당 명세를 읽고 이름을 그대로 씁니다.
 2. **계약 변경 동기화**: API JSON, `contracts.py`, DB 스키마를 바꾸면 같은 PR/작업에서 명세(`docs/SPEC.md`, `docs/DB_SPEC.md`)를 함께 고칩니다.
 3. **모듈 가이드 확인**: `backend/collector/`, `backend/wiki/`, `backend/search_rag/`에서 작업할 때 각 디렉터리의 `README.md`를 먼저 확인합니다.
+4. **단일 작업 단위·최소 변경(YAGNI)**: 요청된 작업 1개(`docs/PLAN.md`의 세부 항목 등)를 가장 작은 직접 수정으로 해결합니다. 기존 파일·함수 수정을 우선하고, 요청하지 않은 새 DB 모델·마이그레이션·설정 플래그·환경변수·추상화 계층(`Factory`/`Base` 등)·부가 문서(아카이브·핸드오프·새 로드맵)는 만들지 않습니다.
+5. **실증 기반 방어만 작성**: 캐시·재시도·폴백·저빈도 엣지케이스 방어는 현재 작업에서 실제 실패를 막을 때만 넣습니다. 단, §6 도메인 불변식 가드(출처 4단 검증·링크 치환 후 마커 재검증·Proposal 격리·`409` 동시편집 보호)는 단순화 대상이 아니므로 유지합니다.
+6. **구현 전 범위 합의**: 수정 파일이 3개 이상이거나 새 파일·DB 마이그레이션·외부 패키지를 추가할 때는 코드를 쓰기 전에 ① 수정/신규 파일 목록 ② 파일별 변경 1줄 요약 ③ 새 파일·패키지 필요 이유를 먼저 보고하고 확인을 받습니다.
+7. **종료 전 군더더기 점검·설명 가능성**: 작업 완료 보고 전에 "삭제해도 완료 기준 테스트와 §6 불변식이 그대로 통과하는 추상화·옵션·헬퍼"를 한 번 걸러내고, 사용자가 30초 안에 설명할 수 있도록 핵심 변경 흐름을 3~5줄로 정리합니다.
 
 ## 3. 스택과 경계
 
@@ -53,7 +57,7 @@
 | [README.md](README.md) | 프로젝트 전체 개요, 3축, 실측 평가, 로컬 실행 방법 |
 | [docs/SPEC.md](docs/SPEC.md) | 활성 REST API, ES 매핑, 컴파일·Dreaming·Compaction·RAG 계약 |
 | [docs/DB_SPEC.md](docs/DB_SPEC.md) | PostgreSQL 11개 테이블 스키마 및 불변 제약 |
-| [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, 실키 평가 및 Phase 2 토픽 자동 수집 계획 |
+| [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, MVP 1(M1~M5 데스크톱·로컬 임베딩) 및 MVP 2 로드맵 |
 | [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 테스트·ES 검색 평가·실시간 RAG 챗봇 검증 결과 |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
 | [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005) |
