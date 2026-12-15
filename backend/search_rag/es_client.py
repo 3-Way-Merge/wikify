@@ -21,9 +21,8 @@ def get_client() -> Elasticsearch:
     return Elasticsearch(settings.ES_URL, request_timeout=10)
 
 
-def index_body(embedding_dim: int | None = None) -> dict[str, Any]:
+def index_body() -> dict[str, Any]:
     """Nori 한국어 형태소 분석기 + 768차원 cosine dense_vector 인덱스 설정."""
-    dims = embedding_dim or settings.EMBEDDING_DIM
     return {
         "settings": {
             "analysis": {
@@ -43,6 +42,10 @@ def index_body(embedding_dim: int | None = None) -> dict[str, Any]:
             }
         },
         "mappings": {
+            "_meta": {
+                "embedding_model": credentials.embedding_model(),
+                "embedding_dim": settings.EMBEDDING_DIM,
+            },
             "properties": {
                 "wiki_page_id": {"type": "keyword"},
                 "version_id": {"type": "keyword"},
@@ -51,25 +54,41 @@ def index_body(embedding_dim: int | None = None) -> dict[str, Any]:
                 "content": {"type": "text", "analyzer": "wiki_nori"},
                 "embedding": {
                     "type": "dense_vector",
-                    "dims": dims,
+                    "dims": settings.EMBEDDING_DIM,
                     "index": True,
                     "similarity": "cosine",
                 },
                 "citations": {"type": "object", "enabled": False},
-            }
+            },
         },
     }
 
 
 def ensure_index(client: Elasticsearch | None = None, index_name: str | None = None) -> None:
+    """색인이 없으면 만들고, 있으면 `_meta`의 임베딩 설정이 현재 설정과 같은지 본다."""
     es = client or get_client()
     name = index_name or settings.ES_INDEX_NAME
     if not es.indices.exists(index=name):
         es.indices.create(index=name, body=index_body(), ignore=400)
+        return
+    meta = es.indices.get_mapping(index=name)[name]["mappings"].get("_meta")
+    if meta != index_body()["mappings"]["_meta"]:
+        raise ServiceUnavailable(
+            "검색 색인의 임베딩 설정이 현재 설정과 다릅니다. "
+            "python manage.py reindex_wiki 를 실행하세요."
+        )
 
 
-def embed_texts(texts: list[str]) -> list[list[float]] | None:
-    """설정된 임베딩 모델로 벡터 생성. Mock·키 미설정·일시 오류 시 None."""
+def reset_index(client: Elasticsearch | None = None, index_name: str | None = None) -> None:
+    """색인을 지우고 현재 임베딩 설정의 `_meta`로 새로 만든다."""
+    es = client or get_client()
+    name = index_name or settings.ES_INDEX_NAME
+    es.indices.delete(index=name, ignore_unavailable=True)
+    es.indices.create(index=name, body=index_body())
+
+
+def embed_documents(texts: list[str]) -> list[list[float]] | None:
+    """설정된 임베딩 모델로 벡터 생성. Mock·임베딩 미설정이면 None, 호출 실패는 그대로 올린다."""
     if not texts:
         return []
     if settings.USE_MOCK_LLM:
@@ -77,17 +96,17 @@ def embed_texts(texts: list[str]) -> list[list[float]] | None:
     config = credentials.embedding_config()
     if config is None:
         return None
-    try:
-        model = init_embeddings(**config.embedding_kwargs())
-        vectors = model.embed_documents(texts)
-    except Exception as exc:
-        logger.warning("Embedding call failed with %s; using keyword fallback", type(exc).__name__)
-        return None
-    expected_dim = settings.EMBEDDING_DIM
-    if len(vectors) != len(texts) or any(len(v) != expected_dim for v in vectors):
-        logger.warning("Embedding vector count or dimension mismatch (expected %d)", expected_dim)
-        return None
+    vectors = init_embeddings(**config.embedding_kwargs()).embed_documents(texts)
+    if len(vectors) != len(texts) or any(len(v) != settings.EMBEDDING_DIM for v in vectors):
+        raise ServiceUnavailable("임베딩 차원이 EMBEDDING_DIM 설정과 다릅니다.")
     return [[float(x) for x in vec] for vec in vectors]
+
+
+def embed_query(text: str) -> list[float] | None:
+    # shortcut: 질의도 문서용 임베딩 호출을 쓴다(임계값 0.77이 이 기준으로 보정됨),
+    # Run 3에서 질의 전용 방식으로 바꾸고 재보정한다
+    vectors = embed_documents([text])
+    return vectors[0] if vectors is not None else None
 
 
 def _embedding_input(section: dict[str, Any]) -> str:
@@ -107,6 +126,8 @@ def index_sections(
     es = client or get_client()
     name = index_name or settings.ES_INDEX_NAME
     ensure_index(es, name)
+    # 임베딩이 실패하면 기존 섹션을 지우기 전에 오류로 끝나 검색에서 사라지지 않는다
+    vectors = embed_documents([_embedding_input(s) for s in sections])
     es.delete_by_query(
         index=name,
         query={"term": {"wiki_page_id": page_id}},
@@ -115,7 +136,6 @@ def index_sections(
     )
     if not sections:
         return 0
-    vectors = embed_texts([_embedding_input(s) for s in sections])
     actions = []
     for idx, section in enumerate(sections):
         doc = {
@@ -197,7 +217,6 @@ def rrf_fuse(
     knn_hits: list[dict[str, Any]],
     *,
     top_k: int,
-    rrf_k: int = RRF_K,
 ) -> list[dict[str, Any]]:
     """ES Basic 라이선스 호환 Python-side RRF(Reciprocal Rank Fusion) 결합."""
     by_id: dict[str, dict[str, Any]] = {}
@@ -208,13 +227,13 @@ def rrf_fuse(
     for rank, hit in enumerate(bm25_hits, start=1):
         doc_id = str(hit["_id"])
         by_id[doc_id] = hit["_source"]
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank)
+        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank)
         kw_scores[doc_id] = float(hit["_score"])
 
     for rank, hit in enumerate(knn_hits, start=1):
         doc_id = str(hit["_id"])
         by_id.setdefault(doc_id, hit["_source"])
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank)
+        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank)
         vec_scores[doc_id] = float(hit["_score"])
 
     ordered = sorted(
@@ -261,11 +280,11 @@ def search_sections(
             for h in hits
         ]
 
-    vectors = embed_texts([query])
+    query_vector = embed_query(query)
     if mode == "vector":
-        if vectors is None:
+        if query_vector is None:
             raise ServiceUnavailable("임베딩 설정이 없어 벡터 검색을 사용할 수 없습니다.")
-        hits = _knn_search(es, name, vectors[0], top_k)
+        hits = _knn_search(es, name, query_vector, top_k)
         return [
             _format_hit(
                 h["_source"],
@@ -280,7 +299,7 @@ def search_sections(
     # hybrid: BM25 + kNN 각각 상위 풀을 조회해 RRF 결합, 임베딩 불가 시 keyword 폴백
     pool = max(20, top_k * 4)
     bm25_hits = _bm25_search(es, name, query, pool)
-    if vectors is None:
+    if query_vector is None:
         logger.warning("Hybrid search fell back to keyword BM25 because embeddings are unavailable")
         return [
             _format_hit(
@@ -292,5 +311,5 @@ def search_sections(
             )
             for h in bm25_hits[:top_k]
         ]
-    knn_hits = _knn_search(es, name, vectors[0], pool)
+    knn_hits = _knn_search(es, name, query_vector, pool)
     return rrf_fuse(bm25_hits, knn_hits, top_k=top_k)

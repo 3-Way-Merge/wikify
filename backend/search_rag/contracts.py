@@ -2,7 +2,7 @@
 
 규칙:
 - `wiki/`는 Elasticsearch 클라이언트에 직접 접근하지 않고 이 모듈의 함수만 호출한다.
-- ES, `pgvector`, SQLite3 FTS5 등으로 바꿔도 두 함수의 시그니처와 핵심 반환 필드는 유지한다.
+- ES, `pgvector`, SQLite3 FTS5 등으로 바꿔도 세 함수의 시그니처와 핵심 반환 필드는 유지한다.
 - `SEARCH_BACKEND=elasticsearch`(기본): Nori BM25 + dense_vector kNN + RRF 하이브리드.
 - `SEARCH_BACKEND=db`: 단위 테스트·초경량 실행용 PostgreSQL 메모리 BM25 폴백.
 """
@@ -212,3 +212,12 @@ def reindex_wiki_page(wiki_page_id: str) -> None:
 
     sections = _page_sections(str(wiki_page_id))
     es_client.index_sections(str(wiki_page_id), sections)
+
+
+def reset_index() -> None:
+    """검색 색인을 비우고 현재 임베딩 설정으로 새로 만든다(`reindex_wiki` 첫 단계)."""
+    if settings.SEARCH_BACKEND == "db":
+        return
+    from search_rag import es_client
+
+    es_client.reset_index()

@@ -76,7 +76,8 @@ def citations_of(version: WikiVersion) -> set[tuple[str, str, str]]:
 
 
 def reindex_all() -> dict:
-    """모든 문서를 다시 색인한다(`reindex_wiki` 명령, 임베딩 변경 Job)."""
+    """색인을 새로 만들고 모든 문서를 다시 넣는다(`reindex_wiki` 명령, 임베딩 변경 Job)."""
+    contracts.reset_index()
     done, failed = 0, []
     for page_id, slug in WikiPage.objects.order_by("slug").values_list("id", "slug"):
         try:
