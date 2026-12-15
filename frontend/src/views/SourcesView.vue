@@ -118,7 +118,12 @@ async function compile() {
 onMounted(async () => {
   loadSchemas();
   await loadSources();
-  if (listState.value === "ok" && !sources.value.length) adding.value = true;
+  // 첫 실행 안내에서 방금 가져온 원문은 골라 둔 채로 연다
+  const picked = history.state?.picked;
+  if (picked?.length) {
+    selected.value = [...picked];
+    fresh.value = [...picked];
+  } else if (listState.value === "ok" && !sources.value.length) adding.value = true;
 });
 </script>
 

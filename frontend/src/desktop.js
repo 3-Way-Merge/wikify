@@ -3,6 +3,9 @@ export const isDesktop = Boolean(window.__TAURI_INTERNALS__);
 
 export const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 
+// 첫 실행 안내를 마쳤거나 건너뛰었으면 "1". 원문이 이미 있는 설치본도 처음 확인할 때 "1"로 남긴다
+export const ONBOARDED_KEY = "wikify-onboarded";
+
 const BOOT_ERRORS = {
   DOCKER_MISSING: "Docker가 설치되어 있지 않습니다. Docker Desktop을 설치한 뒤 다시 시도하세요.",
   DOCKER_STOPPED: "Docker가 실행 중이 아닙니다. Docker Desktop을 켠 뒤 다시 시도하세요.",

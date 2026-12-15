@@ -1,13 +1,15 @@
 <script setup>
 // S02 원문 추가(우측 패널): 텍스트·URL·PDF·Notion 한 건이나 로컬 폴더 하나를 보내고 수집 Job이 끝날 때까지 따라간다.
 // 입력 칸의 name이 곧 API 필드명이라 폼 값을 그대로 요청 본문으로 쓴다.
-import { onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import { LoaderCircle } from "lucide-vue-next";
 import { api, errorText, waitForJob } from "@/api/client";
 import { invoke, isDesktop } from "@/desktop";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
 
-// 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]
+// kind를 정하면 그 종류만 보이고 종류 탭을 숨긴다 (첫 실행 안내)
+const props = defineProps({ kind: { type: String, default: "" } });
+// 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]과, 로컬 폴더 수집이면 result_summary
 const emit = defineEmits(["collected"]);
 const leaving = new AbortController();
 onUnmounted(() => leaving.abort());
@@ -19,7 +21,7 @@ const TABS = [
   ["text", "텍스트"],
   ["local", "로컬 폴더"],
 ];
-const tab = ref("text");
+const tab = ref(props.kind || "text");
 const busy = ref(false);
 const job = ref(null);
 const error = ref("");
@@ -28,6 +30,8 @@ const result = ref("");
 const folders = ref(null);
 const foldersLoading = ref(false);
 const folderId = ref("");
+// 데스크톱은 고른 폴더 하나를 id "desktop"으로 등록하므로(src-tauri main.rs) 이름 대신 실제 경로를 보인다
+const desktopFolder = ref("");
 const connecting = ref(false); // 고른 폴더로 로컬 엔진을 다시 시작하는 중
 const summary = ref(null); // 로컬 폴더 수집의 result_summary
 
@@ -37,6 +41,12 @@ async function loadFolders() {
   try {
     folders.value = (await api("/sources/local-folders/")).results;
     folderId.value = folders.value[0]?.id ?? "";
+    if (isDesktop) {
+      desktopFolder.value = await invoke("get_settings").then(
+        (s) => s.local_folder,
+        () => ""
+      );
+    }
   } catch (e) {
     error.value = errorText(e);
   } finally {
@@ -48,6 +58,7 @@ function pick(id) {
   tab.value = id;
   if (id === "local" && !folders.value && !foldersLoading.value) loadFolders();
 }
+pick(tab.value);
 
 async function pickFolder() {
   error.value = "";
@@ -110,7 +121,7 @@ async function submit(event) {
     if (local) {
       summary.value = done.result_summary;
       // 신규·변경 문서만 컴파일 후보로 골라 둔다. 하나도 없으면 목록을 건드리지 않는다
-      if (ids.length) emit("collected", rows);
+      if (ids.length) emit("collected", rows, done.result_summary);
       return;
     }
     result.value = versions_created
@@ -129,11 +140,14 @@ async function submit(event) {
     busy.value = false;
   }
 }
+
+// 수집하거나 엔진을 다시 시작하는 동안. 감싼 화면(첫 실행 안내)이 이동 버튼을 잠그는 데 쓴다
+defineExpose({ working: computed(() => busy.value || connecting.value) });
 </script>
 
 <template>
   <section aria-label="원문 추가">
-    <div class="tabs" role="group" aria-label="원문 종류">
+    <div v-if="!kind" class="tabs" role="group" aria-label="원문 종류">
       <button
         v-for="[id, label] in TABS"
         :key="id"
@@ -190,7 +204,7 @@ async function submit(event) {
             <legend>워크스페이스</legend>
             <label v-for="f in folders" :key="f.id" class="choice">
               <input v-model="folderId" type="radio" name="folder_id" :value="f.id" required />
-              {{ f.name }}
+              {{ f.id === "desktop" && desktopFolder ? desktopFolder : f.name }}
             </label>
             <small>Markdown(.md) 파일을 수집합니다. 파일은 읽기만 합니다.</small>
           </fieldset>
