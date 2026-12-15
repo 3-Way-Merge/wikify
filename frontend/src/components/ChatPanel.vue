@@ -295,6 +295,6 @@ function onEnter(event) {
 .send {
   width: 28px;
   padding: 0;
-  border-radius: 14px;
+  border-radius: 50%;
 }
 </style>

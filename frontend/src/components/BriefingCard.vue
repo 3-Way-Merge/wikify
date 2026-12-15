@@ -64,9 +64,9 @@ function close() {
   flex: none;
   align-items: flex-start;
   gap: 8px;
-  /* 28px 줄 + 여백 + 아래 선 = 40px */
-  padding: 6px 8px 5px 16px;
-  border-bottom: 1px solid var(--hairline);
+  /* 28px 줄 + 위아래 8px = 상단 바와 같은 44px. 아래 선은 안쪽 그림자로 그려 높이에 더하지 않는다 */
+  padding: 8px 8px 8px 16px;
+  box-shadow: inset 0 -1px 0 var(--hairline);
   color: var(--ink-2);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
