@@ -9,7 +9,7 @@ def reindex_calls(settings, monkeypatch):
     settings.USE_MOCK_LLM = True
     settings.SEARCH_BACKEND = "db"
     settings.LLM_API_KEY = "sk-ant-test-key-0000000000"
-    settings.LLM_MODEL = settings.LLM_LIGHT_MODEL = settings.EMBEDDING_MODEL = ""
+    settings.LLM_MODEL = settings.EMBEDDING_MODEL = ""
     calls = []
     monkeypatch.setattr(contracts, "reindex_wiki_page", calls.append)
     monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])

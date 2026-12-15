@@ -93,12 +93,9 @@ def _accept_patch(
     op = candidate.op
     texts = {s["sentence_id"]: s["text"] for s in current.sentences_json}
     sid = candidate.sentence_id
-    if op != "add":
-        # sentence_id가 없는 이전 형식은 기존 문장 텍스트로 대상을 찾는다
-        sid = sid or next((k for k, v in texts.items() if v == candidate.before_text), None)
-        # 공백까지 그대로 비교한다. 인라인 코드의 공백만 바꾼 직접 편집도 다른 문장이다
-        if sid not in texts or texts[sid] != candidate.before_text:
-            raise VersionConflict(STALE_PROPOSAL)
+    # 공백까지 그대로 비교한다. 인라인 코드의 공백만 바꾼 직접 편집도 다른 문장이다
+    if op != "add" and (sid not in texts or texts[sid] != candidate.before_text):
+        raise VersionConflict(STALE_PROPOSAL)
     citations = [
         (c.sentence_id, str(c.source_chunk_id), c.quote_text)
         for c in WikiCitation.objects.filter(wiki_version=current)

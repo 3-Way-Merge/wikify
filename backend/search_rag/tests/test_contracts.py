@@ -1,8 +1,12 @@
 import re
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 
+from search_rag import es_client
 from search_rag.contracts import _sections, search_wiki, tokenize
 
 FIELDS = {"wiki_page_id", "version_id", "section_title", "content", "score", "citations"}
@@ -50,3 +54,26 @@ def test_search_returns_nothing_for_unrelated_question(db, settings):
 
     assert search_wiki("성수동 카페 영업시간은?") == []
     assert search_wiki("   ") == []
+
+
+def test_reindex_wiki_resets_index_and_hides_embedding_error(db, settings, monkeypatch):
+    call_command("loaddata", "demo", verbosity=0)
+    settings.SEARCH_BACKEND = "elasticsearch"
+    es = MagicMock()
+    es.indices.exists.return_value = True
+    meta = es_client.index_body()["mappings"]["_meta"]
+    es.indices.get_mapping.return_value = {settings.ES_INDEX_NAME: {"mappings": {"_meta": meta}}}
+    monkeypatch.setattr(es_client, "get_client", lambda: es)
+
+    def broken_embeddings(texts):
+        raise RuntimeError("401 for key sk-secret-xyz")
+
+    monkeypatch.setattr(es_client, "embed_documents", broken_embeddings)
+
+    with pytest.raises(CommandError) as failure:
+        call_command("reindex_wiki")
+
+    es.indices.delete.assert_called_once()
+    es.indices.create.assert_called_once()
+    es.delete_by_query.assert_not_called()
+    assert "RuntimeError" in str(failure.value) and "sk-secret-xyz" not in str(failure.value)

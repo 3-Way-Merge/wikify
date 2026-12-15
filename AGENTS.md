@@ -33,7 +33,7 @@
 
 ## 5. 모듈 경계
 
-1. `wiki/`는 검색 엔진을 직접 부르지 않고 `backend/search_rag/contracts.py`의 `search_wiki`·`reindex_wiki_page`만 호출합니다. ES나 SQLite3 FTS5·`pgvector`로 바꿔도 함수 내부만 바꿉니다.
+1. `wiki/`는 검색 엔진을 직접 부르지 않고 `backend/search_rag/contracts.py`의 `search_wiki`·`reindex_wiki_page`·`reset_index`만 호출합니다. ES나 SQLite3 FTS5·`pgvector`로 바꿔도 함수 내부만 바꿉니다.
 2. 프론트엔드는 `docs/SPEC.md`의 API 경로와 `snake_case` 응답을 따릅니다.
 
 ## 6. 도메인 불변식

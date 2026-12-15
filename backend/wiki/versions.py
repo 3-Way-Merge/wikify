@@ -76,16 +76,12 @@ def citations_of(version: WikiVersion) -> set[tuple[str, str, str]]:
 
 
 def reindex_all() -> dict:
-    """모든 문서를 다시 색인한다(`reindex_wiki` 명령, 임베딩 변경 Job).
-
-    `reindex_wiki_page` 구현이 없으면 NotImplementedError를 그대로 올린다.
-    """
+    """색인을 새로 만들고 모든 문서를 다시 넣는다(`reindex_wiki` 명령, 임베딩 변경 Job)."""
+    contracts.reset_index()
     done, failed = 0, []
     for page_id, slug in WikiPage.objects.order_by("slug").values_list("id", "slug"):
         try:
             contracts.reindex_wiki_page(str(page_id))
-        except NotImplementedError:
-            raise
         except Exception as exc:
             # 예외 문구에는 자격 정보가 섞일 수 있어 종류만 남긴다
             failed.append(f"{slug}: {type(exc).__name__}")
@@ -98,7 +94,5 @@ def _reindex(page_id) -> None:
     # PostgreSQL이 SoT라 색인 실패로 저장을 되돌리지 않는다. 콜백 예외는 응답을 500으로 만든다
     try:
         contracts.reindex_wiki_page(str(page_id))
-    except NotImplementedError:
-        logger.warning("reindex_wiki_page is not implemented yet; skipped page %s", page_id)
     except Exception as exc:
         logger.error("reindex_wiki_page failed for page %s with %s", page_id, type(exc).__name__)

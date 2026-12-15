@@ -60,6 +60,16 @@ export async function api(path, { method = "GET", body, form } = {}) {
   return data;
 }
 
+/** 페이지네이션 목록을 `?page=1`부터 `next`가 없을 때까지 받아 results를 이어 붙인다. */
+export async function apiAll(path) {
+  const all = [];
+  for (let page = 1; ; page++) {
+    const data = await api(`${path}?page=${page}`);
+    all.push(...data.results);
+    if (!data.next) return all;
+  }
+}
+
 const texts = (v) => (typeof v === "string" ? [v] : Object.values(v ?? {}).flatMap(texts));
 
 /** 화면에 보일 오류 문구. DRF 검증 오류(INVALID)는 message가 영어 기본 문구라 detail의 사유를 쓴다. */

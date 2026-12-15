@@ -3,7 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { Files, Sparkles } from "lucide-vue-next";
-import { api, errorText, waitForJob } from "@/api/client";
+import { api, apiAll, errorText, waitForJob } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
@@ -50,8 +50,7 @@ const schema = computed(() => schemas.value?.find((s) => s.id === schemaId.value
 
 async function loadSources() {
   try {
-    // shortcut: 첫 페이지(50건)만 보인다. 원문이 50건을 넘으면 next를 따라간다
-    sources.value = (await api("/sources/")).results;
+    sources.value = await apiAll("/sources/");
     listState.value = "ok";
   } catch {
     listState.value = "error";

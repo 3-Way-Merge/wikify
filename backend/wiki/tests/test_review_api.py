@@ -1,9 +1,11 @@
 import pytest
 from django.core.management import call_command
 from django.utils import timezone
+from pydantic import ValidationError
 from rest_framework.test import APIClient
 
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
+from wiki.proposals import parse_candidate
 from wiki.review.services import STALE_PROPOSAL
 
 CHUNKING_ID = "00000006-0000-4000-8000-000000000005"
@@ -242,3 +244,8 @@ def test_whitespace_only_user_edit_of_target_sentence_blocks_stale_proposal(api)
 
     assert response.status_code == 409
     assert Proposal.objects.get(pk=proposal.pk).status == "pending"
+
+
+def test_candidate_without_op_is_rejected():
+    with pytest.raises(ValidationError):
+        parse_candidate({"before_text": "a", "after_text": "b", "citations": []})

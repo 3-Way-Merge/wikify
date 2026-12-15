@@ -41,5 +41,4 @@ _ADAPTER = TypeAdapter(ProposalCandidate)
 
 def parse_candidate(raw: dict) -> SentencePatchCandidate | CompactionCandidate:
     """`Proposal.candidate_json`을 op 필드로 판별해 타입이 보장된 모델로 돌려준다."""
-    data = raw if "op" in raw else {**raw, "op": "replace"}
-    return _ADAPTER.validate_python(data)
+    return _ADAPTER.validate_python(raw)

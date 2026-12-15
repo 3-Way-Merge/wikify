@@ -92,6 +92,20 @@ def test_forged_quote_fails_after_one_repair_and_keeps_wiki(demo, monkeypatch):
     assert _counts() == before
 
 
+def test_compile_logs_first_pass_repaired_and_failed_counts(demo, monkeypatch, caplog):
+    output = _mock_output()
+    good = output.pages[1].model_copy(deep=True)
+    output.pages[1].sentences[0].citations[
+        0
+    ].quote_text = "원문에 없는 위조 인용문입니다만 충분히 깁니다."
+    _fake_llm(monkeypatch, output, LlmCompileResult(pages=[good]))
+
+    with caplog.at_level("INFO", logger="wiki.compiler.service"):
+        compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert "Compile verification first_pass=1 repaired=1 failed=0" in caplog.text
+
+
 def test_one_bad_page_is_reported_and_good_page_is_saved(demo, monkeypatch):
     output = _mock_output()
     output.pages[1].slug = "Bad Slug"

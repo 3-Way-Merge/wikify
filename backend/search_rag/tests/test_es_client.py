@@ -83,9 +83,71 @@ def test_rrf_fuse_combines_bm25_and_knn_ranks():
     assert fused[0]["score"] == round(1 / 62 + 1 / 61, 6)
 
 
-def test_hybrid_falls_back_to_keyword_when_embeddings_unavailable(monkeypatch):
+def _es_with_current_meta():
     es = MagicMock()
     es.indices.exists.return_value = True
+    meta = es_client.index_body()["mappings"]["_meta"]
+    es.indices.get_mapping.return_value = {"test_idx": {"mappings": {"_meta": meta}}}
+    return es
+
+
+def test_new_index_records_embedding_meta_and_query_goes_through_embed_query(settings, monkeypatch):
+    settings.EMBEDDING_DIM = 768
+    monkeypatch.setattr(es_client.credentials, "embedding_model", lambda: "text-embedding-3-small")
+    es = MagicMock()
+    es.indices.exists.return_value = False
+    es.search.return_value = {"hits": {"hits": []}}
+    queries = []
+    monkeypatch.setattr(es_client, "embed_query", lambda text: queries.append(text) or [0.1] * 768)
+
+    es_client.search_sections("RRF", top_k=3, mode="hybrid", client=es, index_name="test_idx")
+
+    body = es.indices.create.call_args.kwargs["body"]
+    assert body["mappings"]["_meta"] == {
+        "embedding_model": "text-embedding-3-small",
+        "embedding_dim": 768,
+    }
+    assert queries == ["RRF"]
+    assert es.search.call_args.kwargs["knn"]["query_vector"] == [0.1] * 768
+
+
+def test_search_on_index_without_meta_asks_for_reindex():
+    es = MagicMock()
+    es.indices.exists.return_value = True
+    es.indices.get_mapping.return_value = {"test_idx": {"mappings": {"properties": {}}}}
+
+    with pytest.raises(ServiceUnavailable, match="reindex_wiki"):
+        es_client.search_sections("RRF", top_k=3, client=es, index_name="test_idx")
+    es.search.assert_not_called()
+
+
+def test_index_sections_keeps_old_sections_when_embedding_fails(settings, monkeypatch):
+    settings.USE_MOCK_LLM = False
+    config = MagicMock()
+    config.embedding_kwargs.return_value = {}
+    monkeypatch.setattr(es_client.credentials, "embedding_config", lambda: config)
+
+    def broken_embeddings(**kwargs):
+        raise RuntimeError("401 for key sk-secret-xyz")
+
+    monkeypatch.setattr(es_client, "init_embeddings", broken_embeddings)
+    es = _es_with_current_meta()
+    section = {
+        "wiki_page_id": "p1",
+        "version_id": "v1",
+        "page_title": "RRF",
+        "section_title": "개요",
+        "content": "순위 결합",
+        "citations": [],
+    }
+
+    with pytest.raises(RuntimeError):
+        es_client.index_sections("p1", [section], client=es, index_name="test_idx")
+    es.delete_by_query.assert_not_called()
+
+
+def test_hybrid_falls_back_to_keyword_when_embeddings_unavailable(monkeypatch):
+    es = _es_with_current_meta()
     es.search.return_value = {
         "hits": {
             "hits": [
@@ -103,7 +165,7 @@ def test_hybrid_falls_back_to_keyword_when_embeddings_unavailable(monkeypatch):
             ]
         }
     }
-    monkeypatch.setattr(es_client, "embed_texts", lambda texts: None)
+    monkeypatch.setattr(es_client, "embed_query", lambda text: None)
 
     hits = es_client.search_sections(
         "RRF", top_k=3, mode="hybrid", client=es, index_name="test_idx"
@@ -116,9 +178,8 @@ def test_hybrid_falls_back_to_keyword_when_embeddings_unavailable(monkeypatch):
 
 
 def test_vector_mode_raises_503_when_embeddings_unavailable(monkeypatch):
-    es = MagicMock()
-    es.indices.exists.return_value = True
-    monkeypatch.setattr(es_client, "embed_texts", lambda texts: None)
+    es = _es_with_current_meta()
+    monkeypatch.setattr(es_client, "embed_query", lambda text: None)
 
     with pytest.raises(ServiceUnavailable):
         es_client.search_sections(

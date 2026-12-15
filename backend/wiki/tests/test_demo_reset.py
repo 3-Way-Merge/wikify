@@ -38,10 +38,3 @@ def test_reindex_wiki_reports_failures_and_unimplemented_backend(demo, monkeypat
     with pytest.raises(CommandError) as failure:
         call_command("reindex_wiki")
     assert "ConnectionError" in str(failure.value) and "secret-xyz" not in str(failure.value)
-
-    def missing(page_id):
-        raise NotImplementedError
-
-    monkeypatch.setattr(contracts, "reindex_wiki_page", missing)
-    with pytest.raises(CommandError, match="아직 구현되지 않았습니다"):
-        call_command("reindex_wiki")

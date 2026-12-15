@@ -28,12 +28,6 @@ DEFAULT_CHAT_MODELS = {
     "google_genai": "gemini-3.8-flash",
     "gms": "claude-haiku-5-5",
 }
-DEFAULT_LIGHT_MODELS = {
-    "openai": "gpt-6-luna",
-    "anthropic": "claude-haiku-5-5",
-    "google_genai": "gemini-3.5-flash-lite",
-    "gms": "claude-haiku-5-5",
-}
 EMBEDDINGS = {
     "openai": "text-embedding-3-small",
     "google_genai": "gemini-embedding-2",
@@ -101,18 +95,16 @@ def _pick(wanted: str, families: tuple[str, ...], default: str) -> str:
     return wanted if wanted and wanted.startswith(families) else default
 
 
-def _server_model(provider: str, *, light: bool) -> str:
-    wanted = settings.LLM_LIGHT_MODEL if light else settings.LLM_MODEL
-    defaults = DEFAULT_LIGHT_MODELS if light else DEFAULT_CHAT_MODELS
-    return _pick(wanted, _CHAT_FAMILIES[provider], defaults[provider])
+def _server_model(provider: str) -> str:
+    return _pick(settings.LLM_MODEL, _CHAT_FAMILIES[provider], DEFAULT_CHAT_MODELS[provider])
 
 
-def chat_config(light: bool = False) -> ModelConfig:
-    """메인 호출(컴파일·Dreaming·RAG 답변) 또는 경량 호출(`light=True`)의 연결 정보."""
+def chat_config() -> ModelConfig:
+    """컴파일·Dreaming·RAG 답변 호출의 연결 정보."""
     provider = detect_provider(settings.LLM_API_KEY)
     if provider is None:
         raise LlmKeyInvalid()
-    model = _server_model(provider, light=light)
+    model = _server_model(provider)
     if provider == "gms":
         lc_provider = gms_route(model)
         return ModelConfig(lc_provider, model, settings.LLM_API_KEY, GMS_URLS[lc_provider])
@@ -124,7 +116,7 @@ def chat_identity() -> tuple[str, str]:
     provider = detect_provider(settings.LLM_API_KEY)
     if provider is None:
         return ("", "")
-    return provider, _server_model(provider, light=False)
+    return provider, _server_model(provider)
 
 
 def _embedding_source() -> tuple[str, str] | None:
