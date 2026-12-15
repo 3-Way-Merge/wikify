@@ -192,6 +192,12 @@ onMounted(() => {
           </button>
         </template>
       </nav>
+      <div v-else-if="loading" class="queue skeleton" aria-hidden="true">
+        <div class="side-label"><i style="width: 40%"></i></div>
+        <div v-for="w in [64, 48, 56]" :key="w" class="nav-row">
+          <i :style="{ width: `${w}%` }"></i>
+        </div>
+      </div>
     </template>
     <template #crumbs>
       <template v-if="active">
@@ -256,7 +262,17 @@ onMounted(() => {
           </p>
         </div>
 
-        <p v-if="loading" class="empty">불러오는 중…</p>
+        <template v-if="loading">
+          <p class="sr-only" role="status">제안을 불러오는 중입니다.</p>
+          <div class="skeleton" aria-hidden="true">
+            <div class="doc-title minor"><i style="width: 28%"></i></div>
+            <p class="why"><i style="width: 72%"></i></p>
+            <div class="change">
+              <p><i></i><i style="width: 48%"></i></p>
+              <p><i></i><i style="width: 60%"></i></p>
+            </div>
+          </div>
+        </template>
         <p v-else-if="loadError" class="save-error" role="alert">{{ loadError }}</p>
         <div v-else-if="!active" class="empty">
           <b>승인 대기 중인 제안이 없습니다</b>

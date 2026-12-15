@@ -5,6 +5,7 @@ import { Search, X } from "lucide-vue-next";
 
 const props = defineProps({
   pages: { type: Array, required: true },
+  loading: { type: Boolean, default: false },
   activeSlug: { type: String, default: "" },
   // 지금까지 열어 본 문서의 본문 {slug: body_md}. 본문 검색은 이 범위에서만 한다
   bodies: { type: Object, required: true },
@@ -75,7 +76,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         {{ results.length }}<span class="sr-only">개</span>
       </span>
     </div>
-    <ul>
+    <ul v-if="loading" class="skeleton" aria-hidden="true">
+      <li v-for="w in [72, 56, 64, 48]" :key="w" class="nav-row">
+        <i :style="{ width: `${w}%` }"></i>
+      </li>
+    </ul>
+    <ul v-else>
       <li v-for="p in results" :key="p.id">
         <button
           type="button"

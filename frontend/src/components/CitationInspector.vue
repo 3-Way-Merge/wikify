@@ -136,6 +136,9 @@ const papers = computed(() =>
         </p>
       </section>
       <p v-if="!papers.length" class="empty">이 문장에 연결된 출처가 없습니다.</p>
+      <p v-if="papers.some((p) => p.loading)" class="sr-only" role="status">
+        원문 구간을 불러오는 중입니다.
+      </p>
       <section v-for="p in papers" :key="p.id">
         <h3>수집 당시 원문</h3>
         <template v-if="p.chunk">
@@ -149,7 +152,10 @@ const papers = computed(() =>
             <span>{{ p.chunk.ordinal }}번째 구간</span>
           </p>
         </template>
-        <p v-else-if="p.loading" class="source-meta">원문 구간을 불러오는 중입니다.</p>
+        <div v-else-if="p.loading" class="skeleton" aria-hidden="true">
+          <p class="source-name"><i style="width: 64%"></i></p>
+          <p class="source-meta"><i style="width: 80%"></i></p>
+        </div>
         <blockquote class="excerpt">
           {{ p.parts[0] }}<mark>{{ p.parts[1] }}</mark
           >{{ p.parts[2] }}

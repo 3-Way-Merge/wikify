@@ -89,7 +89,18 @@ onMounted(load);
 
         <section class="topics" aria-labelledby="topic-list-title">
           <h2 id="topic-list-title" class="sr-only">등록한 토픽</h2>
-          <p v-if="listState === 'loading'" class="empty">불러오는 중…</p>
+          <template v-if="listState === 'loading'">
+            <p class="sr-only" role="status">토픽 목록을 불러오는 중입니다.</p>
+            <ul class="topic-list skeleton" aria-hidden="true">
+              <li v-for="w in [24, 32]" :key="w">
+                <!-- 실제 줄의 마지막 칸(삭제 버튼)에 주는 음수 여백을 받지 않게 한다 -->
+                <div class="topic-main" style="margin: 0">
+                  <i :style="{ width: `${w}%` }"></i>
+                  <p class="topic-meta"><i style="width: 160px"></i></p>
+                </div>
+              </li>
+            </ul>
+          </template>
           <p v-else-if="listState === 'error'" class="save-error" role="alert">
             토픽 목록을 불러오지 못했습니다.
             <button type="button" class="link" @click="load">다시 시도</button>

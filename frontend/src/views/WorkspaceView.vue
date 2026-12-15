@@ -344,6 +344,7 @@ onBeforeUnmount(() => {
     <template #rail>
       <LibraryNav
         :pages="pages.pages"
+        :loading="!pages.loaded && problem !== 'error'"
         :active-slug="page?.slug || ''"
         :bodies="bodies"
         :headings="page && !editing ? doc.headings : []"
@@ -498,7 +499,19 @@ onBeforeUnmount(() => {
           <p>{{ errorMessage }}</p>
           <button type="button" class="link" @click="open(currentSlug())">다시 시도</button>
         </div>
-        <p v-else class="empty" role="status">문서를 불러오는 중입니다.</p>
+        <template v-else>
+          <p class="sr-only" role="status">문서를 불러오는 중입니다.</p>
+          <div class="skeleton" aria-hidden="true">
+            <div class="doc-title"><i style="width: 40%"></i></div>
+            <div class="doc-meta"><i style="width: 136px"></i></div>
+            <div class="prose">
+              <h2><i style="width: 18%"></i></h2>
+              <p><i></i><i></i><i style="width: 56%"></i></p>
+              <h2><i style="width: 24%"></i></h2>
+              <p><i></i><i style="width: 92%"></i><i></i><i style="width: 40%"></i></p>
+            </div>
+          </div>
+        </template>
       </div>
     </main>
 
