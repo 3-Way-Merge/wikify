@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from config.exceptions import ServiceUnavailable
-from search_rag import chatbot, es_client
+from search_rag import chatbot, es_client, local_embedding
 
 
 def test_index_body_uses_nori_and_configured_dims(settings):
@@ -199,3 +199,62 @@ def test_score_gate_uses_vector_score_not_rrf_rank(settings):
     assert not chatbot._passes_score_gate(
         [{"score": 0.032, "vector_score": 0.41, "keyword_score": 0.5, "effective_mode": "hybrid"}]
     )
+
+
+def test_index_body_records_local_embedding_model(settings):
+    settings.EMBEDDING_BACKEND = "local"
+
+    meta = es_client.index_body()["mappings"]["_meta"]
+
+    assert meta["embedding_model"] == "qwen3-embedding-0.6b-onnx-int8"
+
+
+def test_ensure_index_rejects_api_meta_when_local_backend(settings):
+    settings.EMBEDDING_BACKEND = "local"
+    es = MagicMock()
+    es.indices.exists.return_value = True
+    es.indices.get_mapping.return_value = {
+        "test_idx": {
+            "mappings": {"_meta": {"embedding_model": "gemini-embedding-2", "embedding_dim": 768}}
+        }
+    }
+
+    with pytest.raises(ServiceUnavailable, match="reindex_wiki"):
+        es_client.ensure_index(client=es, index_name="test_idx")
+
+
+def test_local_embed_query_uses_query_flag_and_documents_do_not(settings, monkeypatch):
+    settings.EMBEDDING_BACKEND = "local"
+    settings.USE_MOCK_LLM = False
+    calls = []
+
+    def fake_embed(texts, **kwargs):
+        calls.append((texts, kwargs))
+        return [[0.1] * 768 for _ in texts]
+
+    monkeypatch.setattr(local_embedding, "embed", fake_embed)
+
+    assert es_client.embed_query("q") == [0.1] * 768
+    assert es_client.embed_documents(["d"]) == [[0.1] * 768]
+    assert calls == [(["q"], {"is_query": True}), (["d"], {})]
+
+
+def test_local_embedding_missing_model_returns_none(settings, monkeypatch):
+    settings.EMBEDDING_BACKEND = "local"
+    settings.USE_MOCK_LLM = False
+    monkeypatch.setattr(local_embedding, "embed", lambda texts, **kwargs: None)
+
+    assert es_client.embed_query("q") is None
+    assert es_client.embed_documents(["d"]) is None
+
+
+def test_local_embedding_is_skipped_in_mock_mode(settings, monkeypatch):
+    settings.EMBEDDING_BACKEND = "local"
+    settings.USE_MOCK_LLM = True
+
+    def fail_embed(*args, **kwargs):
+        raise AssertionError("local_embedding.embed must not be called")
+
+    monkeypatch.setattr(local_embedding, "embed", fail_embed)
+
+    assert es_client.embed_query("q") is None

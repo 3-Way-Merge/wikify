@@ -10,6 +10,7 @@ from elasticsearch import Elasticsearch, helpers
 from langchain.embeddings import init_embeddings
 
 from config.exceptions import ServiceUnavailable
+from search_rag import local_embedding
 from wiki import credentials
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,12 @@ RRF_K = 60
 
 def get_client() -> Elasticsearch:
     return Elasticsearch(settings.ES_URL, request_timeout=10)
+
+
+def _embedding_model() -> str | None:
+    if settings.EMBEDDING_BACKEND == "local":
+        return local_embedding.MODEL_ID
+    return credentials.embedding_model()
 
 
 def index_body() -> dict[str, Any]:
@@ -43,7 +50,7 @@ def index_body() -> dict[str, Any]:
         },
         "mappings": {
             "_meta": {
-                "embedding_model": credentials.embedding_model(),
+                "embedding_model": _embedding_model(),
                 "embedding_dim": settings.EMBEDDING_DIM,
             },
             "properties": {
@@ -88,11 +95,13 @@ def reset_index(client: Elasticsearch | None = None, index_name: str | None = No
 
 
 def embed_documents(texts: list[str]) -> list[list[float]] | None:
-    """설정된 임베딩 모델로 벡터 생성. Mock·임베딩 미설정이면 None, 호출 실패는 그대로 올린다."""
+    """설정된 임베딩 모델로 벡터 생성. Mock·임베딩 미설정·로컬 모델 미다운로드면 None."""
     if not texts:
         return []
     if settings.USE_MOCK_LLM:
         return None
+    if settings.EMBEDDING_BACKEND == "local":
+        return local_embedding.embed(texts)
     config = credentials.embedding_config()
     if config is None:
         return None
@@ -103,9 +112,13 @@ def embed_documents(texts: list[str]) -> list[list[float]] | None:
 
 
 def embed_query(text: str) -> list[float] | None:
-    # shortcut: 질의도 문서용 임베딩 호출을 쓴다(임계값 0.77이 이 기준으로 보정됨),
-    # Run 3에서 질의 전용 방식으로 바꾸고 재보정한다
-    vectors = embed_documents([text])
+    if settings.EMBEDDING_BACKEND == "local" and not settings.USE_MOCK_LLM:
+        # 로컬 Qwen3는 질의에만 instruction prefix를 붙인다
+        vectors = local_embedding.embed([text], is_query=True)
+    else:
+        # shortcut: api 질의는 문서용 임베딩 호출을 쓴다(임계값 0.77이 이 기준으로 보정됨),
+        # 질의 전용 호출로 바꾸면 RAG_SCORE_THRESHOLD_VECTOR를 다시 보정한다
+        vectors = embed_documents([text])
     return vectors[0] if vectors is not None else None
 
 
