@@ -208,6 +208,39 @@ def test_failed_repair_keeps_pages_that_already_passed(demo, monkeypatch):
     assert summary["failed_pages"][0]["error_code"] == "CITATION_VERIFICATION_FAILED"
 
 
+def test_link_flattening_that_creates_a_marker_fails_the_page(demo, monkeypatch):
+    output = _mock_output()
+    output.pages = output.pages[:1]
+    page = output.pages[0]
+    # 마지막 문장 안에 없는 slug 링크를 한 번 더 감싸 두면, 표시제목으로 풀 때 [7]이 생긴다
+    page.body_md = page.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
+    _fake_llm(monkeypatch, output, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert summary["pages_created"] == 0
+    assert summary["failed_pages"] == [
+        {"slug": page.slug, "error_code": "CITATION_VERIFICATION_FAILED"}
+    ]
+    assert not WikiPage.objects.filter(slug=page.slug).exists()
+
+
+def test_link_flattening_failure_does_not_abort_valid_sibling_page(demo, monkeypatch):
+    output = _mock_output()
+    bad, good = output.pages[0], output.pages[1]
+    bad.body_md = bad.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
+    _fake_llm(monkeypatch, output, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert summary["pages_created"] == 1
+    assert summary["failed_pages"] == [
+        {"slug": bad.slug, "error_code": "CITATION_VERIFICATION_FAILED"}
+    ]
+    assert not WikiPage.objects.filter(slug=bad.slug).exists()
+    assert WikiPage.objects.filter(slug=good.slug).exists()
+
+
 def test_same_body_with_different_citation_creates_new_version(demo):
     page = WikiPage.objects.get(slug="rag")
     v1 = current_version(page)

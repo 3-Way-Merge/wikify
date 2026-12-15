@@ -165,7 +165,7 @@ def compact_page(page_id, schema_id=None) -> dict:
     if compiled is None:
         raise CitationVerificationFailed()
 
-    bodies = _final_bodies({page.slug: compiled})
+    bodies = _final_bodies({page.slug: compiled}, {})
     if page.slug not in bodies:
         raise CitationVerificationFailed()
     final_body = bodies[page.slug]

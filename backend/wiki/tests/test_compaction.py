@@ -181,6 +181,36 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
     assert Proposal.objects.count() == before_count
 
 
+def test_compact_rejects_link_flattening_that_creates_unverified_marker(
+    demo, monkeypatch, settings
+):
+    settings.USE_MOCK_LLM = False
+    page = WikiPage.objects.get(pk=RAG_ID)
+    chunk = linked_source_chunks(current_version(page))[0][1][0]
+    flattened = LlmPage(
+        title=page.title,
+        slug=page.slug,
+        change_summary="링크 풀기 마커 오염",
+        body_md="## 개요\n원문 근거 [[[ghost|7]]] 덧붙임.[1]",
+        sentences=[
+            LlmSentence(
+                sentence_id="s1",
+                text="원문 근거 [[[ghost|7]]] 덧붙임.",
+                citations=[
+                    LlmCitation(source_chunk_id=str(chunk.id), quote_text=chunk.body_text[:25])
+                ],
+            )
+        ],
+        category=None,
+    )
+    before_count = Proposal.objects.count()
+    monkeypatch.setattr(llm, "invoke_structured", lambda m, s: LlmCompileResult(pages=[flattened]))
+
+    with pytest.raises(CitationVerificationFailed):
+        compact_page(RAG_ID)
+    assert Proposal.objects.count() == before_count
+
+
 def test_accepting_compaction_creates_version_reindexes_and_resets_counter(
     api, django_capture_on_commit_callbacks, reindex_calls
 ):

@@ -17,7 +17,7 @@ from wiki.errors import CitationVerificationFailed, LlmOutputInvalid
 from wiki.jobs import start_job_once
 from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
 from wiki.sentences import build_sentences
-from wiki.validator.citations import verify_page
+from wiki.validator.citations import uncited_lines, verify_page
 from wiki.versions import create_version, current_version
 
 INVALID = "LLM_OUTPUT_INVALID"
@@ -140,18 +140,35 @@ def check_pages(result: LlmCompileResult, chunk_texts, passed) -> list[tuple]:
     return failed
 
 
-def _final_bodies(passed: dict[str, CompileOutput]) -> dict[str, str]:
-    """기존 위키와 이번 결과 문서의 제목을 찾아 내부 링크(`[[slug|제목]]`)를 삽입한다."""
+def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, str]:
+    """내부 링크를 넣은 최종 본문. 링크를 풀면서 출처 마커가 바뀐 문서는 실패로 뺀다.
+
+    예: 없는 slug 링크 `[[[ghost|7]]]`를 표시제목으로 풀면 검증하지 않은 마커 `[7]`이 생긴다.
+    """
+    keep = dict(passed)
     existing = dict(WikiPage.objects.values_list("slug", "title"))
-    titles = {**{slug: out.title for slug, out in passed.items()}, **existing}
-    return {slug: link_titles(out.body_md, titles, slug) for slug, out in passed.items()}
+    while True:
+        titles = {**{slug: out.title for slug, out in keep.items()}, **existing}
+        bodies = {slug: link_titles(out.body_md, titles, slug) for slug, out in keep.items()}
+        broken = [
+            slug
+            for slug, body in bodies.items()
+            if {s["sentence_id"] for s in build_sentences(body)}
+            != {s.sentence_id for s in keep[slug].sentences}
+            or bool(uncited_lines(body))
+        ]
+        if not broken:
+            return bodies
+        for slug in broken:
+            codes[slug] = UNVERIFIED
+            del keep[slug]
 
 
 def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, codes) -> dict:
     rules = schema.rules_json
     category_names = {c["name"] for c in rules.get("categories", [])}
     created, updated = 0, 0
-    bodies = _final_bodies(passed)
+    bodies = _final_bodies(passed, codes)
     with transaction.atomic():
         locked, new_slugs = {}, set()
         for slug in bodies:
