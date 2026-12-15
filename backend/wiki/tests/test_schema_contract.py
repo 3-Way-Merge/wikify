@@ -110,16 +110,6 @@ SCHEMA = {
         "unique": [],
         "fk": {"wiki_version_id": "wiki_version", "source_chunk_id": "source_chunk"},
     },
-    "wiki_relation": {
-        "columns": {
-            "id": False,
-            "wiki_version_id": False,
-            "target_page_id": False,
-            "relation_type": False,
-        },
-        "unique": [{"wiki_version_id", "target_page_id", "relation_type"}],
-        "fk": {"wiki_version_id": "wiki_version", "target_page_id": "wiki_page"},
-    },
     "proposal": {
         "columns": {
             "id": False,
@@ -145,21 +135,6 @@ SCHEMA = {
             "created_at": False,
         },
         "unique": [],
-        "fk": {},
-    },
-    "llm_credential": {
-        "columns": {
-            "id": False,
-            "provider": False,
-            "api_key_encrypted": True,
-            "key_hint": True,
-            "listed_models": True,
-            "main_model": True,
-            "light_model": True,
-            "created_at": False,
-            "updated_at": False,
-        },
-        "unique": [{"provider"}],
         "fk": {},
     },
     "chat_log": {

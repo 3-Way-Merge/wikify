@@ -1,9 +1,7 @@
-"""F02 · F04 · F06: 원문 목록·청크·관심 토픽 API 테스트 (응답 모양은 api_examples.json 기준)."""
+"""F02 · F04 · F06: 원문 목록·청크·관심 토픽 API 테스트."""
 
 from __future__ import annotations
 
-import json
-import pathlib
 import uuid
 from datetime import UTC, datetime
 
@@ -12,18 +10,54 @@ from rest_framework.test import APIClient
 
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 
-API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
+SOURCE_LIST_KEYS = {
+    "count": None,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "id": None,
+            "topic_id": None,
+            "source_type": None,
+            "external_id": None,
+            "title": None,
+            "original_url": None,
+            "collected_at": None,
+            "latest_version_no": None,
+        }
+    ],
+}
+CHUNK_DETAIL_KEYS = {
+    "id": None,
+    "source_version_id": None,
+    "version_no": None,
+    "version_collected_at": None,
+    "locator": None,
+    "body_text": None,
+    "ordinal": None,
+    "document": {
+        "id": None,
+        "source_type": None,
+        "title": None,
+        "original_url": None,
+        "collected_at": None,
+    },
+}
+TOPIC_KEYS = {
+    "id": None,
+    "keyword": None,
+    "channel": None,
+    "exclude_rules": None,
+    "is_active": None,
+    "created_at": None,
+}
+TOPIC_LIST_KEYS = {"count": None, "next": None, "previous": None, "results": [TOPIC_KEYS]}
 
 
 @pytest.fixture
 def api(db, settings):
     settings.DEV_BYPASS_AUTH = True
     return APIClient()
-
-
-def _example_body(endpoint, status=200):
-    examples = json.loads(API_EXAMPLES.read_text(encoding="utf-8"))[endpoint]["examples"]
-    return next(e for e in examples if e["status"] == status)["body"]
 
 
 def _keys(value):
@@ -63,7 +97,7 @@ def test_source_list_matches_example_and_orders_by_collected_at(api):
 
     assert response.status_code == 200
     body = response.json()
-    assert _keys(body) == _keys(_example_body("GET /api/sources/"))
+    assert _keys(body) == SOURCE_LIST_KEYS
     assert [r["id"] for r in body["results"]] == [str(earlier.id), str(later.id)]
     assert [r["latest_version_no"] for r in body["results"]] == [1, 2]
     assert body["results"][0]["topic_id"] is None
@@ -95,7 +129,7 @@ def test_chunk_detail_matches_example_with_version_collected_at(api):
 
     assert response.status_code == 200
     body = response.json()
-    assert _keys(body) == _keys(_example_body("GET /api/chunks/{chunk_id}/"))
+    assert _keys(body) == CHUNK_DETAIL_KEYS
     assert body["source_version_id"] == str(version.id)
     assert datetime.fromisoformat(body["version_collected_at"]) == version.created_at
     assert body["document"]["collected_at"] == "2026-12-07T09:00:00Z"
@@ -146,11 +180,11 @@ def test_topic_create_and_list_match_examples(api):
     listed = api.get("/api/topics/")
 
     assert first.status_code == 201
-    assert _keys(first.json()) == _keys(_example_body("POST /api/topics/", status=201))
+    assert _keys(first.json()) == TOPIC_KEYS
     assert first.json()["is_active"] is True
     assert second.json()["exclude_rules"] is None
     assert listed.status_code == 200
-    assert _keys(listed.json()) == _keys(_example_body("GET /api/topics/"))
+    assert _keys(listed.json()) == TOPIC_LIST_KEYS
     assert [t["id"] for t in listed.json()["results"]] == [second.json()["id"], first.json()["id"]]
 
 

@@ -1,15 +1,31 @@
-import json
-import pathlib
-
 import pytest
 from django.core.management import call_command
 from rest_framework.test import APIClient
 
 from wiki.models import WikiPage, WikiVersion
 
-API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 RAG_ID = "00000006-0000-4000-8000-000000000001"
 UNKNOWN_ID = "00000006-0000-4000-8000-000000000099"
+VERSION_KEYS = {
+    "id",
+    "version_no",
+    "body_md",
+    "change_summary",
+    "author_type",
+    "created_at",
+    "sources",
+}
+DETAIL_KEYS = {
+    "id",
+    "slug",
+    "title",
+    "current_version_no",
+    "user_edited",
+    "versions_since_compaction",
+    "needs_compaction",
+    "updated_at",
+    "version",
+}
 
 
 @pytest.fixture
@@ -17,10 +33,6 @@ def api(db, settings):
     settings.DEV_BYPASS_AUTH = True
     call_command("loaddata", "demo", verbosity=0)
     return APIClient()
-
-
-def _example(endpoint):
-    return json.loads(API_EXAMPLES.read_text(encoding="utf-8"))[endpoint]["examples"][0]
 
 
 def _edit(api, base, text):
@@ -34,9 +46,8 @@ def test_versions_are_listed_newest_first_with_contract_keys(api):
 
     body = api.get(f"/api/wiki/pages/{RAG_ID}/versions/").json()
 
-    expected = _example("GET /api/wiki/pages/{page_id}/versions/")["body"]
-    assert set(body) == set(expected)
-    assert set(body["results"][0]) == set(expected["results"][0])
+    assert set(body) == {"count", "next", "previous", "results"}
+    assert set(body["results"][0]) == VERSION_KEYS
     assert [v["version_no"] for v in body["results"]] == [2, 1]
 
 
@@ -57,12 +68,12 @@ def test_rollback_copies_old_version_as_new_one(
 
     data = response.json()
     assert response.status_code == 200
-    assert set(data) == set(_example("POST /api/wiki/pages/{page_id}/rollback/")["body"])
+    assert set(data) == DETAIL_KEYS
     assert data["current_version_no"] == 3 and data["user_edited"] is False
     assert data["version"]["author_type"] == "rollback"
     assert data["version"]["change_summary"] == "버전 1로 되돌리기"
     assert data["version"]["body_md"] == v1.body_md
-    assert [s["citations"] for s in data["version"]["sentences"]][0]
+    assert next(s["citations"] for s in data["version"]["sentences"])
     assert WikiVersion.objects.get(wiki_page_id=RAG_ID, version_no=2).body_md == v2_body
     assert reindex_calls == [RAG_ID]
 

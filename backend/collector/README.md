@@ -20,12 +20,11 @@
 - 설정: `.env`에 `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `AUTH_ALLOWED_EMAILS`, `VITE_GOOGLE_OAUTH_CLIENT_ID`(앞 ID와 같은 값)를 적습니다. Google Cloud 콘솔 절차는 `.env.example`의 주석에 있습니다. 실제 Google로 끝까지 로그인해 본 적은 아직 없습니다(테스트는 Google 응답을 가짜로 바꿔 확인).
 - `DEV_BYPASS_AUTH=true`면 지금처럼 `demo@local`로 통과합니다. `DJANGO_DEBUG=false`인데 켜져 있으면 서버가 기동하지 않습니다(`config/settings.py`). 그래서 운영 서버에서는 "데모 모드로 들어가기"를 쓸 수 없고 Google 로그인만 됩니다.
 
-## 3. 남은 일 (최수빈)
+## 3. 남은 일 (2026-12-15 기준)
 
-1. T22: `POST /api/internal/topics/collect/`와 토픽 자동 수집(arXiv·RSS). `backend/dags/topic_collect_dag.py`가 이 경로를 부르지만 아직 없어서 404입니다. 토픽 등록·목록 화면(S08)은 동작합니다.
-2. T19: Notion 증분 수집(`last_edited`)·이미지 재조회
-3. T20: 운영 compose(backend·airflow·nginx HTTPS, Nori ES 이미지). 운영 도메인을 Google 콘솔의 승인된 원본·리디렉션 URI에 추가합니다.
-4. `news` 채널: 모델 선택지에는 있지만 쓸 수 있는 소스가 정해지지 않았습니다(DR19). 팀이 빼기로 하면 모델 선택지·serializer·화면 select를 함께 바꿉니다.
+1. `POST /api/internal/topics/collect/`와 토픽 자동 수집(arXiv·RSS). 기존 `backend/dags/`(Airflow)는 로컬 단순화(Option C) 과정에서 제거했으며, 토픽 수집 실행은 추후 백엔드 서비스·내부 엔드포인트로 연결 예정. 토픽 등록·목록 화면(S08)은 동작합니다.
+2. Notion 증분 수집(`last_edited`)·이미지 재조회.
+3. `news` 채널: 모델 선택지에는 있지만 쓸 수 있는 소스가 정해지지 않았습니다. 팀이 빼기로 하면 모델 선택지·serializer·화면 select를 함께 바꿉니다.
 
 ## 4. 테스트
 

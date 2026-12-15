@@ -71,13 +71,13 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
     # .env.example 값은 저장소 루트 기준이라 backend/에서 실행해도 같은 곳이어야 한다
     monkeypatch.delenv("LOCAL_MEDIA_ROOT", raising=False)
     s = _fresh_settings(monkeypatch)
-    assert s.LOCAL_MEDIA_ROOT == str(s.BASE_DIR / "media")
+    assert str(s.BASE_DIR / "media") == s.LOCAL_MEDIA_ROOT
     absolute = _fresh_settings(monkeypatch, LOCAL_MEDIA_ROOT="/app/media")
     assert absolute.LOCAL_MEDIA_ROOT == "/app/media"
 
 
 KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "LLM_LIGHT_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
-KEY_VARS += ["LLM_SUBSCRIPTION_CLIS", "DEV_BYPASS_AUTH"]
+KEY_VARS += ["DEV_BYPASS_AUTH"]
 
 
 def _fresh_settings(monkeypatch, **env):
@@ -108,9 +108,3 @@ def test_server_llm_config_is_one_key(monkeypatch):
     removed = ["LLM_PROVIDER", "LLM_BASE_URL", "EMBEDDING_PROVIDER"]
     removed += ["EMBEDDING_API_KEY", "EMBEDDING_BASE_URL"]
     assert [name for name in removed if hasattr(s, name)] == []
-
-
-def test_subscription_clis_are_off_unless_the_operator_lists_them(monkeypatch):
-    assert _fresh_settings(monkeypatch).LLM_SUBSCRIPTION_CLIS == []
-    s = _fresh_settings(monkeypatch, LLM_SUBSCRIPTION_CLIS=" claude_cli , codex_cli ,")
-    assert s.LLM_SUBSCRIPTION_CLIS == ["claude_cli", "codex_cli"]

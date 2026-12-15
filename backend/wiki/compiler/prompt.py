@@ -1,6 +1,8 @@
-"""컴파일 프롬프트. 스키마 규칙(docs/SPEC.md §8.3)과 출처 마커 규약(§8.1)을 LLM에 전달한다."""
+"""컴파일·Dreaming·Compaction 프롬프트 (docs/SPEC.md §8.1·§8.2·§8.3)."""
 
 import json
+
+from wiki.sentences import split_sections
 
 SYSTEM = """너는 원문 노트를 개념별 위키 문서로 정리하는 편집자다.
 아래 규칙을 지켜 pages 목록으로 답한다.
@@ -17,7 +19,6 @@ SYSTEM = """너는 원문 노트를 개념별 위키 문서로 정리하는 편�
   기존 문서와 같은 개념이면 그 slug를 그대로 쓰고, 기존 본문을 바탕으로 새 내용을 더해 다시 쓴다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
 - category는 스키마 categories의 name 중 하나이거나 null이다.
-- relations는 스키마 relation_types의 criteria에 맞는 관계만 {target_slug, relation_type}로 넣는다.
 - preserve_questions가 true면 원문의 미해소 질문도 출처 마커를 달아 본문에 남긴다."""
 
 
@@ -67,18 +68,116 @@ DREAMING_SYSTEM = """너는 기존 위키를 새 원문으로 갱신하는 편�
   출처 마커 [n]과 sentences s{n}은 1:1이고, 마커는 `]` 바로 뒤에 쓰지 않는다."""
 
 
-def build_dreaming_messages(rules: dict, document, chunks, candidates, pages):
+def _format_dreaming_candidate(page, version, matched: list[str] | None, max_chars: int) -> str:
+    """후보 문서를 중복 없이 섹션·문장 목록 단일 표현으로 만든다.
+
+    문서가 `max_chars`를 넘으면 전체 소제목 목차와 매칭된 섹션(없으면 앞쪽 섹션)만 넣어
+    방대한 문서에서도 Dreaming 입력 토큰이 폭증하지 않게 한다.
+    """
+    sections = split_sections(version.body_md)
+    if not sections:
+        lines = "\n".join(f"{s['sentence_id']}: {s['text']}" for s in version.sentences_json)
+        return f"## 후보 문서: {page.slug} | {page.title}\n{lines}"
+
+    titles = [title for title, _ in sections if title]
+    header = f"## 후보 문서: {page.slug} | {page.title}"
+    if titles:
+        header += "\n목차: " + ", ".join(titles)
+
+    rendered = []
+    for title, items in sections:
+        block = f"### {title}\n" if title else ""
+        block += "\n".join(f"{sid}: {text}" for sid, text in items)
+        rendered.append((title, block.strip()))
+
+    if len(version.body_md) <= max_chars:
+        body = "\n\n".join(block for _, block in rendered if block)
+        return f"{header}\n{body}"
+
+    wanted = {" ".join(t.split()).lower() for t in (matched or []) if t}
+    picked: list[str] = []
+    used = 0
+    # 1순위: search_wiki가 매칭한 소제목 구간
+    for title, block in rendered:
+        norm = " ".join((title or "").split()).lower()
+        if wanted and norm in wanted and block:
+            picked.append(block)
+            used += len(block)
+    # 매칭 소제목이 없거나 아직 여유가 있으면 앞쪽 섹션으로 보충
+    if not picked:
+        for _, block in rendered:
+            if not block:
+                continue
+            if picked and used + len(block) > max_chars:
+                break
+            picked.append(block)
+            used += len(block)
+    omitted = len(rendered) - len(picked)
+    if omitted > 0:
+        picked.append(f"(그 외 {omitted}개 섹션은 길이 제한으로 생략됨)")
+    return f"{header}\n" + "\n\n".join(picked)
+
+
+def build_dreaming_messages(
+    rules: dict,
+    document,
+    chunks,
+    candidates,
+    pages,
+    matched_sections: dict[str, list[str]] | None = None,
+    max_candidate_chars: int = 2000,
+):
     """`candidates`는 (WikiPage, 현재 WikiVersion) 목록, `pages`는 전체 WikiPage 목록이다."""
     parts = [
         "## 새 문서용 스키마 규칙\n" + json.dumps(rules, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
         + ("\n".join(f"{p.slug} | {p.title}" for p in pages) or "(없음)"),
     ]
+    matched_sections = matched_sections or {}
     for page, version in candidates:
-        lines = "\n".join(f"{s['sentence_id']}: {s['text']}" for s in version.sentences_json)
         parts.append(
-            f"## 후보 문서: {page.slug} | {page.title}\n{version.body_md}\n\n문장 목록:\n{lines}"
+            _format_dreaming_candidate(
+                page, version, matched_sections.get(str(page.pk)), max_candidate_chars
+            )
         )
     chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
     parts.append(f"## 새 원문: {document.title}\n{chunk_lines}")
     return [("system", DREAMING_SYSTEM), ("human", "\n\n".join(parts))]
+
+
+COMPACT_SYSTEM = """너는 패치가 누적된 위키 문서 하나를 연결된 원문 청크로 다시 정리하는 편집자다.
+아래 규칙을 지켜 pages 목록에 대상 문서 1개만 담아 답한다.
+- 대상 문서의 slug는 기존 slug를 그대로 유지하고, title도 기존 제목을 유지한다.
+- body_md는 스키마 sections를 순서대로 H2(`## `) 소제목으로 써서 중복·파편화된 문장을
+  논리적으로 통합·재구성한다. 근거가 없는 소제목은 생략한다.
+- 기존 위키 본문의 핵심 논점과 편집 내용은 연결된 원문 청크에서 근거를 찾을 수 있는
+  범위 안에서 최대한 보존한다.
+- 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
+  소제목이 아닌 줄은 모두 마커로 끝난다.
+- 마커 [n]마다 sentences에 sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을,
+  citations에는 근거를 넣는다.
+- 마커는 `]` 바로 뒤에 쓰지 않는다([1][2]나 [[slug]][1] 금지).
+- source_chunk_id는 아래 연결된 원문 청크 id 중 하나만 쓴다. quote_text는 그 청크 본문에서
+  10자 이상을 글자 그대로 복사한다. 원문에 없는 내용은 쓰지 않는다.
+- 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
+- category는 스키마 categories의 name 중 하나이거나 null이다."""
+
+COMPACT_REPAIR = (
+    "아래 문서 다듬기(Compaction) 결과가 출처 또는 형식 검증에 실패했다. "
+    "오류를 고쳐 같은 slug의 문서 1개만 다시 출력하라."
+)
+
+
+def build_compaction_messages(rules: dict, page, current, sources, pages):
+    """문서 다듬기(Compaction)용 프롬프트: 현재 위키 본문과 연결된 원문 청크만 전달한다."""
+    parts = [
+        "## 스키마 규칙\n" + json.dumps(rules, ensure_ascii=False),
+        "## 기존 위키 문서 (slug | 제목)\n"
+        + ("\n".join(f"{p.slug} | {p.title}" for p in pages) or "(없음)"),
+        f"## 재구성 대상 문서: {page.slug} | {page.title} (현재 버전 {current.version_no})\n"
+        f"{current.body_md}",
+    ]
+    for document, chunks in sources:
+        chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
+        parts.append(f"## 연결된 원문: {document.title}\n{chunk_lines}")
+    return [("system", COMPACT_SYSTEM), ("human", "\n\n".join(parts))]

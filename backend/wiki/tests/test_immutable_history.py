@@ -2,16 +2,12 @@ import pytest
 from django.core.management import call_command
 from django.db import transaction
 
-from wiki.models import WikiCitation, WikiPage, WikiRelation, WikiVersion
+from wiki.models import WikiCitation, WikiVersion
 
 
 @pytest.fixture
 def history(db):
     call_command("loaddata", "demo", verbosity=0)
-    # demo에는 관계 행이 없어 하나 만든다
-    version = WikiVersion.objects.order_by("id").first()
-    target = WikiPage.objects.exclude(pk=version.wiki_page_id).order_by("id").first()
-    WikiRelation.objects.create(wiki_version=version, target_page=target, relation_type="broader")
 
 
 @pytest.mark.parametrize(
@@ -19,7 +15,6 @@ def history(db):
     [
         (WikiVersion, "change_summary"),
         (WikiCitation, "quote_text"),
-        (WikiRelation, "relation_type"),
     ],
 )
 def test_history_rows_reject_bulk_update_and_delete(history, model, field):

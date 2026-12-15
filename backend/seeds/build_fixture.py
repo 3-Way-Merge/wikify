@@ -20,7 +20,7 @@ SCHEMAS_PATH = SEEDS_DIR / "schemas.json"
 DEFAULT_OUTPUT_PATH = SEEDS_DIR / "demo.json"
 DREAMING_OUTPUT_PATH = SEEDS_DIR / "dreaming.json"
 SOURCES_ONLY_OUTPUT_PATH = SEEDS_DIR / "demo_sources.json"
-WIKI_MODELS = {"wiki.wikipage", "wiki.wikiversion", "wiki.wikicitation", "wiki.wikirelation"}
+WIKI_MODELS = {"wiki.wikipage", "wiki.wikiversion", "wiki.wikicitation"}
 # 토픽 수집 DAG가 도는 시각(UTC 17:00 = KST 02:00). 그날 밤 Dreaming(KST 03:00)의 입력이 된다
 DREAMING_COLLECTED_AT = "2026-12-07T17:00:00Z"
 

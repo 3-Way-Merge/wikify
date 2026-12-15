@@ -1,0 +1,144 @@
+name: CD Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release version tag (defaults to short SHA if empty)"
+        required: false
+        type: string
+      publish_release:
+        description: "Publish GitHub Release and push GHCR image"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish-es-image:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare image metadata
+        id: meta
+        env:
+          RAW_OWNER: ${{ github.repository_owner }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          owner=$(printf '%s' "$RAW_OWNER" | tr '[:upper:]' '[:lower:]')
+          version=${INPUT_TAG:-$REF_NAME}
+          if [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+            version="sha-$(git rev-parse --short HEAD)"
+          fi
+          echo "image=ghcr.io/${owner}/wikify-es-nori" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [ "$IS_TAG" = "true" ]; then
+            echo "tags=ghcr.io/${owner}/wikify-es-nori:${version},ghcr.io/${owner}/wikify-es-nori:latest" >> "$GITHUB_OUTPUT"
+          else
+            echo "tags=ghcr.io/${owner}/wikify-es-nori:${version}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push ES Nori image
+        uses: docker/build-push-action@v6
+        with:
+          context: infra/docker
+          file: infra/docker/elasticsearch.Dockerfile
+          push: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  package-release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Create release archive and checksums
+        id: pkg
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          version=${INPUT_TAG:-$REF_NAME}
+          if [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+            version="sha-$(git rev-parse --short HEAD)"
+          fi
+          mkdir -p dist-release
+          tar -czf "dist-release/wikify-${version}.tar.gz" \
+            --exclude='backend/.venv' \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='backend/media' \
+            frontend/dist \
+            backend \
+            infra/docker-compose.yml \
+            infra/docker/elasticsearch.Dockerfile \
+            .env.example \
+            README.md
+          (cd dist-release && sha256sum "wikify-${version}.tar.gz" > SHA256SUMS.txt)
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wikify-release-bundle
+          path: dist-release/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist-release/* --clobber
+          else
+            gh release create "$VERSION" dist-release/* --title "Wikify $VERSION" --generate-notes
+          fi
+
+  # Future M5 (Option A Desktop Packaging): add a parallel `desktop-build` job
+  # (`needs: ci`, matrix: macos-latest / windows-latest / ubuntu-latest) here to
+  # package Tauri v2 + Django sidecar installers (.dmg, .msi, .AppImage).

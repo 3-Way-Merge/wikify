@@ -11,8 +11,18 @@ import {
   watch,
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
-import { BookMarked, ChevronRight, History, Library, PenLine, Quote, Save } from "lucide-vue-next";
-import { api, ApiError, errorText } from "@/api/client";
+import {
+  BookMarked,
+  ChevronRight,
+  History,
+  Library,
+  PenLine,
+  Quote,
+  RefreshCw,
+  Save,
+  Sparkles,
+} from "lucide-vue-next";
+import { api, ApiError, errorText, waitForJob } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
 import cover from "@/assets/cover-book.jpg";
@@ -65,6 +75,10 @@ async function open(slug) {
     }
     const data = await api(`/wiki/pages/${meta.id}/`);
     if (currentSlug() !== slug) return; // 기다리는 사이 다른 문서로 옮겼다
+    if (editing.value) {
+      pendingReloadAfterEdit = true;
+      return;
+    }
     show(data);
     const first = data.version.sentences[0];
     selected.value = first ? Number(first.sentence_id.slice(1)) : null;
@@ -82,6 +96,7 @@ function show(data) {
   page.value = data;
   bodies[data.slug] = data.version.body_md;
   problem.value = "";
+  pendingReloadAfterEdit = false;
 }
 
 function scrollToSection() {
@@ -115,20 +130,116 @@ function onChatCitation({ wiki_page_id, section_title }) {
 
 // FR-11 직접 편집
 const editing = ref(false);
+const editBaseVersion = ref(null);
+const editBaseBody = ref("");
 const draft = ref("");
 const editorKey = ref(0);
 const saving = ref(false);
 const conflict = ref(null); // 409 VERSION_CONFLICT의 detail
 const saveError = ref("");
 const notice = ref("");
-const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
+const noticeProposalLink = ref(false);
+const compacting = ref(false);
+const dreaming = ref(false);
+const briefingKey = ref(0);
+let compactTimer = null;
+let dreamController = null;
+let pendingReloadAfterEdit = false;
+const dirty = computed(() => editing.value && draft.value !== editBaseBody.value);
+
+function stopCompactPoll() {
+  if (compactTimer) {
+    clearTimeout(compactTimer);
+    compactTimer = null;
+  }
+}
+
+async function runDreamingNow() {
+  if (dreaming.value) return;
+  dreaming.value = true;
+  saveError.value = "";
+  notice.value = "";
+  noticeProposalLink.value = false;
+  dreamController = new AbortController();
+  try {
+    const { job_id: jobId } = await api("/wiki/dreaming/run/", { method: "POST", body: {} });
+    const job = await waitForJob(jobId, () => {}, dreamController.signal);
+    if (job.status === "succeeded") {
+      const s = job.result_summary || {};
+      const read = s.sources_read ?? 0;
+      const updated = (s.pages_updated ?? 0) + (s.pages_created ?? 0);
+      const proposals = s.proposals_created ?? 0;
+      notice.value = `Dreaming 완료: 원문 ${read}건 처리, 위키 ${updated}건 반영, 제안 ${proposals}건`;
+      noticeProposalLink.value = proposals > 0;
+      await pages.load();
+      briefingKey.value += 1;
+      if (editing.value) {
+        pendingReloadAfterEdit = true;
+      } else if (currentSlug()) {
+        await open(currentSlug());
+      }
+    } else {
+      saveError.value = job.error_message || "Dreaming 실행에 실패했습니다.";
+    }
+  } catch (e) {
+    if (e?.name !== "AbortError") saveError.value = errorText(e);
+  } finally {
+    dreaming.value = false;
+    dreamController = null;
+  }
+}
+
+async function startCompaction() {
+  if (!pageReady.value || compacting.value) return;
+  compacting.value = true;
+  saveError.value = "";
+  notice.value = "";
+  noticeProposalLink.value = false;
+  const pageId = page.value.id;
+  try {
+    const { job_id: jobId } = await api(`/wiki/pages/${pageId}/compact/`, {
+      method: "POST",
+      body: {},
+    });
+    const poll = async () => {
+      try {
+        const job = await api(`/jobs/${jobId}/`);
+        if (job.status === "queued" || job.status === "running") {
+          compactTimer = setTimeout(poll, 1000);
+          return;
+        }
+        compacting.value = false;
+        if (job.status === "succeeded") {
+          if (job.result_summary?.unchanged) {
+            notice.value = "현재 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.";
+          } else {
+            notice.value = "문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.";
+            noticeProposalLink.value = true;
+          }
+          pages.load().catch(() => {});
+        } else {
+          saveError.value = job.error_message || "문서 다듬기에 실패했습니다.";
+        }
+      } catch (e) {
+        compacting.value = false;
+        saveError.value = errorText(e);
+      }
+    };
+    await poll();
+  } catch (e) {
+    compacting.value = false;
+    saveError.value = errorText(e);
+  }
+}
 
 // 다음 문서를 불러오는 동안에는 화면의 page가 아직 이전 문서다
 const pageReady = computed(() => !!page.value && page.value.slug === currentSlug());
 
 function startEdit() {
   if (!pageReady.value) return;
-  draft.value = page.value.version.body_md;
+  editBaseVersion.value = page.value.current_version_no;
+  editBaseBody.value = page.value.version.body_md;
+  draft.value = editBaseBody.value;
   conflict.value = null;
   saveError.value = notice.value = "";
   editing.value = true;
@@ -136,10 +247,14 @@ function startEdit() {
 
 function cancelEdit() {
   if (dirty.value && !window.confirm("저장하지 않은 변경 사항을 버릴까요?")) return;
+  const shouldReload = Boolean(conflict.value || pendingReloadAfterEdit);
   editing.value = false;
-  // 409 뒤라면 화면의 버전은 이미 다른 저장에 밀린 옛 버전이다
-  if (conflict.value) {
-    conflict.value = null;
+  editBaseVersion.value = null;
+  editBaseBody.value = "";
+  conflict.value = null;
+  pendingReloadAfterEdit = false;
+  // 409 또는 편집 중 Dreaming 완료 뒤라면 화면의 버전은 이미 다른 저장에 밀린 옛 버전이다
+  if (shouldReload && currentSlug()) {
     open(currentSlug());
   }
 }
@@ -152,7 +267,7 @@ async function save() {
     const data = await api(`/wiki/pages/${page.value.id}/`, {
       method: "PUT",
       body: {
-        base_version_no: page.value.current_version_no,
+        base_version_no: editBaseVersion.value,
         body_md: draft.value,
         change_summary: "직접 편집",
       },
@@ -160,6 +275,8 @@ async function save() {
     pages.load().catch(() => {});
     if (data.slug !== currentSlug()) return; // 저장하는 사이 다른 문서로 옮겼다
     show(data);
+    editBaseVersion.value = null;
+    editBaseBody.value = "";
     editing.value = false;
     conflict.value = null;
     notice.value = `저장했습니다 (버전 ${data.current_version_no}).`;
@@ -179,7 +296,9 @@ async function loadLatest() {
     const data = await api(`/wiki/pages/${page.value.id}/`);
     if (data.slug !== currentSlug()) return;
     show(data);
-    draft.value = page.value.version.body_md;
+    editBaseVersion.value = data.current_version_no;
+    editBaseBody.value = data.version.body_md;
+    draft.value = data.version.body_md;
     conflict.value = null;
     editorKey.value += 1;
   } catch (e) {
@@ -195,7 +314,17 @@ onBeforeRouteUpdate((to, from) => {
   if (to.params.slug === from.params.slug) return;
   if (!confirmLeave()) return false;
   editing.value = false;
+  editBaseVersion.value = null;
+  editBaseBody.value = "";
+  conflict.value = null;
+  pendingReloadAfterEdit = false;
   notice.value = "";
+  noticeProposalLink.value = false;
+  saveError.value = "";
+  stopCompactPoll();
+  dreamController?.abort();
+  compacting.value = false;
+  dreaming.value = false;
 });
 
 function onBeforeUnload(e) {
@@ -204,7 +333,11 @@ function onBeforeUnload(e) {
   e.returnValue = "";
 }
 onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
-onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => {
+  stopCompactPoll();
+  dreamController?.abort();
+  window.removeEventListener("beforeunload", onBeforeUnload);
+});
 </script>
 
 <template>
@@ -233,22 +366,40 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           <Save :size="16" aria-hidden="true" />{{ saving ? "저장 중" : "저장" }}
         </button>
       </template>
-      <template v-else-if="pageReady">
-        <RouterLink
-          class="subtle history-link"
-          :to="{ name: 'history', params: { slug: page.slug } }"
-        >
-          <History :size="16" aria-hidden="true" />버전 기록
-        </RouterLink>
-        <button type="button" class="primary" @click="startEdit">
-          <PenLine :size="16" aria-hidden="true" />문서 편집
+      <template v-else>
+        <button type="button" class="subtle" :disabled="dreaming" @click="runDreamingNow">
+          <RefreshCw :size="16" :class="{ spin: dreaming }" aria-hidden="true" />{{
+            dreaming ? "Dreaming 중…" : "Dreaming 실행"
+          }}
         </button>
+        <template v-if="pageReady">
+          <button
+            type="button"
+            class="subtle compact-btn"
+            :class="{ recommended: page.needs_compaction }"
+            :disabled="compacting"
+            @click="startCompaction"
+          >
+            <Sparkles :size="16" aria-hidden="true" />{{
+              compacting ? "다듬는 중…" : page.needs_compaction ? "문서 다듬기 권장" : "문서 다듬기"
+            }}
+          </button>
+          <RouterLink
+            class="subtle history-link"
+            :to="{ name: 'history', params: { slug: page.slug } }"
+          >
+            <History :size="16" aria-hidden="true" />버전 기록
+          </RouterLink>
+          <button type="button" class="primary" @click="startEdit">
+            <PenLine :size="16" aria-hidden="true" />문서 편집
+          </button>
+        </template>
       </template>
     </template>
 
     <div class="pages">
       <main class="reader">
-        <BriefingCard @open-page="openPage" />
+        <BriefingCard :key="briefingKey" @open-page="openPage" />
         <template v-if="page">
           <div class="cover">
             <div class="cover-title">
@@ -263,8 +414,16 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
             <span v-if="page.user_edited"
               ><PenLine :size="14" aria-hidden="true" />직접 편집됨</span
             >
+            <span v-if="page.needs_compaction" class="compact-badge">
+              <Sparkles :size="14" aria-hidden="true" />패치 {{ page.versions_since_compaction }}회
+              누적 · 다듬기 권장
+            </span>
           </div>
-          <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+          <p v-if="notice" class="notice" role="status">
+            {{ notice }}
+            <RouterLink v-if="noticeProposalLink" to="/proposals">제안 검수 열기</RouterLink>
+          </p>
+          <p v-if="!editing && saveError" class="save-error" role="alert">{{ saveError }}</p>
 
           <template v-if="editing">
             <div class="edit-state" role="status">
@@ -327,6 +486,14 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
 }
 .history-link:hover {
   background: var(--blue-wash);
+}
+.compact-btn.recommended {
+  color: var(--blue);
+  background: var(--blue-wash);
+}
+.compact-badge {
+  color: var(--blue);
+  font-weight: 600;
 }
 .primary:disabled {
   opacity: 0.55;

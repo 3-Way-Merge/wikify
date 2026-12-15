@@ -54,14 +54,37 @@ def answer_question(question: str, retrieval_mode: str) -> ChatLog:
 
 
 def _passes_score_gate(hits: list[dict]) -> bool:
-    # shortcut: 임베딩이 없어 search_wiki가 모든 모드를 BM25로 계산하므로 keyword 임계값만 본다.
-    # T16에서 vector·hybrid가 cosine 점수를 내면 RAG_SCORE_THRESHOLD_VECTOR로 판정한다(§7.3)
-    threshold = settings.RAG_SCORE_THRESHOLD_KEYWORD
-    if threshold is None:
-        # 명세대로 모두 보류하지만, 예전 .env에 빈 값이 남은 설정 누락과 구별되게 남긴다
-        logger.warning("RAG_SCORE_THRESHOLD_KEYWORD is not set; every question is held")
+    """검색 모드별 1차 보류 관문 (ADR 0001 §6.1).
+
+    RRF 순위 점수는 임계값으로 쓸 수 없으므로, keyword(또는 DB 폴백)는 BM25 점수,
+    vector·hybrid는 raw cosine 유사도 점수(또는 강한 BM25 일치)로 판정한다.
+    """
+    if not hits:
         return False
-    return bool(hits) and hits[0]["score"] >= threshold
+    first = hits[0]
+    effective = first.get("effective_mode")
+    # DB 폴백이나 임베딩 불가 폴백은 keyword 점수로 판정한다
+    if effective is None or effective == "keyword":
+        threshold = settings.RAG_SCORE_THRESHOLD_KEYWORD
+        if threshold is None:
+            logger.warning("RAG_SCORE_THRESHOLD_KEYWORD is not set; every question is held")
+            return False
+        score = first.get("keyword_score")
+        return (score if score is not None else first["score"]) >= threshold
+
+    vec_threshold = settings.RAG_SCORE_THRESHOLD_VECTOR
+    if vec_threshold is None:
+        logger.warning("RAG_SCORE_THRESHOLD_VECTOR is not set; vector/hybrid questions are held")
+        return False
+    best_vec = max((h.get("vector_score") or 0.0) for h in hits[:3])
+    if best_vec >= vec_threshold:
+        return True
+    # hybrid에서 고유 용어·수치 질의가 BM25만 강하게 맞은 경우도 2차 LLM 관문으로 넘긴다
+    kw_threshold = settings.RAG_SCORE_THRESHOLD_KEYWORD
+    if effective == "hybrid" and kw_threshold is not None:
+        best_kw = max((h.get("keyword_score") or 0.0) for h in hits[:3])
+        return best_kw >= kw_threshold * 1.5
+    return False
 
 
 def _generate(question: str, evidence: list[dict]) -> LlmChatAnswer:

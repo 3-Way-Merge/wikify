@@ -31,7 +31,8 @@ def test_sections_keep_code_in_titles_and_content():
     assert "x = arr[0]" in sections[0]["content"] and "[1]" not in sections[0]["content"]
 
 
-def test_search_returns_cited_sections_in_score_order(db):
+def test_search_returns_cited_sections_in_score_order(db, settings):
+    settings.SEARCH_BACKEND = "db"
     call_command("loaddata", "demo", verbosity=0)
 
     hits = search_wiki("BM25 장점", top_k=3)
@@ -43,7 +44,8 @@ def test_search_returns_cited_sections_in_score_order(db):
     assert citation["source_chunk_id"] and citation["quote_text"] and citation["collected_at"]
 
 
-def test_search_returns_nothing_for_unrelated_question(db):
+def test_search_returns_nothing_for_unrelated_question(db, settings):
+    settings.SEARCH_BACKEND = "db"
     call_command("loaddata", "demo", verbosity=0)
 
     assert search_wiki("성수동 카페 영업시간은?") == []

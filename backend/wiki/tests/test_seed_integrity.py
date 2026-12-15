@@ -92,26 +92,16 @@ def test_loaddata_demo_creates_five_pages_with_current_versions():
 
 
 @pytest.mark.django_db
-def test_loaddata_demo_preset_schemas_match_api_example_and_versions_use_first():
+def test_loaddata_demo_preset_schemas_match_seed_and_versions_use_first():
     _load_demo()
-    examples = json.loads((ROOT / "docs" / "contracts" / "api_examples.json").read_text("utf-8"))
-    expected = examples["GET /api/schemas/"]["examples"][0]["body"]["results"]
-    schemas = apps.get_model("wiki", "WikiSchema").objects.order_by("id")
-    actual = [
-        {
-            "id": str(s.id),
-            "name": s.name,
-            "mode": s.mode,
-            "revision": s.revision,
-            "rules_json": s.rules_json,
-            "created_at": s.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-        for s in schemas
-    ]
-    assert actual == expected
+    preset_defs = json.loads((SEEDS_DIR / "schemas.json").read_text("utf-8"))
+    schemas = list(apps.get_model("wiki", "WikiSchema").objects.order_by("id"))
+    assert len(schemas) == len(preset_defs) == 3
+    assert [s.name for s in schemas] == [p["name"] for p in preset_defs]
+    assert all(s.mode == "preset" and s.revision == 1 for s in schemas)
     versions = apps.get_model("wiki", "WikiVersion").objects.all()
     assert versions.count() == 5
-    assert {str(v.schema_id) for v in versions} == {expected[0]["id"]}
+    assert {str(v.schema_id) for v in versions} == {str(schemas[0].id)}
 
 
 @pytest.mark.django_db

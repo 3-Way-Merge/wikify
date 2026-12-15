@@ -20,11 +20,6 @@ class CompiledSentence(BaseModel):
     citations: list[CompiledCitation] = Field(min_length=1)
 
 
-class CompiledRelation(BaseModel):
-    target_slug: str
-    relation_type: str
-
-
 class CompileOutput(BaseModel):
     title: str
     slug: str = Field(pattern=SLUG_PATTERN)
@@ -32,7 +27,6 @@ class CompileOutput(BaseModel):
     body_md: str
     sentences: list[CompiledSentence]
     category: str | None = None
-    relations: list[CompiledRelation] = []
     metadata: dict[str, Any] = {}
 
 
@@ -57,7 +51,6 @@ class LlmPage(BaseModel):
     body_md: str
     sentences: list[LlmSentence]
     category: str | None
-    relations: list[CompiledRelation]
 
 
 class LlmCompileResult(BaseModel):

@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404
 
 from wiki.errors import ProposalNotPending, VersionConflict
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
+from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
 from wiki.sentences import (
     append_sentence,
     build_sentences,
@@ -14,7 +15,7 @@ from wiki.sentences import (
     remove_sentence,
     replace_sentence,
 )
-from wiki.versions import create_version, current_version, relations_of
+from wiki.versions import create_version, current_version
 
 STALE_PROPOSAL = "제안의 기준 버전이 최신 위키 버전과 달라 수락할 수 없습니다."
 
@@ -44,7 +45,6 @@ def rollback(page_id, version_no: int) -> WikiPage:
                 (c.sentence_id, str(c.source_chunk_id), c.quote_text)
                 for c in WikiCitation.objects.filter(wiki_version=target)
             ],
-            relations=relations_of(target),
             metadata=target.metadata_json,
             change_summary=f"버전 {version_no}{_ro(version_no)} 되돌리기",
             author_type=WikiVersion.AuthorType.ROLLBACK,
@@ -77,15 +77,27 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
 
 def _accept(proposal: Proposal, page: WikiPage) -> None:
     current = current_version(page)
-    candidate = proposal.candidate_json
+    candidate = parse_candidate(proposal.candidate_json)
+    if isinstance(candidate, CompactionCandidate):
+        _accept_compaction(proposal, page, current, candidate)
+        return
+    _accept_patch(proposal, page, current, candidate)
+
+
+def _accept_patch(
+    proposal: Proposal,
+    page: WikiPage,
+    current: WikiVersion,
+    candidate: SentencePatchCandidate,
+) -> None:
+    op = candidate.op
     texts = {s["sentence_id"]: s["text"] for s in current.sentences_json}
-    op = candidate.get("op", "replace")
-    sid = candidate.get("sentence_id")
+    sid = candidate.sentence_id
     if op != "add":
-        # op 키가 없는 이전 형식은 기존 문장 텍스트로 대상을 찾는다
-        sid = sid or next((k for k, v in texts.items() if v == candidate["before_text"]), None)
+        # sentence_id가 없는 이전 형식은 기존 문장 텍스트로 대상을 찾는다
+        sid = sid or next((k for k, v in texts.items() if v == candidate.before_text), None)
         # 공백까지 그대로 비교한다. 인라인 코드의 공백만 바꾼 직접 편집도 다른 문장이다
-        if sid not in texts or texts[sid] != candidate["before_text"]:
+        if sid not in texts or texts[sid] != candidate.before_text:
             raise VersionConflict(STALE_PROPOSAL)
     citations = [
         (c.sentence_id, str(c.source_chunk_id), c.quote_text)
@@ -95,15 +107,13 @@ def _accept(proposal: Proposal, page: WikiPage) -> None:
     if op == "add":
         n = next_marker_no(current.body_md, texts)
         sid = f"s{n}"
-        body = append_sentence(
-            current.body_md, candidate.get("section_title"), candidate["after_text"], n
-        )
+        body = append_sentence(current.body_md, candidate.section_title, candidate.after_text, n)
     elif op == "replace":
-        body = replace_sentence(current.body_md, int(sid[1:]), candidate["after_text"])
+        body = replace_sentence(current.body_md, int(sid[1:]), candidate.after_text)
     else:
         body = remove_sentence(current.body_md, int(sid[1:]))
     if op != "delete":
-        citations += [(sid, c["source_chunk_id"], c["quote_text"]) for c in candidate["citations"]]
+        citations += [(sid, c.source_chunk_id, c.quote_text) for c in candidate.citations]
     old = {s["sentence_id"]: s for s in current.sentences_json}
     # 제안으로 바뀐 문장은 LLM 문장이라 user_edited=false, 나머지는 이전 값을 지킨다
     sentences = [
@@ -123,10 +133,37 @@ def _accept(proposal: Proposal, page: WikiPage) -> None:
         body_md=body,
         sentences=sentences,
         citations=citations,
-        relations=relations_of(current),
         metadata=current.metadata_json,
-        change_summary=candidate.get("change_summary") or f"제안 수락: {proposal.reason}",
+        change_summary=candidate.change_summary or f"제안 수락: {proposal.reason}",
         author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
+    )
+
+
+def _accept_compaction(
+    proposal: Proposal, page: WikiPage, current: WikiVersion, candidate: CompactionCandidate
+) -> None:
+    """문서 다듬기(Compaction) 제안 수락: 기준 버전 일치 검증 후 전체 본문 새 버전 생성."""
+    if proposal.base_version_id != current.id:
+        raise VersionConflict(STALE_PROPOSAL)
+    body = candidate.after_body_md
+    sentences = build_sentences(body)
+    citations = [
+        (c["sentence_id"], str(c["source_chunk_id"]), c["quote_text"]) for c in candidate.citations
+    ]
+    metadata = {
+        **candidate.metadata,
+        "compacted_version": page.current_version_no + 1,
+    }
+    create_version(
+        page,
+        schema_id=candidate.schema_id or current.schema_id,
+        body_md=body,
+        sentences=sentences,
+        citations=citations,
+        metadata=metadata,
+        change_summary=candidate.change_summary or "문서 다듬기(Compaction) 수락",
+        author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
+        skip_unchanged=False,
     )
 
 

@@ -11,7 +11,6 @@ from rest_framework.test import APIClient
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
 from wiki import llm
-from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
     LlmDreamingOp,
@@ -267,6 +266,12 @@ def test_dreaming_endpoint_starts_once_and_job_is_readable_with_token(db, settin
     assert APIClient().get(f"/api/jobs/{first.json()['job_id']}/").status_code == 401
 
 
+def test_ui_dreaming_endpoint_starts_with_authenticated_user(db, settings):
+    settings.DEV_BYPASS_AUTH = True
+    response = APIClient().post("/api/wiki/dreaming/run/")
+    assert response.status_code == 202 and response.json()["job_type"] == "dreaming"
+
+
 def test_op_text_with_adjacent_markers_is_cleaned_and_bracket_ending_is_rejected():
     chunk_texts = {"c1": "RRF는 순위만으로 두 검색 결과를 결합한다."}
     citation = [LlmCitation(source_chunk_id="c1", quote_text="RRF는 순위만으로 두 검색 결과를")]
@@ -365,24 +370,6 @@ def test_target_sentence_removed_during_llm_call_leaves_source_for_next_run(
 
     assert Proposal.objects.count() == 0
     assert [v.id for v in select_sources()] == [conflict.id]
-
-
-def test_new_page_dropped_by_final_check_leaves_source_for_next_run(demo, monkeypatch, settings):
-    noise = _add_source("05-noise-cafe-review.md")
-    page = mock.compile_result(
-        [(noise.document, list(noise.sourcechunk_set.order_by("ordinal")))], {}
-    )
-    new = page.pages[0]
-    # 마지막 문장 안의 없는 slug 링크를 표시제목으로 풀면 검증하지 않은 마커 [7]이 생긴다
-    new.body_md = new.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
-    result = LlmDreamingResult(relevant=True, updates=[], new_pages=[new])
-    _fake(monkeypatch, settings, {"카페": result})
-
-    with pytest.raises(CitationVerificationFailed):
-        run_dreaming()
-
-    assert not WikiPage.objects.filter(slug=new.slug).exists()
-    assert [v.id for v in select_sources()] == [noise.id]
 
 
 def test_new_pages_use_latest_succeeded_compile_schema_else_concept_preset(demo):

@@ -4,11 +4,11 @@ from langchain_core.exceptions import OutputParserException
 
 from wiki import llm
 from wiki.compiler import mock
-from wiki.compiler.output import CompiledRelation, LlmCompileResult
+from wiki.compiler.output import LlmCompileResult
 from wiki.compiler.service import compile_sources, load_sources
 from wiki.errors import CitationVerificationFailed, LlmOutputInvalid
 from wiki.models import WikiCitation, WikiPage, WikiSchema, WikiVersion
-from wiki.versions import create_version, current_version, relations_of
+from wiki.versions import create_version, current_version
 
 DOC_IDS = ["00000002-0000-4000-8000-000000000001", "00000002-0000-4000-8000-000000000002"]
 SCHEMA_ID = "00000005-0000-4000-8000-000000000001"
@@ -225,6 +225,22 @@ def test_link_flattening_that_creates_a_marker_fails_the_page(demo, monkeypatch)
     assert not WikiPage.objects.filter(slug=page.slug).exists()
 
 
+def test_link_flattening_failure_does_not_abort_valid_sibling_page(demo, monkeypatch):
+    output = _mock_output()
+    bad, good = output.pages[0], output.pages[1]
+    bad.body_md = bad.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
+    _fake_llm(monkeypatch, output, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert summary["pages_created"] == 1
+    assert summary["failed_pages"] == [
+        {"slug": bad.slug, "error_code": "CITATION_VERIFICATION_FAILED"}
+    ]
+    assert not WikiPage.objects.filter(slug=bad.slug).exists()
+    assert WikiPage.objects.filter(slug=good.slug).exists()
+
+
 def test_same_body_with_different_citation_creates_new_version(demo):
     page = WikiPage.objects.get(slug="rag")
     v1 = current_version(page)
@@ -232,48 +248,31 @@ def test_same_body_with_different_citation_creates_new_version(demo):
         (c.sentence_id, str(c.source_chunk_id), c.quote_text)
         for c in WikiCitation.objects.filter(wiki_version=v1)
     ]
-    sid, chunk_id, quote = citations[0]
+    sid, chunk_id, _quote = citations[0]
     other = WikiCitation.objects.exclude(source_chunk_id=chunk_id).first()
     changed = [(sid, str(other.source_chunk_id), other.quote_text), *citations[1:]]
-    common = dict(
-        schema_id=v1.schema_id,
-        body_md=v1.body_md,
-        sentences=v1.sentences_json,
-        relations=set(),
-        metadata=v1.metadata_json,
-        change_summary="출처 교체",
-        author_type="proposal_accept",
-    )
+    common = {
+        "schema_id": v1.schema_id,
+        "body_md": v1.body_md,
+        "sentences": v1.sentences_json,
+        "metadata": v1.metadata_json,
+        "change_summary": "출처 교체",
+        "author_type": "proposal_accept",
+    }
 
     assert create_version(page, citations=citations, **common) is None
     assert create_version(page, citations=changed, **common).version_no == 2
 
 
-def test_relations_and_category_outside_schema_are_dropped_on_save(demo, monkeypatch):
-    # 고정 3종이 아니라 스키마의 relation_types와 대조하는지 보려고 contrasts를 뺀다
-    schema = WikiSchema.objects.get(pk=SCHEMA_ID)
-    rules = schema.rules_json
-    rules["relation_types"] = [r for r in rules["relation_types"] if r["type"] != "contrasts"]
-    schema.save()
+def test_category_outside_schema_is_dropped_on_save(demo, monkeypatch):
     output = _mock_output()
     first, second = output.pages
     first.category, second.category = "검색", "스키마에 없는 분류"
-    first.relations = [
-        CompiledRelation(target_slug=second.slug, relation_type="prerequisite"),  # 같은 Job
-        CompiledRelation(target_slug="rag", relation_type="broader"),
-        CompiledRelation(target_slug="rag", relation_type="contrasts"),  # 스키마에 없는 유형
-        CompiledRelation(target_slug="ghost", relation_type="broader"),  # 없는 문서
-        CompiledRelation(target_slug=first.slug, relation_type="prerequisite"),  # 자기 자신
-    ]
     _fake_llm(monkeypatch, output)
 
     compile_sources(DOC_IDS, SCHEMA_ID)
 
-    pages = {p.slug: p for p in WikiPage.objects.filter(slug__in=[first.slug, second.slug, "rag"])}
-    saved = current_version(pages[first.slug])
-    assert relations_of(saved) == {
-        (str(pages[second.slug].id), "prerequisite"),
-        (str(pages["rag"].id), "broader"),
-    }
-    assert saved.metadata_json == {"category": "검색"}
+    pages = {p.slug: p for p in WikiPage.objects.filter(slug__in=[first.slug, second.slug])}
+    assert current_version(pages[first.slug]).metadata_json == {"category": "검색"}
     assert current_version(pages[second.slug]).metadata_json == {}
+    assert WikiSchema.objects.filter(pk=SCHEMA_ID).exists()

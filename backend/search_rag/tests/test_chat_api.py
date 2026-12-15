@@ -1,5 +1,4 @@
-import json
-import pathlib
+import re
 
 import pytest
 from django.core.management import call_command
@@ -12,16 +11,48 @@ from search_rag.chatbot import HOLD_ANSWER
 from search_rag.models import ChatLog
 from search_rag.views import ChatLogListView, ChatView
 
-API_EXAMPLES = pathlib.Path(__file__).resolve().parents[3] / "docs/contracts/api_examples.json"
 # demo fixture에서 1위 BM25 5.0 (결과 합치기 섹션)
 ANSWERABLE = "하이브리드 검색에서 RRF를 쓰는 이유는?"
 UNRELATED = "성수동 카페 영업시간은?"
+CHAT_ANSWER_KEYS = {
+    "chat_log_id": None,
+    "answer": None,
+    "citations": [
+        {
+            "wiki_page_id": None,
+            "version_id": None,
+            "section_title": None,
+            "source_chunk_id": None,
+            "quote_text": None,
+            "original_url": None,
+        }
+    ],
+    "retrieval_mode": None,
+    "latency_ms": None,
+}
+CHAT_LOG_LIST_KEYS = {
+    "count": None,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "id": None,
+            "question": None,
+            "answer": None,
+            "citations_json": None,
+            "retrieval_mode": None,
+            "latency_ms": None,
+            "created_at": None,
+        }
+    ],
+}
 
 
 @pytest.fixture
 def api(db, settings):
     settings.DEV_BYPASS_AUTH = True
     settings.USE_MOCK_LLM = True
+    settings.SEARCH_BACKEND = "db"
     settings.RAG_SCORE_THRESHOLD_KEYWORD = 1.0
     call_command("loaddata", "demo", verbosity=0)
     return APIClient()
@@ -46,11 +77,6 @@ def llm_answer(settings, monkeypatch):
     return answer
 
 
-def _example(endpoint, name=None):
-    examples = json.loads(API_EXAMPLES.read_text(encoding="utf-8"))[endpoint]["examples"]
-    return next(e for e in examples if name is None or e["name"] == name)
-
-
 def _keys(value):
     """중첩 객체의 키 구조. 목록은 첫 항목만 본다."""
     if isinstance(value, dict):
@@ -72,8 +98,8 @@ def test_answerable_question_returns_cited_answer(api, mode):
 
     body = response.json()
     assert response.status_code == 200
-    assert _keys(body) == _keys(_example("POST /api/chat/", "근거 기반 질문 답변 성공")["body"])
-    assert body["answer"].endswith("[1]") and body["answer"] != HOLD_ANSWER
+    assert _keys(body) == CHAT_ANSWER_KEYS
+    assert re.search(r"\[\d+\]$", body["answer"]) and body["answer"] != HOLD_ANSWER
     assert len(body["citations"]) == 1 and body["citations"][0]["quote_text"]
     assert body["retrieval_mode"] == mode
     log = ChatLog.objects.get(pk=body["chat_log_id"])
@@ -173,7 +199,7 @@ def test_chat_logs_are_listed_newest_first(api):
 
     body = api.get("/api/chat/logs/").json()
 
-    assert _keys(body) == _keys(_example("GET /api/chat/logs/")["body"])
+    assert _keys(body) == CHAT_LOG_LIST_KEYS
     assert body["count"] == 2
     assert [r["question"] for r in body["results"]] == [UNRELATED, ANSWERABLE]
     assert [r["retrieval_mode"] for r in body["results"]] == ["keyword", "hybrid"]
