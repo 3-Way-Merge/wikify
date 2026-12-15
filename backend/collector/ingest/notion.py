@@ -14,6 +14,7 @@ import httpx
 from collector.exceptions import (
     InvalidSourceInputError,
     NotionAuthError,
+    NotionPageAccessError,
     NotionUpstreamError,
     SourceFetchError,
 )
@@ -68,8 +69,10 @@ def _handle_notion_status(response: httpx.Response) -> None:
     status = response.status_code
     if status == 200:
         return
-    if status in (401, 403, 404):
+    if status == 401:
         raise NotionAuthError()
+    if status in (403, 404):
+        raise NotionPageAccessError()
     if status == 429 or status >= 500:
         raise NotionUpstreamError()
     raise InvalidSourceInputError("Notion 페이지 요청이 올바르지 않습니다.")
@@ -337,19 +340,26 @@ def _make_unique_locator(
     return candidate
 
 
-def _render_table_plain(table_block: dict[str, Any]) -> str:
-    rows: list[str] = []
+def _render_table(table_block: dict[str, Any]) -> tuple[str, str]:
+    rows: list[list[str]] = []
     for child in table_block.get("_children", []):
         if child.get("type") != "table_row":
             continue
         cells = (child.get("table_row") or {}).get("cells") or []
-        rendered_cells = [
-            render_rich_text(cell, preserve_links=True).replace("\n", " ") for cell in cells
-        ]
-        line = " | ".join(cell for cell in rendered_cells if cell)
-        if line:
-            rows.append(line)
-    return "\n".join(rows)
+        rows.append([render_rich_text(cell).replace("\n", " ") for cell in cells])
+    if not any(any(row) for row in rows):
+        return "", ""
+
+    # 인용용 청크에는 Markdown 구분선과 이스케이프 문자를 넣지 않는다.
+    plain = "\n".join(" | ".join(row) for row in rows)
+    width = len(rows[0])
+    if not (table_block.get("table") or {}).get("has_column_header"):
+        rows.insert(0, [""] * width)
+    rows.insert(1, ["---"] * width)
+    markdown = "\n".join(
+        "| " + " | ".join(cell.replace("|", r"\|") for cell in row) + " |" for row in rows
+    )
+    return markdown, plain
 
 
 def compile_notion_blocks(
@@ -367,6 +377,7 @@ def compile_notion_blocks(
     used_locators: set[str] = set()
     block_types: Counter[str] = Counter()
     local_images: list[str] = []
+    has_external_images = False
     block_count = 0
 
     def _add_chunk(block_id: str, occurrence_path: str, text: str) -> None:
@@ -382,7 +393,7 @@ def compile_notion_blocks(
         path_prefix: str,
         list_depth: int,
     ) -> list[str]:
-        nonlocal block_count
+        nonlocal block_count, has_external_images
         rendered_sections: list[str] = []
         numbered_index = 0
 
@@ -472,7 +483,7 @@ def compile_notion_blocks(
                     inner = "\n\n".join(child_parts)
                     if inner:
                         rendered_sections.append(
-                            f"<details>\n<summary>{summary}</summary>\n\n{inner}\n</details>"
+                            f"<details>\n<summary>{summary}</summary>\n\n{inner}\n\n</details>"
                         )
                     else:
                         rendered_sections.append(
@@ -484,6 +495,8 @@ def compile_notion_blocks(
                 image_url = _extract_image_url(payload)
                 if not image_url:
                     raise SourceFetchError("Notion 이미지 블록에 유효한 URL이 없습니다.")
+                if payload.get("type") == "external":
+                    has_external_images = True
                 caption = render_rich_text(payload.get("caption"), preserve_links=False)
                 public_url, relative_path = persist_fn(image_url)
                 if relative_path not in local_images:
@@ -494,13 +507,13 @@ def compile_notion_blocks(
                 continue
 
             if b_type == "table":
-                table_plain = _render_table_plain(block)
+                table_md, table_plain = _render_table(block)
                 # table_row 자식 블록 타입 통계도 함께 집계
                 for child in children:
                     block_count += 1
                     block_types[str(child.get("type") or "table_row")] += 1
-                if table_plain:
-                    rendered_sections.append(table_plain)
+                if table_md:
+                    rendered_sections.append(table_md)
                     _add_chunk(b_id, occ_path, table_plain)
                 continue
 
@@ -539,6 +552,8 @@ def compile_notion_blocks(
         "block_types": dict(sorted(block_types.items())),
         "local_images": local_images,
     }
+    if local_images:
+        metadata["has_external_images"] = has_external_images
     if last_edited_time:
         metadata["last_edited_time"] = last_edited_time
 

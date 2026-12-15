@@ -71,8 +71,11 @@ def test_preflight_notion_page_succeeds_and_reads_metadata():
     assert captured[0].headers["notion-version"] == "2022-06-28"
 
 
-@pytest.mark.parametrize("status_code", [401, 403, 404])
-def test_preflight_notion_page_maps_auth_and_not_found_to_400_without_token_leak(status_code):
+@pytest.mark.parametrize(
+    ("status_code", "hint"),
+    [(401, "Integration 토큰"), (403, "⋯ → 연결"), (404, "페이지 URL")],
+)
+def test_preflight_notion_page_maps_auth_and_not_found_to_400_without_token_leak(status_code, hint):
     client = httpx.Client(
         transport=httpx.MockTransport(
             lambda _req: httpx.Response(
@@ -92,6 +95,8 @@ def test_preflight_notion_page_maps_auth_and_not_found_to_400_without_token_leak
         client.close()
 
     assert exc_info.value.status_code == 400
+    assert exc_info.value.default_code == "notion_auth_error"
+    assert hint in str(exc_info.value.detail)
     assert SENTINEL_TOKEN not in str(exc_info.value.detail)
 
 
@@ -201,6 +206,41 @@ def test_fetch_notion_blocks_recursive_handles_pagination_toggle_headings_and_sy
     assert all(len(loc) <= 255 for loc in locators)
 
 
+def test_table_without_header_keeps_empty_cells_and_literal_pipes():
+    table = {
+        "id": "table-1",
+        "type": "table",
+        "table": {"table_width": 3, "has_column_header": False},
+        "_children": [
+            {
+                "type": "table_row",
+                "table_row": {"cells": [_rt("오렌지 | 귤"), [], _rt("150원")]},
+            }
+        ],
+    }
+
+    compiled = compile_notion_blocks([table])
+
+    assert compiled.body_md == "|  |  |  |\n| --- | --- | --- |\n| 오렌지 \\| 귤 |  | 150원 |"
+    assert compiled.chunks[0].body_text == "오렌지 | 귤 |  | 150원"
+
+
+def test_toggle_ends_table_before_closing_tag():
+    table = {
+        "type": "table",
+        "table": {"table_width": 2, "has_column_header": True},
+        "_children": [
+            {"type": "table_row", "table_row": {"cells": [_rt("항목"), _rt("수량")]}},
+            {"type": "table_row", "table_row": {"cells": [_rt("사과"), _rt("2")]}},
+        ],
+    }
+    toggle = {"type": "toggle", "toggle": {"rich_text": _rt("목록")}, "_children": [table]}
+
+    body = compile_notion_blocks([toggle]).body_md
+
+    assert body.endswith("| 항목 | 수량 |\n| --- | --- |\n| 사과 | 2 |\n\n</details>")
+
+
 def test_compile_notion_blocks_preserves_order_links_code_fallbacks_and_stable_images(
     tmp_path: Path,
 ):
@@ -271,7 +311,7 @@ def test_compile_notion_blocks_preserves_order_links_code_fallbacks_and_stable_i
             {
                 "id": "1006",
                 "type": "table",
-                "table": {"table_width": 2},
+                "table": {"table_width": 2, "has_column_header": True},
                 "_children": [
                     {
                         "id": "1006r1",
@@ -337,12 +377,14 @@ def test_compile_notion_blocks_preserves_order_links_code_fallbacks_and_stable_i
         "```python\n  def f():\n      return 1\n\n```",
         "<summary>토글 요약</summary>",
         "하위 H4 폴백",
-        "항목 | 권장값\n청크 | 500토큰",
+        "| 항목 | 권장값 |\n| --- | --- |\n| 청크 | 500토큰 |",
         "주의 콜아웃",
         "![아키텍처 그림](/media/notion_images/",
     ]
     positions = [first.body_md.index(marker) for marker in ordered_markers]
     assert positions == sorted(positions)
+    table_chunk = next(chunk for chunk in first.chunks if chunk.locator == "1006")
+    assert table_chunk.body_text == "항목 | 권장값\n청크 | 500토큰"
 
     # 이미지 로컬 파일 저장 및 만료 URL 치환 검증
     assert len(first.metadata_json["local_images"]) == 1
