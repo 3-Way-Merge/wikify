@@ -150,7 +150,7 @@ jobs:
         run: docker compose -f infra/docker-compose.yml config -q
 
       - name: Build Elasticsearch Nori image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: infra/docker
           file: infra/docker/elasticsearch.Dockerfile
