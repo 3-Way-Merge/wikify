@@ -4,6 +4,7 @@
 import { onUnmounted, ref } from "vue";
 import { FilePlus } from "lucide-vue-next";
 import { api, errorText, waitForJob } from "@/api/client";
+import { invoke, isDesktop } from "@/desktop";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
 
 // 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]
@@ -45,6 +46,18 @@ async function loadFolders() {
 function pick(id) {
   tab.value = id;
   if (id === "local" && !folders.value && !foldersLoading.value) loadFolders();
+}
+
+async function pickFolder() {
+  error.value = "";
+  try {
+    const path = await invoke("pick_local_folder");
+    if (!path) return;
+    await invoke("start_backend");
+    await loadFolders();
+  } catch {
+    error.value = "폴더를 선택하지 못했습니다.";
+  }
 }
 
 function send(data) {
@@ -145,10 +158,16 @@ async function submit(event) {
           </label>
         </template>
         <template v-else-if="tab === 'local'">
+          <div v-if="isDesktop" class="submit-row">
+            <button type="button" @click="pickFolder">폴더 선택</button>
+          </div>
           <p v-if="foldersLoading" class="hint" role="status">폴더 목록을 불러오는 중입니다.</p>
           <p v-else-if="folders && !folders.length" class="hint">
-            로컬 폴더 수집이 꺼져 있습니다. 로컬 실행 환경의 <code>.env</code>에서
-            <code>LOCAL_SOURCE_ROOTS</code>를 설정하세요.
+            <template v-if="isDesktop"> 폴더 선택을 눌러 수집할 폴더를 고르세요. </template>
+            <template v-else>
+              로컬 폴더 수집이 꺼져 있습니다. 로컬 실행 환경의 <code>.env</code>에서
+              <code>LOCAL_SOURCE_ROOTS</code>를 설정하세요.
+            </template>
           </p>
           <fieldset v-else-if="folders">
             <legend>워크스페이스</legend>

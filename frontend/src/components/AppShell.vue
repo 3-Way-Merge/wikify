@@ -1,15 +1,18 @@
 <script setup>
 // 모든 화면(로그인 제외)의 틀: 좌측 레일(브랜드·메뉴·화면별 슬롯·계정) + 우측 작업 영역(툴바·본문).
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { BookOpen, FileInput, Library, ListChecks, LogOut, Rss } from "lucide-vue-next";
+import { BookOpen, FileInput, Library, ListChecks, LogOut, Rss, Settings } from "lucide-vue-next";
 import { clearSession, currentUser } from "@/api/client";
+import { isDesktop } from "@/desktop";
+import DesktopSettings from "@/components/DesktopSettings.vue";
 import { usePagesStore } from "@/stores/pages";
 
 const router = useRouter();
 const pages = usePagesStore();
 const user = currentUser();
 const name = computed(() => user?.name || user?.email || "데모 사용자");
+const settingsDialog = ref(null);
 
 const links = [
   { to: "/wiki", label: "위키", icon: BookOpen },
@@ -51,6 +54,15 @@ function logout() {
           <b>{{ name }}</b>
           <small>개인 워크스페이스</small>
         </div>
+        <button
+          v-if="isDesktop"
+          class="logout"
+          type="button"
+          aria-label="설정"
+          @click="settingsDialog.open()"
+        >
+          <Settings :size="16" />
+        </button>
         <button v-if="user" class="logout" aria-label="로그아웃" @click="logout">
           <LogOut :size="16" />
         </button>
@@ -63,6 +75,7 @@ function logout() {
       </header>
       <slot />
     </div>
+    <DesktopSettings v-if="isDesktop" ref="settingsDialog" />
   </div>
 </template>
 
