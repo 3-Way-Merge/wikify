@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 
 from django.conf import settings
 from django.db import transaction
@@ -19,6 +20,8 @@ from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
 from wiki.sentences import build_sentences
 from wiki.validator.citations import uncited_lines, verify_page
 from wiki.versions import create_version, current_version
+
+logger = logging.getLogger(__name__)
 
 INVALID = "LLM_OUTPUT_INVALID"
 UNVERIFIED = "CITATION_VERIFICATION_FAILED"
@@ -57,6 +60,7 @@ def compile_sources(source_document_ids: list[str], schema_id: str) -> dict:
 
     passed: dict[str, CompileOutput] = {}
     failed = check_pages(_generate(messages, sources, rules), chunk_texts, passed)
+    first_pass = len(passed)
     retry = {slug: (raw, errors) for slug, raw, errors, _ in failed if slug not in passed}
     if retry:
         repair = prompt.build_repair_messages(messages, list(retry.values()))
@@ -71,7 +75,14 @@ def compile_sources(source_document_ids: list[str], schema_id: str) -> dict:
     if not passed:
         raise CitationVerificationFailed()
     codes = {slug: code for slug, _, _, code in failed if slug not in passed}
-    return {"sources_read": len(sources), **save_pages(passed, snapshot, schema, codes)}
+    summary = save_pages(passed, snapshot, schema, codes)
+    logger.info(
+        "Compile verification first_pass=%d repaired=%d failed=%d",
+        first_pass,
+        len(passed) - first_pass,
+        len(summary["failed_pages"]),
+    )
+    return {"sources_read": len(sources), **summary}
 
 
 def load_sources(document_ids) -> list[tuple[SourceDocument, list[SourceChunk]]]:
