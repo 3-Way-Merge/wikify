@@ -707,6 +707,81 @@ input[type="radio"]:checked {
   color: var(--ink);
   font-weight: 600;
 }
+/* 불러오는 동안 실제 내용이 놓일 자리에 회색 막대를 깐다. 막대(i)는 감싼 요소의 줄 높이 한 줄을 차지하므로
+   .doc-title·.prose 같은 실제 클래스 안에 넣으면 내용이 들어와도 자리가 움직이지 않는다.
+   300ms 안에 끝나는 로딩에서는 깜빡이지 않게 늦게 드러내고(동작 줄이기에서도 지킨다), 반짝임만 동작 줄이기에서 끈다 */
+.skeleton {
+  pointer-events: none;
+  animation: appear-late 300ms step-end !important;
+}
+@keyframes appear-late {
+  from {
+    opacity: 0;
+  }
+}
+/* 줄 높이는 여백(margin)이 아니라 안쪽 여백으로 채운다. 여백은 옆 요소의 여백과 겹쳐(collapse) 자리가 어긋난다 */
+.skeleton i {
+  display: block;
+  flex: none;
+  height: 1lh;
+  padding-block: calc((1lh - 0.75em) / 2);
+}
+/* lh를 모르는 WebKit(Safari 16.3 이하)에서도 막대가 0px로 사라지지 않게 자리만 대략 잡는다 */
+@supports not (height: 1lh) {
+  .skeleton i {
+    height: 1.5em;
+    padding-block: 0.375em;
+  }
+}
+.skeleton i::before {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  /* 화면 기준(fixed) 그라데이션이라 여러 막대가 한 줄기 빛처럼 함께 지나간다 */
+  background: linear-gradient(90deg, var(--hairline) 40%, var(--hover) 50%, var(--hairline) 60%) 0
+    0 / 200vw 100% fixed;
+  animation: shimmer 1.6s linear infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position-x: -100vw;
+  }
+  to {
+    background-position-x: 100vw;
+  }
+}
+/* 얼마나 남았는지 모르는 작업의 진행 표시. 동작 줄이기에서는 움직이지 않는 옅은 막대로 남는다 */
+.progress {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--hairline);
+}
+.progress::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: progress 1.4s var(--ease) infinite;
+}
+@keyframes progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress::before {
+    width: 100%;
+    opacity: 0.3;
+  }
+}
 .dialog {
   width: min(400px, calc(100vw - 32px));
   padding: 24px;
@@ -747,6 +822,20 @@ input[type="radio"]:checked {
 }
 .gate [role="alert"] {
   color: var(--ink);
+}
+/* 앱 아이콘(부트·로그인·첫 실행). PNG 둘레의 10% 투명 여백만큼 당겨, 보이는 타일의 왼쪽 선을 글자 선에 맞춘다 */
+.mark {
+  width: 64px;
+  height: 64px;
+  margin: 0 0 -8px -6px;
+}
+.gate .progress {
+  justify-self: stretch;
+  margin-top: 8px;
+}
+/* 첫 실행·컨테이너 기동처럼 오래 걸릴 때만 보이는 안내 */
+.gate .slow {
+  animation: appear-late 10s step-end !important;
 }
 
 /* 5. 문서 본문 ─ 720px 중앙 열, 16px/1.7 */

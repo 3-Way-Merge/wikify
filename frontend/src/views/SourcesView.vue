@@ -142,8 +142,22 @@ onMounted(async () => {
     <main class="page">
       <div class="doc">
         <h1 class="doc-title">원문</h1>
-        <p class="doc-meta">{{ rows.length }}건</p>
-        <p v-if="listState === 'loading'" class="empty">불러오는 중…</p>
+        <p v-if="listState === 'loading'" class="doc-meta skeleton" aria-hidden="true">
+          <i style="width: 32px"></i>
+        </p>
+        <p v-else class="doc-meta">{{ rows.length }}건</p>
+        <template v-if="listState === 'loading'">
+          <p class="sr-only" role="status">원문 목록을 불러오는 중입니다.</p>
+          <div class="table-wrap skeleton" aria-hidden="true">
+            <div v-for="w in [0, 64, 48, 72, 40]" :key="w" class="skeleton-row">
+              <template v-if="w">
+                <i class="box"></i>
+                <i :style="{ width: `${w}%` }"></i>
+                <i class="end"></i>
+              </template>
+            </div>
+          </div>
+        </template>
         <p v-else-if="listState === 'error'" class="save-error">
           원문 목록을 불러오지 못했습니다.
           <template v-if="sessionRows.length">아래는 이 화면에서 등록한 원문입니다.</template>
@@ -289,6 +303,26 @@ td:last-child {
 td label {
   display: block;
   padding: 8px 0;
+}
+/* 불러오는 동안의 표: 머리줄과 같은 높이·선으로 줄을 깔고, 체크박스·제목·마지막 칸 자리에 막대를 둔다 */
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  border-bottom: 1px solid var(--hairline);
+}
+.skeleton-row:first-child {
+  border-color: var(--line);
+}
+.skeleton-row .box {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+.skeleton-row .end {
+  width: 24px;
+  margin-left: auto;
 }
 .meta {
   color: var(--ink-2);

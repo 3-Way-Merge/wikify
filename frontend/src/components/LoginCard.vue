@@ -4,6 +4,7 @@
 
 <template>
   <main class="gate" aria-labelledby="login-title">
+    <img class="mark" src="/app-icon.png" alt="" />
     <h1 id="login-title">Wikify</h1>
     <slot />
   </main>

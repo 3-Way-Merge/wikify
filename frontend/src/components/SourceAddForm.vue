@@ -2,6 +2,7 @@
 // S02 원문 추가(우측 패널): 텍스트·URL·PDF·Notion 한 건이나 로컬 폴더 하나를 보내고 수집 Job이 끝날 때까지 따라간다.
 // 입력 칸의 name이 곧 API 필드명이라 폼 값을 그대로 요청 본문으로 쓴다.
 import { onUnmounted, ref } from "vue";
+import { LoaderCircle } from "lucide-vue-next";
 import { api, errorText, waitForJob } from "@/api/client";
 import { invoke, isDesktop } from "@/desktop";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
@@ -27,6 +28,7 @@ const result = ref("");
 const folders = ref(null);
 const foldersLoading = ref(false);
 const folderId = ref("");
+const connecting = ref(false); // 고른 폴더로 로컬 엔진을 다시 시작하는 중
 const summary = ref(null); // 로컬 폴더 수집의 result_summary
 
 async function loadFolders() {
@@ -52,10 +54,13 @@ async function pickFolder() {
   try {
     const path = await invoke("pick_local_folder");
     if (!path) return;
+    connecting.value = true;
     await invoke("start_backend");
     await loadFolders();
   } catch {
     error.value = "폴더를 선택하지 못했습니다.";
+  } finally {
+    connecting.value = false;
   }
 }
 
@@ -154,9 +159,26 @@ async function submit(event) {
         </template>
         <template v-else-if="tab === 'local'">
           <div v-if="isDesktop">
-            <button type="button" class="btn btn-outline" @click="pickFolder">폴더 선택</button>
+            <button
+              type="button"
+              class="btn btn-outline"
+              :disabled="connecting"
+              @click="pickFolder"
+            >
+              <LoaderCircle v-if="connecting" :size="14" class="spin" aria-hidden="true" />
+              {{ connecting ? "폴더 연결 중…" : "폴더 선택" }}
+            </button>
           </div>
-          <p v-if="foldersLoading" class="hint" role="status">폴더 목록을 불러오는 중입니다.</p>
+          <p v-if="connecting" class="hint" role="status">
+            고른 폴더로 로컬 엔진을 다시 시작하고 있습니다. 몇 초 걸립니다.
+          </p>
+          <template v-else-if="foldersLoading">
+            <p class="sr-only" role="status">폴더 목록을 불러오는 중입니다.</p>
+            <div class="folders skeleton" aria-hidden="true">
+              <i style="width: 32%"></i>
+              <i style="width: 48%"></i>
+            </div>
+          </template>
           <p v-else-if="folders && !folders.length" class="hint">
             <template v-if="isDesktop"> 폴더 선택을 눌러 수집할 폴더를 고르세요. </template>
             <template v-else>

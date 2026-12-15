@@ -129,7 +129,18 @@ async function rollback(v) {
         <p v-if="error" class="save-error" role="alert">{{ error }}</p>
 
         <p v-if="pages.loaded && !page" class="empty">문서를 찾을 수 없습니다.</p>
-        <p v-else-if="!versions.length && (loading || !pages.loaded)" class="empty">불러오는 중…</p>
+        <template v-else-if="!versions.length && (loading || !pages.loaded)">
+          <p class="sr-only" role="status">버전 기록을 불러오는 중입니다.</p>
+          <ol class="versions skeleton" aria-hidden="true">
+            <li v-for="w in [56, 72, 40]" :key="w">
+              <i style="width: 48px"></i>
+              <div class="what">
+                <p><i :style="{ width: `${w}%` }"></i></p>
+                <p class="meta"><i style="width: 120px"></i></p>
+              </div>
+            </li>
+          </ol>
+        </template>
 
         <template v-if="versions.length">
           <section aria-labelledby="timeline-title">
