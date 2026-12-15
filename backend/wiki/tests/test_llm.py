@@ -42,7 +42,7 @@ def captured(monkeypatch):
 @pytest.fixture
 def server_env(settings):
     settings.LLM_API_KEY, settings.LLM_MODEL = "sk-ant-server-key", "claude-sonnet-5-5"
-    settings.LLM_LIGHT_MODEL, settings.EMBEDDING_MODEL = "", ""
+    settings.EMBEDDING_MODEL = ""
     return settings
 
 
@@ -60,14 +60,6 @@ def test_gms_server_key_routes_openai_models_to_the_gms_openai_path(server_env, 
     llm.invoke_structured([("human", "x")], Answer)
     assert captured[0]["base_url"] == "https://gms.ssafy.io/gmsapi/api.openai.com/v1"
     assert "http_client" not in captured[0]
-
-
-def test_light_call_uses_the_same_key_with_the_light_model(server_env, captured):
-    server_env.LLM_API_KEY, server_env.LLM_LIGHT_MODEL = "S16-server-key", "gpt-5.4-mini"
-    llm.invoke_structured([("human", "x")], Answer, light=True)
-    call = captured[0]
-    assert (call["model"], call["api_key"]) == ("gpt-5.4-mini", "S16-server-key")
-    assert call["base_url"] == "https://gms.ssafy.io/gmsapi/api.openai.com/v1"
 
 
 def test_model_without_native_structured_output_uses_tool_calling(server_env, captured):

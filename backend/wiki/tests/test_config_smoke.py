@@ -76,7 +76,7 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
     assert absolute.LOCAL_MEDIA_ROOT == "/app/media"
 
 
-KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "LLM_LIGHT_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
+KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
 KEY_VARS += ["DEV_BYPASS_AUTH"]
 
 
@@ -104,7 +104,7 @@ def test_server_llm_config_is_one_key(monkeypatch):
     # 서버 기본값도 키 하나다. 공급자·주소·임베딩 키는 키 접두사로 정한다(wiki/credentials.py)
     s = _fresh_settings(monkeypatch, LLM_API_KEY="S16-server-key")
     assert (s.LLM_API_KEY, s.EMBEDDING_DIM) == ("S16-server-key", 768)
-    assert (s.LLM_MODEL, s.LLM_LIGHT_MODEL, s.EMBEDDING_MODEL) == ("", "", "")  # 모델 이름만, 선택
+    assert (s.LLM_MODEL, s.EMBEDDING_MODEL) == ("", "")  # 모델 이름만, 선택
     removed = ["LLM_PROVIDER", "LLM_BASE_URL", "EMBEDDING_PROVIDER"]
     removed += ["EMBEDDING_API_KEY", "EMBEDDING_BASE_URL"]
     assert [name for name in removed if hasattr(s, name)] == []

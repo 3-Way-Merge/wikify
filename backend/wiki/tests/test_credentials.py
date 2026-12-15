@@ -8,7 +8,7 @@ from wiki.errors import LlmKeyInvalid
 @pytest.fixture
 def env(settings):
     settings.LLM_API_KEY, settings.LLM_MODEL = "sk-ant-server-key", ""
-    settings.LLM_LIGHT_MODEL, settings.EMBEDDING_MODEL = "", ""
+    settings.EMBEDDING_MODEL = ""
     settings.EMBEDDING_DIM = 768
     return settings
 
@@ -90,30 +90,6 @@ def test_embedding_kwargs_use_each_providers_dimension_argument():
     assert openai_kwargs["dimensions"] == 768 and "output_dimensionality" not in openai_kwargs
     assert openai_kwargs["check_embedding_ctx_length"] is False
     assert google_kwargs["output_dimensionality"] == 768 and "dimensions" not in google_kwargs
-
-
-@pytest.mark.parametrize(
-    ("server_key", "light_model", "expected"),
-    [
-        ("S16-server-key", "", ("anthropic", "claude-haiku-5-5", GMS_URLS["anthropic"])),
-        ("S16-server-key", "gpt-5.4-mini", ("openai", "gpt-5.4-mini", GMS_URLS["openai"])),
-        (
-            "AIza-server-key",
-            "",
-            ("google_genai", "gemini-3.5-flash-lite", OFFICIAL_URLS["google_genai"]),
-        ),
-        (
-            "sk-ant-server-key",
-            "gpt-5.4-mini",
-            ("anthropic", "claude-haiku-5-5", OFFICIAL_URLS["anthropic"]),
-        ),
-    ],
-)
-def test_light_model_uses_the_same_key_with_its_own_model(env, server_key, light_model, expected):
-    env.LLM_API_KEY, env.LLM_LIGHT_MODEL, env.LLM_MODEL = server_key, light_model, "claude-opus-5-5"
-    config = credentials.chat_config(light=True)
-    assert (config.provider, config.model, config.base_url) == expected
-    assert config.api_key == server_key
 
 
 @pytest.mark.parametrize(

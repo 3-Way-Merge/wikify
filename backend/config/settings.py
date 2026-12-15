@@ -183,7 +183,6 @@ INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 # 서버 LLM 키 하나 (접두사 S16=GMS, sk-ant-, AIza, sk-proj- 에서 공급자·주소·임베딩 결정)
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
-LLM_LIGHT_MODEL = os.environ.get("LLM_LIGHT_MODEL", "")  # 경량 호출
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
 
