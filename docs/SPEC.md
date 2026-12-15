@@ -32,7 +32,7 @@
 | 상태 | `GET /api/health/` | 데스크톱 sidecar 기동 확인 (`{"status": "ok"}`, 인증·DB 조회 없음) | 동기 |
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순) | 동기 |
-| 수집 | `POST /api/sources/notion/` | Notion 페이지 단건 수집 (Markdown + 청크) | `202` |
+| 수집 | `POST /api/sources/notion/` | 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |
