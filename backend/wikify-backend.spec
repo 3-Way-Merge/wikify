@@ -56,7 +56,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    [("X utf8", None, "OPTION")],  # Windows pipes and logs must preserve Korean output.
     exclude_binaries=True,
     name="wikify-backend",
     debug=False,
