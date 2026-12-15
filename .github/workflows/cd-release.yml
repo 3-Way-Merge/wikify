@@ -139,6 +139,7 @@ jobs:
           - os: macos-latest
             bundles: dmg
             installers: dmg/*.dmg
+            signing_identity: "-"  # Ad-hoc bundle identity for Keychain, no certificate.
           - os: windows-latest
             bundles: msi,nsis
             installers: msi/*.msi nsis/*.exe
@@ -167,15 +168,19 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Build Django sidecar
+        shell: bash
         working-directory: backend
         env:
           DJANGO_SECRET_KEY: pyinstaller-build-only
         run: |
           python -m pip install -r requirements.txt
           python -m PyInstaller wikify-backend.spec --noconfirm --distpath ../src-tauri/binaries
+          ../src-tauri/binaries/wikify-backend/wikify-backend help download_embedding_model
 
       - name: Build desktop installers
         working-directory: frontend
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ matrix.signing_identity }}
         run: |
           npm ci
           npm run tauri -- build --bundles ${{ matrix.bundles }}
