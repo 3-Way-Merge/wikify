@@ -37,8 +37,7 @@ def model_dir() -> Path:
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support" / "Wikify"
     elif sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA")
-        base = (Path(local) if local else Path.home() / "AppData" / "Local") / "Wikify"
+        base = Path(os.environ["LOCALAPPDATA"]) / "Wikify"
     else:
         xdg = os.environ.get("XDG_DATA_HOME")
         base = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "wikify"
@@ -50,12 +49,20 @@ def is_ready() -> bool:
     return all((directory / name).is_file() for name in _FILES)
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def prepare() -> Path:
     directory = model_dir()
     directory.mkdir(parents=True, exist_ok=True)
     for name, (remote_path, expected_hash) in _FILES.items():
         dest = directory / name
-        if dest.is_file():
+        if dest.is_file() and _sha256(dest) == expected_hash:
             continue
         part = directory / f"{name}.part"
         digest = hashlib.sha256()
@@ -71,17 +78,13 @@ def prepare() -> Path:
             part.unlink()
             raise RuntimeError(f"임베딩 파일 해시 불일치: {name}")
         os.replace(part, dest)
-    return model_dir()
+    return directory
 
 
-def pool(hidden: np.ndarray, attention_mask: np.ndarray, dim: int) -> np.ndarray:
-    rows = []
-    for i, row_hidden in enumerate(hidden):
-        last_index = int(attention_mask[i].sum()) - 1
-        vector = row_hidden[last_index, :dim].astype(np.float32)
-        norm = np.linalg.norm(vector)
-        rows.append(vector / norm)
-    return np.stack(rows)
+def pool(hidden: np.ndarray, dim: int) -> list[float]:
+    """마지막 토큰(EOS) 벡터를 앞 dim개로 자르고(MRL) L2 정규화한다. hidden은 [1, T, H]."""
+    vector = hidden[0, -1, :dim]
+    return (vector / np.linalg.norm(vector)).tolist()
 
 
 @functools.lru_cache(maxsize=1)
@@ -122,6 +125,5 @@ def embed(texts: list[str], *, is_query: bool = False) -> list[list[float]] | No
         for item in past_inputs:
             feed[item.name] = np.zeros((1, item.shape[1], 0, item.shape[3]), dtype=np.float32)
         hidden = session.run(None, feed)[0]
-        pooled = pool(hidden, attention_mask, settings.EMBEDDING_DIM)
-        vectors.append([float(value) for value in pooled[0]])
+        vectors.append(pool(hidden, settings.EMBEDDING_DIM))
     return vectors
