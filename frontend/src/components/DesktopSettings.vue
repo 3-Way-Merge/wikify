@@ -5,7 +5,8 @@ import { invoke } from "@/desktop";
 
 const dialog = ref(null);
 const hasKey = ref(false);
-const llmKey = ref("");
+// 키는 반응형 상태에 두지 않고 저장할 때 입력 칸에서 바로 읽는다(자동 채움은 input 이벤트가 없을 수 있다)
+const keyInput = ref(null);
 const llmModel = ref("");
 const embeddingBackend = ref("api");
 const saving = ref(false);
@@ -13,9 +14,9 @@ const error = ref(false);
 
 async function open() {
   error.value = false;
-  llmKey.value = "";
   hasKey.value = false;
   dialog.value.showModal();
+  keyInput.value.value = "";
   try {
     const settings = await invoke("get_settings");
     hasKey.value = settings.has_llm_api_key;
@@ -32,12 +33,12 @@ async function save() {
   try {
     await invoke("save_settings", {
       settings: {
-        llm_api_key: llmKey.value,
+        llm_api_key: keyInput.value.value,
         llm_model: llmModel.value,
         embedding_backend: embeddingBackend.value,
       },
     });
-    llmKey.value = "";
+    keyInput.value.value = "";
     await invoke("start_backend");
     location.reload();
   } catch {
@@ -57,7 +58,7 @@ defineExpose({ open });
       <label>
         LLM API 키
         <input
-          v-model="llmKey"
+          ref="keyInput"
           type="password"
           autocomplete="off"
           :placeholder="hasKey ? '저장됨 — 바꾸려면 새 키를 입력' : ''"
