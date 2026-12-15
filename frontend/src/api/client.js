@@ -3,6 +3,10 @@ const TOKEN_KEY = "wikify-token";
 const USER_KEY = "wikify-user";
 const POLL_MS = 2500;
 const JOB_WAIT_MS = 10 * 60 * 1000;
+// 데스크톱은 Rust 커스텀 프로토콜(wikify://localhost, Windows는 http://wikify.localhost) 프록시로 요청하고 Rust가 로컬 토큰을 붙인다.
+const API_BASE = window.__TAURI_INTERNALS__
+  ? window.__TAURI_INTERNALS__.convertFileSrc("api", "wikify")
+  : "/api";
 
 let onUnauthorized = () => {};
 
@@ -50,7 +54,7 @@ export async function api(path, { method = "GET", body, form } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const res = await fetch(`/api${path}`, { method, headers, body: payload });
+  const res = await fetch(`${API_BASE}${path}`, { method, headers, body: payload });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (res.status === 401) {
     clearSession();

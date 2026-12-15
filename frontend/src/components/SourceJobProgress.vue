@@ -22,7 +22,7 @@ const hint = computed(
         <li
           v-for="(step, i) in steps"
           :key="i"
-          :class="{ done: i < STEP[status], failed: i === 2 && status === 'failed' }"
+          :class="{ failed: i === 2 && status === 'failed' }"
           :aria-current="i === STEP[status] ? 'step' : undefined"
         >
           {{ step }}
@@ -36,43 +36,37 @@ const hint = computed(
 
 <style scoped>
 .job {
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: var(--round);
-  background: var(--rail);
+  display: grid;
+  gap: 4px;
+  justify-items: start;
   font-size: 13px;
 }
 .job-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
+  gap: 0 16px;
+}
+b {
+  font-weight: 500;
 }
 ol {
   display: flex;
-  gap: 4px;
-  list-style: none;
+  gap: 8px;
   padding: 0;
+  color: var(--ink-2);
+  list-style: none;
 }
-li {
-  padding: 2px 9px;
-  border-radius: 10px;
-  color: var(--muted);
-}
-li.done {
-  color: var(--text);
+li + li::before {
+  content: "/";
+  margin-right: 8px;
+  color: var(--ink-3);
+  font-weight: 400;
 }
 li[aria-current] {
-  background: var(--blue-wash);
-  color: var(--blue);
-  font-weight: 650;
+  color: var(--ink);
+  font-weight: 500;
 }
 li.failed[aria-current] {
-  background: #faeee8;
-  color: #883a1c;
-}
-.hint {
-  margin-top: 6px;
-  color: var(--muted);
+  color: var(--danger);
 }
 </style>

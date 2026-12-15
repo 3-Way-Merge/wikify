@@ -28,6 +28,15 @@ def test_production_refuses_dev_bypass_auth(monkeypatch):
             DEV_BYPASS_AUTH="true",
         )
     assert _fresh_settings(monkeypatch, DJANGO_DEBUG="true", DEV_BYPASS_AUTH="true").DEV_BYPASS_AUTH
+    # 데스크톱 sidecar는 로컬 토큰이 모든 요청을 막아 단일 사용자 우회를 허용한다
+    sidecar = _fresh_settings(
+        monkeypatch,
+        DJANGO_DEBUG="false",
+        INTERNAL_API_TOKEN="a-real-internal-token",
+        DEV_BYPASS_AUTH="true",
+        WIKIFY_LOCAL_TOKEN="t",
+    )
+    assert sidecar.WIKIFY_LOCAL_TOKEN == "t"
 
 
 def test_local_debug_and_real_secrets_still_start(monkeypatch):

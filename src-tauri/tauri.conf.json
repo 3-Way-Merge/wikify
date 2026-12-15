@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Wikify",
+  "version": "0.1.0",
+  "identifier": "com.wikify.desktop",
+  "build": {
+    "frontendDist": "../frontend/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "../frontend" },
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../frontend" }
+  },
+  "app": {
+    "windows": [{ "title": "Wikify", "width": 1280, "height": 800 }],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png"],
+    "resources": {
+      "binaries/wikify-backend/": "wikify-backend/",
+      "../infra/docker-compose.yml": "infra/docker-compose.yml",
+      "../infra/docker/": "infra/docker/",
+      "../.env.example": ".env.example"
+    }
+  }
+}

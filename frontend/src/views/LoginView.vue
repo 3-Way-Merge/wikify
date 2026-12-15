@@ -24,44 +24,29 @@ function startGoogleLogin() {
 
 <template>
   <LoginCard>
-    <button v-if="clientId" type="button" class="google" @click="startGoogleLogin">
+    <button v-if="clientId" type="button" class="btn btn-outline google" @click="startGoogleLogin">
       Google로 계속하기
     </button>
     <template v-else>
-      <p class="setup-note">
+      <p class="hint">
         Google 로그인이 설정되지 않았습니다.
         <code>.env</code>의 <code>VITE_GOOGLE_OAUTH_CLIENT_ID</code>를 채우면 켜집니다.
       </p>
-      <RouterLink to="/wiki" class="demo-link">데모 모드로 들어가기</RouterLink>
+      <RouterLink to="/wiki" class="link">데모 모드로 들어가기</RouterLink>
     </template>
   </LoginCard>
 </template>
 
 <style scoped>
+/* .gate가 왼쪽 정렬이라 버튼만 열 폭으로 늘린다 */
 .google {
-  width: 100%;
-  min-height: 44px;
-  color: #fff;
-  background: var(--blue);
-  font-size: 15px;
-  font-weight: 650;
+  justify-self: stretch;
+  height: 36px;
 }
-.google:hover {
-  background: #23396f;
-}
-.setup-note {
-  padding: 12px 14px;
-  background: var(--paper);
-  border-radius: var(--round);
-  color: var(--muted);
-  font-size: 13px;
-  word-break: keep-all;
+.hint {
   overflow-wrap: anywhere;
 }
-.demo-link {
-  display: inline-block;
-  margin-top: 16px;
-  font-size: 14px;
-  font-weight: 650;
+.hint code {
+  font-family: var(--mono);
 }
 </style>

@@ -2,11 +2,35 @@ import hmac
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.http import JsonResponse
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import NotAuthenticated
 from rest_framework.permissions import BasePermission
 
 DEMO_USERNAME = "demo@local"
+
+
+class LocalTokenMiddleware:
+    """데스크톱 sidecar에서 `X-Wikify-Local-Token` 헤더를 요구한다. 토큰이 비면 꺼진다."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        expected = settings.WIKIFY_LOCAL_TOKEN
+        if expected:
+            given = request.headers.get("X-Wikify-Local-Token", "")
+            # bytes로 비교해야 비ASCII 헤더가 TypeError(500)를 내지 않는다
+            if not hmac.compare_digest(given.encode(), expected.encode()):
+                return JsonResponse(
+                    {
+                        "error_code": "UNAUTHORIZED",
+                        "message": "유효한 로컬 토큰이 필요합니다.",
+                        "detail": {},
+                    },
+                    status=401,
+                )
+        return self.get_response(request)
 
 
 class DevBypassAuthentication(BaseAuthentication):

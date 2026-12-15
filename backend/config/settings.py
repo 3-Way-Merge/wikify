@@ -94,6 +94,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "config.authentication.LocalTokenMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -170,8 +171,11 @@ SPECTACULAR_SETTINGS = {
 
 USE_MOCK_LLM = _parse_bool("USE_MOCK_LLM")
 DEV_BYPASS_AUTH = _parse_bool("DEV_BYPASS_AUTH")
-# 운영에서 우회가 켜지면 아무나 demo@local이 되고, 401이 안 나서 알아챌 신호도 없다
-if not DEBUG and DEV_BYPASS_AUTH:
+# 데스크톱 sidecar 전용 로컬 토큰. 비우면 꺼짐
+WIKIFY_LOCAL_TOKEN = os.environ.get("WIKIFY_LOCAL_TOKEN", "")
+# 운영에서 우회가 켜지면 아무나 demo@local이 되고, 401이 안 나서 알아챌 신호도 없다.
+# 데스크톱은 로컬 토큰이 모든 요청을 막으므로 단일 사용자 우회를 허용한다
+if not DEBUG and DEV_BYPASS_AUTH and not WIKIFY_LOCAL_TOKEN:
     raise ImproperlyConfigured("DEV_BYPASS_AUTH=true is not allowed with DJANGO_DEBUG=false.")
 # Google 로그인 (T14). 허용 목록이 비면 아무도 로그인하지 못한다
 GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")

@@ -1,8 +1,8 @@
 <script setup>
-// S03 우측 "질문하기" 탭의 출처 기반 RAG 챗봇 (FR-19). 답변의 [n]을 누르면 open-citation을 올린다
+// S03 우측 패널의 출처 기반 RAG 챗봇 (FR-19). 답변의 [n]을 누르면 open-citation을 올린다
 // payload: { wiki_page_id, section_title, source_chunk_id }
 import { computed, nextTick, onMounted, ref } from "vue";
-import { LoaderCircle, SendHorizontal } from "lucide-vue-next";
+import { ArrowUp, LoaderCircle } from "lucide-vue-next";
 import { api, ApiError } from "@/api/client";
 import { usePagesStore } from "@/stores/pages";
 
@@ -20,7 +20,7 @@ const HISTORY_SIZE = 5;
 
 const exchanges = ref([]);
 const question = ref("");
-const composer = ref(null);
+const log = ref(null);
 const busy = computed(() => exchanges.value.some((item) => item.pending));
 let localSeq = 0;
 
@@ -41,7 +41,7 @@ onMounted(async () => {
         error: "",
       }));
     exchanges.value = [...recent, ...exchanges.value];
-    keepComposerInView();
+    scrollToLatest();
   } catch {
     // 이력을 못 불러와도 새 질문은 할 수 있다
   }
@@ -54,14 +54,15 @@ function openCitation({ wiki_page_id, section_title, source_chunk_id }) {
   emit("open-citation", { wiki_page_id, section_title, source_chunk_id });
 }
 
-function keepComposerInView() {
-  nextTick(() => composer.value?.scrollIntoView({ block: "nearest" }));
+// 입력 칸은 패널 아래에 고정돼 있으므로 대화 영역만 맨 아래로 내린다
+function scrollToLatest() {
+  nextTick(() => log.value?.scrollTo(0, log.value.scrollHeight));
 }
 
 async function ask(item) {
   item.pending = true;
   item.error = "";
-  keepComposerInView();
+  scrollToLatest();
   try {
     const res = await api("/chat/", {
       method: "POST",
@@ -74,7 +75,7 @@ async function ask(item) {
     item.error = err instanceof ApiError && err.status !== 503 ? err.message : UNAVAILABLE;
   } finally {
     item.pending = false;
-    keepComposerInView();
+    scrollToLatest();
   }
 }
 
@@ -104,67 +105,80 @@ function onEnter(event) {
 
 <template>
   <div class="chat">
-    <p v-if="!exchanges.length" class="empty">
-      위키에 정리된 내용으로만 답합니다. 답변의 번호를 누르면 근거 섹션으로 이동합니다.
-    </p>
-    <div class="chat-log" role="log" aria-label="질문과 답변">
-      <article v-for="item in exchanges" :key="item.key" class="exchange">
-        <p class="question">{{ item.question }}</p>
-        <p v-if="item.pending" class="pending" role="status">
-          <LoaderCircle :size="15" class="spin" aria-hidden="true" />
-          위키에서 근거를 찾는 중…
-        </p>
-        <div v-else-if="item.error" class="save-error" role="alert">
-          {{ item.error }}
-          <button type="button" :disabled="busy" @click="ask(item)">다시 시도</button>
-        </div>
-        <p v-else-if="item.answer === HOLD_ANSWER" class="hold">{{ item.answer }}</p>
-        <template v-else>
-          <p class="answer">
-            <template v-for="(part, i) in answerParts(item.answer)" :key="i">
-              <button
-                v-if="i % 2 && item.citations[part - 1]"
-                type="button"
-                class="cite"
-                :aria-label="`출처 ${part}: ${item.citations[part - 1].section_title}`"
-                @click="openCitation(item.citations[part - 1])"
-              >
-                [{{ part }}]
-              </button>
-              <template v-else>{{ i % 2 ? `[${part}]` : part }}</template>
-            </template>
+    <div ref="log" class="panel-scroll">
+      <p v-if="!exchanges.length" class="empty">
+        위키에 정리된 내용으로만 답합니다. 답변의 번호를 누르면 근거 섹션으로 이동합니다.
+      </p>
+      <div class="chat-log" role="log" aria-label="질문과 답변">
+        <article v-for="item in exchanges" :key="item.key" class="exchange">
+          <p class="question">{{ item.question }}</p>
+          <p v-if="item.pending" class="pending" role="status">
+            <LoaderCircle :size="14" class="spin" aria-hidden="true" />
+            위키에서 근거를 찾는 중…
           </p>
-          <ol v-if="item.citations.length" class="sections" aria-label="근거 섹션">
-            <li v-for="(citation, n) in item.citations" :key="n">
-              <template v-if="pageTitle(citation.wiki_page_id)">
-                {{ pageTitle(citation.wiki_page_id) }} ›
+          <div v-else-if="item.error" class="save-error" role="alert">
+            {{ item.error }}
+            <button type="button" class="link" :disabled="busy" @click="ask(item)">
+              다시 시도
+            </button>
+          </div>
+          <p v-else-if="item.answer === HOLD_ANSWER" class="hold">{{ item.answer }}</p>
+          <template v-else>
+            <p class="answer">
+              <template v-for="(part, i) in answerParts(item.answer)" :key="i">
+                <button
+                  v-if="i % 2 && item.citations[part - 1]"
+                  type="button"
+                  class="cite"
+                  :aria-label="`출처 ${part}: ${item.citations[part - 1].section_title}`"
+                  @click="openCitation(item.citations[part - 1])"
+                >
+                  [{{ part }}]
+                </button>
+                <template v-else>{{ i % 2 ? `[${part}]` : part }}</template>
               </template>
-              {{ citation.section_title }}
-              <template v-if="httpUrl(citation.original_url)">
-                ·
-                <a :href="httpUrl(citation.original_url)" target="_blank" rel="noopener noreferrer">
+            </p>
+            <ol v-if="item.citations.length" class="sections" aria-label="근거 섹션">
+              <li v-for="(citation, n) in item.citations" :key="n">
+                <span>
+                  <template v-if="pageTitle(citation.wiki_page_id)">
+                    {{ pageTitle(citation.wiki_page_id) }} /
+                  </template>
+                  {{ citation.section_title }}
+                </span>
+                <a
+                  v-if="httpUrl(citation.original_url)"
+                  class="link"
+                  :href="httpUrl(citation.original_url)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   원문 열기
                 </a>
-              </template>
-            </li>
-          </ol>
-        </template>
-        <small v-if="!item.pending && item.latency_ms != null" class="latency">
-          {{ (item.latency_ms / 1000).toFixed(1) }}초
-        </small>
-      </article>
+              </li>
+            </ol>
+          </template>
+          <small v-if="!item.pending && item.latency_ms != null" class="latency">
+            {{ (item.latency_ms / 1000).toFixed(1) }}초
+          </small>
+        </article>
+      </div>
     </div>
-    <form ref="composer" class="composer" @submit.prevent="send">
+    <form class="composer" @submit.prevent="send">
       <textarea
         v-model="question"
-        rows="3"
+        rows="2"
         aria-label="위키에 질문하기"
-        placeholder="위키에 질문하기 (Shift+Enter 줄바꿈)"
+        placeholder="위키에 질문하기"
         @keydown.enter.exact="onEnter"
       ></textarea>
-      <button class="primary" type="submit" :disabled="busy || !question.trim()">
-        <SendHorizontal :size="15" aria-hidden="true" />
-        보내기
+      <button
+        class="btn btn-primary send"
+        type="submit"
+        aria-label="보내기"
+        :disabled="busy || !question.trim()"
+      >
+        <ArrowUp :size="16" />
       </button>
     </form>
   </div>
@@ -172,114 +186,115 @@ function onEnter(event) {
 
 <style scoped>
 .chat {
-  display: grid;
-  gap: 14px;
-  font-size: 14px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
 .chat-log {
   display: grid;
-  gap: 18px;
+  gap: 24px;
 }
 .exchange {
+  position: relative;
   display: grid;
   gap: 8px;
-}
-.question {
-  justify-self: end;
-  max-width: 88%;
-  padding: 8px 12px;
-  border-radius: 12px 12px 3px 12px;
-  background: var(--blue-wash);
-  color: var(--ink);
-  white-space: pre-wrap;
+  line-height: 1.7;
+  word-break: keep-all;
   overflow-wrap: anywhere;
+}
+/* 말풍선 대신 문서의 소제목처럼 굵은 질문, 그 아래 본문처럼 답 */
+.question {
+  font-weight: 600;
+  white-space: pre-wrap;
 }
 .answer {
   white-space: pre-line;
-  line-height: 1.75;
-  color: var(--text);
-  overflow-wrap: anywhere;
-  word-break: keep-all;
 }
 .pending {
   display: flex;
   align-items: center;
-  gap: 7px;
-  color: var(--muted);
-}
-.spin {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
-  }
+  gap: 8px;
+  color: var(--ink-2);
 }
 .hold {
-  padding: 10px 12px;
-  border-radius: var(--round);
-  background: var(--rail);
-  color: var(--muted);
-}
-.save-error {
-  margin-top: 0;
-}
-.save-error button:disabled {
-  color: var(--muted);
-  cursor: default;
+  color: var(--ink-2);
 }
 .sections {
-  margin: 0;
-  padding: 10px 12px 10px 30px;
-  border-radius: var(--round);
-  background: var(--note);
-  color: #4f493e;
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  color: var(--ink-2);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 20px;
+  list-style: none;
+  counter-reset: section;
 }
-.sections a {
-  color: var(--blue);
-  font-weight: 650;
+.sections li {
+  display: flex;
+  gap: 8px;
+  counter-increment: section;
 }
-.latency {
-  color: var(--muted);
-  font-size: 11px;
+.sections li::before {
+  content: counter(section);
+  flex: none;
+  width: 12px;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+.sections span {
+  flex: 1;
+  min-width: 0;
+}
+.sections .link {
+  flex: none;
+}
+/* 응답 시간은 그 문답에 손을 올리거나 초점을 줬을 때만, 다음 문답과의 여백에 보인다 */
+.latency {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.exchange:hover .latency,
+.exchange:focus-within .latency {
+  opacity: 1;
+}
 .composer {
-  display: grid;
+  display: flex;
+  flex: none;
+  align-items: flex-end;
   gap: 8px;
+  margin: 0 16px 16px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.composer:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-tint);
 }
 .composer textarea {
-  width: 100%;
-  resize: vertical;
-  min-height: 72px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--round);
-  background: #fff;
-  font: inherit;
-  color: inherit;
-  line-height: 1.55;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  line-height: 20px;
+  resize: none;
+  background: none;
 }
-.composer textarea:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
+.composer textarea::placeholder {
+  color: var(--ink-2);
 }
-.composer .primary {
-  justify-self: end;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.composer .primary:disabled {
-  background: var(--muted);
-  cursor: default;
-  opacity: 0.6;
+.send {
+  width: 28px;
+  padding: 0;
+  border-radius: 50%;
 }
 </style>

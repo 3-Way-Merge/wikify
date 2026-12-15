@@ -58,30 +58,16 @@ onMounted(async () => {
 <template>
   <LoginCard>
     <template v-if="error">
-      <p class="login-error" role="alert">{{ error }}</p>
-      <RouterLink to="/login" class="back">로그인 화면으로</RouterLink>
+      <p class="save-error" role="alert">{{ error }}</p>
+      <RouterLink to="/login" class="link">로그인 화면으로</RouterLink>
     </template>
-    <p v-else class="checking" role="status">Google 계정을 확인하는 중…</p>
+    <p v-else class="notice" role="status">Google 계정을 확인하는 중…</p>
   </LoginCard>
 </template>
 
 <style scoped>
-.login-error {
-  padding: 12px 14px;
-  background: #faeee8;
-  border-radius: 7px;
-  color: #883a1c;
-  font-size: 14px;
-  word-break: keep-all;
-}
-.back {
-  display: inline-block;
-  margin-top: 16px;
-  font-size: 14px;
-  font-weight: 650;
-}
-.checking {
-  color: var(--muted);
-  font-size: 14px;
+/* .gate가 왼쪽 정렬이라 문구 길이에 따라 상자 폭이 달라지지 않게 열 폭으로 늘린다 */
+.save-error {
+  justify-self: stretch;
 }
 </style>

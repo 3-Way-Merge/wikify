@@ -54,3 +54,10 @@ infra/backups/
 /wikify/
 *.dump
 *.sql.gz
+
+# Tauri desktop shell / PyInstaller sidecar build outputs
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/
+backend/build/
+backend/dist/

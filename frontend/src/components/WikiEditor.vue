@@ -1,6 +1,6 @@
 <script setup>
-// FR-11 직접 편집: CodeMirror 마크다운 편집과 미리보기. Mod-s로 save를 올린다
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+// FR-11 직접 편집: CodeMirror 마크다운 편집과 미리보기(v-model:preview). Mod-s로 save를 올린다
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import WikiReader from "@/components/WikiReader.vue";
@@ -12,13 +12,15 @@ const emit = defineEmits(["update:modelValue", "save", "cite"]);
 
 const pages = usePagesStore();
 const host = ref(null);
-const preview = ref(false);
+const preview = defineModel("preview", { type: Boolean, default: false });
 const previewDoc = computed(() =>
   preview.value ? renderWiki(props.modelValue, pages.bySlug) : null
 );
 let view;
 
 onMounted(() => {
+  // 새로 연 편집기는 늘 편집 화면에서 시작한다
+  preview.value = false;
   view = new EditorView({
     doc: props.modelValue,
     parent: host.value,
@@ -45,18 +47,15 @@ onMounted(() => {
 });
 onBeforeUnmount(() => view?.destroy());
 
-async function showEditor() {
-  preview.value = false;
+// 미리보기에서 돌아오면 다시 편집기에 커서를 둔다
+watch(preview, async (on) => {
+  if (on) return;
   await nextTick();
   view?.focus();
-}
+});
 </script>
 
 <template>
-  <div class="editor-tabs" role="group" aria-label="편집 보기">
-    <button type="button" :aria-pressed="!preview" @click="showEditor">마크다운 편집</button>
-    <button type="button" :aria-pressed="preview" @click="preview = true">미리보기</button>
-  </div>
   <div v-show="!preview" ref="host" class="wiki-editor"></div>
   <WikiReader v-if="previewDoc" :doc="previewDoc" @cite="emit('cite', $event)" />
 </template>

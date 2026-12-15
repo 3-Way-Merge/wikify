@@ -1,20 +1,27 @@
 <script setup>
-// S05 제안 검수: Dreaming 문장 패치(3단 비교)와 Compaction 문서 재구성(Diff 비교)을 검수한다.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
-import { createTwoFilesPatch } from "diff";
+// S05 제안 검수: Dreaming 문장 패치와 Compaction 문서 재구성을 한 건씩 문서처럼 읽고 수락·거절한다.
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { createTwoFilesPatch, diffWords } from "diff";
 import { html as diffHtml } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
-import { ListChecks } from "lucide-vue-next";
+import { ChevronDown, ChevronUp } from "lucide-vue-next";
 import { api, apiAll, ApiError, errorText } from "@/api/client";
 import { formatDate } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
 
 const REASONS = {
-  conflict: "기존 내용과 충돌",
-  user_edited: "직접 편집한 문서",
+  conflict: "충돌",
+  user_edited: "직접 편집 보호",
   delete: "삭제 제안",
-  compaction: "문서 다듬기(Compaction)",
+  compaction: "문서 다듬기",
+};
+// 왜 자동으로 반영하지 않고 확인을 요청했는지 (AGENTS.md §6.4)
+const WHY = {
+  conflict: "새 원문이 기존 문장과 달라 자동으로 바꾸지 않았습니다.",
+  user_edited: "직접 편집한 문서라 자동으로 바꾸지 않았습니다.",
+  delete: "문장을 지우는 변경이라 자동으로 반영하지 않았습니다.",
+  compaction: "문서 전체를 다시 구성한 결과라 자동으로 반영하지 않았습니다.",
 };
 const OPS = {
   replace: "문장 교체",
@@ -22,12 +29,6 @@ const OPS = {
   add: "문장 추가",
   compact: "문서 전체 재구성",
 };
-
-const narrowQuery = window.matchMedia("(max-width: 900px)");
-const narrow = ref(narrowQuery.matches);
-const onNarrow = (e) => (narrow.value = e.matches);
-narrowQuery.addEventListener("change", onNarrow);
-onBeforeUnmount(() => narrowQuery.removeEventListener("change", onNarrow));
 
 const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 // diff2html은 줄 내용을 이스케이프하고 파일 이름도 고정 문구만 넘긴다
@@ -41,10 +42,12 @@ const compactDiff = (p) => {
     withNewline(after)
   );
   return diffHtml(patch, {
-    outputFormat: narrow.value ? "line-by-line" : "side-by-side",
+    outputFormat: "line-by-line",
     matching: "lines",
     drawFileList: false,
     wrapLines: true,
+    // 다시 쓴 문단은 거의 모든 낱말이 달라 줄 안 강조가 얼룩만 만든다. 줄 단위 틴트만 남긴다
+    maxLineLengthHighlight: 0,
   });
 };
 
@@ -66,6 +69,13 @@ const plain = (text) =>
     .trim();
 const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const opOf = (p) => p.candidate_json.op || "replace";
+// 기존 문장과 변경안에서 달라진 낱말 [{value, added?, removed?}]. 화면에는 {{ }}로만 넣는다.
+// 한글은 기본 토크나이저가 음절마다 끊으므로 어절 단위로 나눈다
+const korean = new Intl.Segmenter("ko", { granularity: "word" });
+const wordDiff = (p) =>
+  diffWords(plain(p.candidate_json.before_text), plain(p.candidate_json.after_text), {
+    intlSegmenter: korean,
+  });
 
 const pageById = computed(() => Object.fromEntries(pages.pages.map((p) => [p.id, p])));
 // 서버 순서(기준 버전이 최근인 순)를 지키며 문서별로 묶는다
@@ -85,6 +95,19 @@ const groups = computed(() => {
   }
   return [...byPage.values()];
 });
+
+// 지금 읽는 제안은 목록에서의 자리로 기억한다. 처리된 제안이 빠지면 그 자리의 다음 제안이 열린다
+const ordered = computed(() => groups.value.flatMap((g) => g.items));
+const cursor = ref(0);
+const at = computed(() => Math.min(cursor.value, ordered.value.length - 1));
+const active = computed(() => ordered.value[at.value]);
+const activeGroup = computed(() => groups.value.find((g) => g.id === active.value?.wiki_page_id));
+// 다른 제안이 열리면 본문을 맨 위부터 보여 준다
+const scroller = ref(null);
+watch(
+  () => active.value?.id,
+  () => scroller.value?.scrollTo(0, 0)
+);
 
 async function load() {
   try {
@@ -148,66 +171,151 @@ onMounted(() => {
 
 <template>
   <AppShell>
+    <template #rail>
+      <nav v-if="ordered.length" class="queue" aria-label="승인 대기 제안">
+        <template v-for="g in groups" :key="g.id">
+          <div class="side-label">
+            <h2>{{ g.title }}</h2>
+          </div>
+          <button
+            v-for="p in g.items"
+            :key="p.id"
+            type="button"
+            class="nav-row"
+            :data-reason="p.reason"
+            :aria-current="p === active ? 'true' : undefined"
+            :disabled="busyId !== null"
+            @click="cursor = ordered.indexOf(p)"
+          >
+            <span>{{ REASONS[p.reason] || p.reason }}</span>
+            <small class="count">{{ OPS[opOf(p)] || opOf(p) }}</small>
+          </button>
+        </template>
+      </nav>
+    </template>
     <template #crumbs>
-      <ListChecks :size="16" aria-hidden="true" />
-      <strong>제안 검수</strong>
+      <template v-if="active">
+        <span>제안 검수</span>
+        <span class="sep" aria-hidden="true">/</span>
+        <strong>{{ activeGroup.title }}</strong>
+      </template>
+      <strong v-else>제안 검수</strong>
+    </template>
+    <template v-if="active" #actions>
+      <span class="step">{{ at + 1 }} / {{ ordered.length }}</span>
+      <button
+        type="button"
+        class="btn btn-icon"
+        aria-label="이전 제안"
+        :disabled="busyId !== null || at <= 0"
+        @click="cursor = at - 1"
+      >
+        <ChevronUp :size="16" />
+      </button>
+      <button
+        type="button"
+        class="btn btn-icon"
+        aria-label="다음 제안"
+        :disabled="busyId !== null || at >= ordered.length - 1"
+        @click="cursor = at + 1"
+      >
+        <ChevronDown :size="16" />
+      </button>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <!-- 제안마다 버튼을 새로 그려, 앞 제안에 한 입력(Enter 반복·더블클릭)이 다음 제안에 이어지지 않게 한다 -->
+      <button
+        :key="`reject-${active.id}`"
+        type="button"
+        class="btn"
+        data-action="reject"
+        :disabled="busyId !== null"
+        @click="decide(active, 'reject')"
+      >
+        거절
+      </button>
+      <button
+        :key="`accept-${active.id}`"
+        type="button"
+        class="btn btn-primary"
+        data-action="accept"
+        :disabled="busyId !== null"
+        @click="decide(active, 'accept')"
+      >
+        수락
+      </button>
     </template>
 
-    <main class="review">
-      <header class="review-head">
-        <h1>제안 검수</h1>
-        <p>
-          Dreaming이 바로 반영하지 않고 확인을 요청한 변경입니다. 근거 원문을 보고 수락하거나
-          거절하세요.
-        </p>
-      </header>
+    <main ref="scroller" class="page">
+      <div class="doc">
+        <div role="status" aria-live="polite">
+          <p v-if="notice" class="notice outcome">
+            {{ notice.text }}
+            <RouterLink v-if="notice.slug" :to="`/wiki/${notice.slug}/history`">
+              버전 기록 보기
+            </RouterLink>
+          </p>
+        </div>
 
-      <div role="status" aria-live="polite">
-        <p v-if="notice" class="notice">
-          {{ notice.text }}
-          <RouterLink v-if="notice.slug" :to="`/wiki/${notice.slug}/history`">
-            버전 기록 보기
-          </RouterLink>
-        </p>
-      </div>
+        <p v-if="loading" class="empty">불러오는 중…</p>
+        <p v-else-if="loadError" class="save-error" role="alert">{{ loadError }}</p>
+        <div v-else-if="!active" class="empty">
+          <b>승인 대기 중인 제안이 없습니다</b>
+          <p>Dreaming이나 문서 다듬기가 확인을 요청한 변경이 여기에 모입니다.</p>
+        </div>
 
-      <p v-if="loading" class="empty">불러오는 중…</p>
-      <p v-else-if="loadError" class="save-error" role="alert">{{ loadError }}</p>
-      <p v-else-if="!proposals.length" class="empty">승인 대기 중인 제안이 없습니다</p>
-
-      <section v-for="g in groups" :key="g.id" class="page-group" :aria-labelledby="`page-${g.id}`">
-        <h2 :id="`page-${g.id}`">
-          <RouterLink v-if="g.slug" :to="`/wiki/${g.slug}`">{{ g.title }}</RouterLink>
-          <template v-else>{{ g.title }}</template>
-          <small>{{ g.items.length }}건</small>
-        </h2>
-
-        <article v-for="p in g.items" :key="p.id" class="proposal" :aria-busy="busyId === p.id">
-          <header class="proposal-head">
-            <span class="reason" :data-reason="p.reason">{{ REASONS[p.reason] || p.reason }}</span>
-            <span class="op">{{ OPS[opOf(p)] || opOf(p) }}</span>
-          </header>
-          <p v-if="p.candidate_json.change_summary" class="summary">
-            {{ p.candidate_json.change_summary }}
+        <article v-if="active" :key="active.id" :aria-busy="busyId === active.id">
+          <h1 class="doc-title minor">
+            <RouterLink v-if="activeGroup.slug" :to="`/wiki/${activeGroup.slug}`">
+              {{ activeGroup.title }}
+            </RouterLink>
+            <template v-else>{{ activeGroup.title }}</template>
+          </h1>
+          <p v-if="cardErrors[active.id]" class="save-error" role="alert">
+            {{ cardErrors[active.id] }}
+          </p>
+          <p class="why">
+            <b :data-reason="active.reason">{{ REASONS[active.reason] || active.reason }}</b>
+            {{ WHY[active.reason] }}
+          </p>
+          <p v-if="active.candidate_json.change_summary" class="summary">
+            {{ active.candidate_json.change_summary }}
           </p>
 
-          <div v-if="opOf(p) === 'compact'" class="compact-review">
-            <!-- eslint-disable-next-line vue/no-v-html -- diff2html escapes diff line content -->
-            <div class="compact-diff" v-html="compactDiff(p)"></div>
-            <div class="column evidence compact-evidence">
-              <h3>연결된 근거 원문 ({{ (p.candidate_json.citations || []).length }}건)</h3>
-              <figure v-for="(c, i) in p.candidate_json.citations" :key="i">
-                <blockquote class="excerpt">{{ plain(c.quote_text) }}</blockquote>
-                <figcaption v-if="chunks[c.source_chunk_id]">
-                  <a
-                    v-if="httpUrl(chunks[c.source_chunk_id].document.original_url)"
-                    :href="httpUrl(chunks[c.source_chunk_id].document.original_url)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >{{ chunks[c.source_chunk_id].document.title }}</a
-                  >
-                  <span v-else>{{ chunks[c.source_chunk_id].document.title }}</span>
-                  ·
+          <!-- eslint-disable-next-line vue/no-v-html -- diff2html escapes diff line content -->
+          <div v-if="opOf(active) === 'compact'" class="diff" v-html="compactDiff(active)"></div>
+          <!-- 문장 하나의 변경: 지우는 문장(−)과 넣는 문장(+)을 Diff와 같은 줄 모양으로 쌓는다 -->
+          <div v-else class="change">
+            <p v-if="active.candidate_json.before_text" class="was">
+              <span class="sr-only">기존 문장</span>
+              <template v-for="(part, i) in wordDiff(active)" :key="i">
+                <del v-if="part.removed">{{ part.value }}</del>
+                <template v-else-if="!part.added">{{ part.value }}</template>
+              </template>
+            </p>
+            <p v-if="opOf(active) !== 'delete'" class="now">
+              <span class="sr-only">변경안</span>
+              <template v-for="(part, i) in wordDiff(active)" :key="i">
+                <ins v-if="part.added">{{ part.value }}</ins>
+                <template v-else-if="!part.removed">{{ part.value }}</template>
+              </template>
+            </p>
+          </div>
+
+          <section class="evidence" aria-labelledby="evidence-title">
+            <h2 id="evidence-title">근거 원문</h2>
+            <figure v-for="(c, i) in active.candidate_json.citations" :key="i">
+              <blockquote>{{ plain(c.quote_text) }}</blockquote>
+              <figcaption v-if="chunks[c.source_chunk_id]">
+                <a
+                  v-if="httpUrl(chunks[c.source_chunk_id].document.original_url)"
+                  class="link"
+                  :href="httpUrl(chunks[c.source_chunk_id].document.original_url)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >{{ chunks[c.source_chunk_id].document.title }}</a
+                >
+                <span v-else>{{ chunks[c.source_chunk_id].document.title }}</span>
+                <span>
                   {{
                     formatDate(
                       chunks[c.source_chunk_id].version_collected_at ||
@@ -215,242 +323,142 @@ onMounted(() => {
                     )
                   }}
                   수집
-                </figcaption>
-              </figure>
-              <p v-if="!p.candidate_json.citations?.length" class="none">인용한 원문이 없습니다</p>
-            </div>
-          </div>
-
-          <div v-else class="compare">
-            <div class="column before">
-              <h3>기존 문장</h3>
-              <p v-if="p.candidate_json.before_text" :class="{ removed: opOf(p) === 'delete' }">
-                {{ plain(p.candidate_json.before_text) }}
-              </p>
-              <p v-else class="none">새로 추가하는 문장입니다</p>
-            </div>
-            <div class="column after">
-              <h3>변경안</h3>
-              <p v-if="opOf(p) === 'delete'" class="none">삭제</p>
-              <p v-else>{{ plain(p.candidate_json.after_text) }}</p>
-            </div>
-            <div class="column evidence">
-              <h3>근거 원문</h3>
-              <figure v-for="(c, i) in p.candidate_json.citations" :key="i">
-                <blockquote class="excerpt">{{ plain(c.quote_text) }}</blockquote>
-                <figcaption v-if="chunks[c.source_chunk_id]">
-                  <a
-                    v-if="httpUrl(chunks[c.source_chunk_id].document.original_url)"
-                    :href="httpUrl(chunks[c.source_chunk_id].document.original_url)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >{{ chunks[c.source_chunk_id].document.title }}</a
-                  >
-                  <span v-else>{{ chunks[c.source_chunk_id].document.title }}</span>
-                  ·
-                  {{
-                    formatDate(
-                      chunks[c.source_chunk_id].version_collected_at ||
-                        chunks[c.source_chunk_id].document.collected_at
-                    )
-                  }}
-                  수집
-                </figcaption>
-              </figure>
-              <p v-if="!p.candidate_json.citations?.length" class="none">인용한 원문이 없습니다</p>
-            </div>
-          </div>
-
-          <p v-if="cardErrors[p.id]" class="save-error" role="alert">{{ cardErrors[p.id] }}</p>
-          <footer class="decide">
-            <button
-              type="button"
-              class="subtle reject"
-              :disabled="busyId !== null"
-              @click="decide(p, 'reject')"
-            >
-              거절
-            </button>
-            <button
-              type="button"
-              class="primary"
-              :disabled="busyId !== null"
-              @click="decide(p, 'accept')"
-            >
-              수락
-            </button>
-          </footer>
+                </span>
+              </figcaption>
+            </figure>
+            <p v-if="!active.candidate_json.citations?.length" class="none">
+              인용한 원문이 없습니다
+            </p>
+          </section>
         </article>
-      </section>
+      </div>
     </main>
   </AppShell>
 </template>
 
 <style scoped>
-.review {
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: clamp(24px, 2.6vw, 42px) clamp(20px, 3vw, 50px) 64px;
+.queue {
+  padding: 0 8px 16px;
 }
-.review-head h1 {
-  font-size: clamp(24px, 2.2vw, 32px);
-  letter-spacing: -0.035em;
+/* 제안이 바뀐 직후에는 잠깐 눌리지 않게 해, 더블클릭의 둘째 클릭이 다음 제안을 처리하지 않게 한다.
+   보이는 움직임이 아니라서 '동작 줄이기'의 전역 animation: none보다 앞서게 !important를 붙인다 */
+[data-action] {
+  animation: arm 400ms step-end !important;
 }
-.review-head p {
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 14px;
-  word-break: keep-all;
+@keyframes arm {
+  from {
+    pointer-events: none;
+  }
 }
-.page-group {
-  margin-top: 30px;
+.outcome {
+  margin-bottom: 32px;
 }
-.page-group h2 {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-  font-size: 19px;
-  letter-spacing: -0.03em;
-}
-.page-group h2 small {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-}
-.proposal {
+.doc > article > .save-error {
   margin-top: 16px;
-  padding: 18px 20px;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 10px;
 }
-.proposal-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.reason {
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 650;
-  color: #7a5414;
-  background: var(--note);
-}
-.reason[data-reason="user_edited"] {
-  color: var(--blue);
-  background: var(--blue-wash);
-}
-.reason[data-reason="delete"] {
-  color: #883a1c;
-  background: #faeee8;
-}
-.reason[data-reason="compaction"] {
-  color: #1f5c43;
-  background: #e6f4ee;
-}
-.compact-review {
-  display: grid;
-  gap: 12px;
-  margin-top: 14px;
-}
-.compact-diff {
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--round);
-}
-.compact-evidence {
-  max-height: 240px;
-  overflow-y: auto;
-}
-.op {
-  color: var(--muted);
-  font-size: 12px;
-}
-.summary {
+/* 왜 확인을 요청했는지: 사유 이름과 한 줄 설명 */
+.why {
   margin-top: 8px;
-  color: var(--text);
-  font-size: 14px;
-  word-break: keep-all;
-}
-.compare {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 14px;
-}
-.column {
-  padding: 14px 16px;
-  border-radius: var(--round);
-  background: var(--rail);
-  font-size: 15px;
-  line-height: 1.75;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-.column.after {
-  background: var(--blue-wash);
+.why b {
+  margin-right: 8px;
+  font-weight: 600;
 }
-.column.evidence {
-  background: var(--note);
+.summary {
+  color: var(--ink-2);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
-.column h3 {
-  margin-bottom: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
+/* 전역 .diff와 같은 줄 모양: 틴트는 본문 열보다 24px씩 넓고, 그 여백에 −/+가 놓인다 */
+.change,
+.diff {
+  margin-top: 32px;
 }
-.column.after h3 {
-  color: var(--blue);
+.change {
+  margin-inline: -24px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  font-size: 16px;
+  line-height: 1.7;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
-.column.evidence h3 {
-  color: #6c5525;
+.change p {
+  position: relative;
+  padding: 4px 24px;
 }
-.removed {
-  text-decoration: line-through;
-  text-decoration-color: #b0583a;
+.change p::before {
+  position: absolute;
+  left: 0;
+  width: 24px;
+  color: var(--ink-2);
+  text-align: center;
+}
+.was {
+  background: var(--danger-tint);
+}
+.was::before {
+  content: "-";
+}
+.now {
+  background: var(--added-tint);
+}
+.now::before {
+  content: "+";
+}
+del,
+ins {
+  padding: 2px 0;
+  border-radius: 2px;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+del {
+  background: var(--del-mark);
+}
+ins {
+  background: var(--ins-mark);
+}
+/* 문장을 통째로 넣거나 지우는 제안은 줄 틴트만으로 충분하다 */
+.change p:only-child del,
+.change p:only-child ins {
+  background: none;
 }
 .none {
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--ink-2);
+}
+.evidence {
+  margin-top: 48px;
+}
+.evidence h2 {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
 }
 .evidence figure {
-  margin: 0;
+  padding: 12px 0;
 }
 .evidence figure + figure {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #e6dcc0;
+  border-top: 1px solid var(--hairline);
 }
 .evidence blockquote {
-  margin: 0;
+  line-height: 1.7;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .evidence figcaption {
-  margin-top: 4px;
-  color: #645e50;
-  font-size: 12px;
-}
-.decide {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 14px;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.reject {
-  border: 1px solid var(--line);
-}
-.decide button:disabled {
-  opacity: 0.55;
-  cursor: progress;
-}
-@media (max-width: 900px) {
-  .compare {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .proposal {
-    padding: 16px;
-  }
+.evidence .none {
+  margin-top: 8px;
 }
 </style>
