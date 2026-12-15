@@ -11,26 +11,31 @@ const BOOT_ERRORS = {
 };
 
 // #app 안에 부트 상태를 그리고 start_backend가 성공할 때까지 기다린다. 실패하면 다시 시도 버튼을 그린다.
+// Vue를 올리기 전이라 DOM으로 직접 그린다. 모양은 wikify.css의 .gate가 맡는다.
 export function bootDesktop() {
   const root = document.getElementById("app");
+  const gate = document.createElement("main");
+  gate.className = "gate";
+  const wordmark = document.createElement("h1");
+  wordmark.textContent = "Wikify";
+  root.replaceChildren(gate);
   return new Promise((resolve) => {
     const attempt = () => {
-      root.replaceChildren();
       const status = document.createElement("p");
       status.setAttribute("role", "status");
       status.textContent = "로컬 엔진을 시작하는 중입니다…";
-      root.append(status);
+      gate.replaceChildren(wordmark, status);
       invoke("start_backend").then(resolve, (code) => {
-        root.replaceChildren();
         const alert = document.createElement("p");
         alert.setAttribute("role", "alert");
         alert.textContent =
           BOOT_ERRORS[code] || "로컬 엔진을 시작하지 못했습니다. 다시 시도하세요.";
         const retry = document.createElement("button");
         retry.type = "button";
+        retry.className = "btn btn-outline";
         retry.textContent = "다시 시도";
         retry.addEventListener("click", attempt);
-        root.append(alert, retry);
+        gate.replaceChildren(wordmark, alert, retry);
       });
     };
     attempt();

@@ -1,8 +1,7 @@
 <script setup>
-// S02 (1) 원문 추가: 텍스트·URL·PDF·Notion 한 건이나 로컬 폴더 하나를 보내고 수집 Job이 끝날 때까지 따라간다.
+// S02 원문 추가(우측 패널): 텍스트·URL·PDF·Notion 한 건이나 로컬 폴더 하나를 보내고 수집 Job이 끝날 때까지 따라간다.
 // 입력 칸의 name이 곧 API 필드명이라 폼 값을 그대로 요청 본문으로 쓴다.
 import { onUnmounted, ref } from "vue";
-import { FilePlus } from "lucide-vue-next";
 import { api, errorText, waitForJob } from "@/api/client";
 import { invoke, isDesktop } from "@/desktop";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
@@ -110,7 +109,7 @@ async function submit(event) {
       return;
     }
     result.value = versions_created
-      ? `원문 ${ids.length}건을 등록했습니다. 아래 목록에서 선택해 두었습니다.`
+      ? `원문 ${ids.length}건을 등록했습니다. 목록에서 선택해 두었습니다.`
       : "바뀐 내용이 없어 새 버전을 만들지 않았습니다.";
     emit("collected", rows);
     form.reset();
@@ -128,12 +127,8 @@ async function submit(event) {
 </script>
 
 <template>
-  <section aria-labelledby="add-title">
-    <header class="side-title">
-      <FilePlus :size="20" aria-hidden="true" />
-      <h2 id="add-title">원문 추가</h2>
-    </header>
-    <div class="editor-tabs" role="group" aria-label="원문 종류">
+  <section aria-label="원문 추가">
+    <div class="tabs" role="group" aria-label="원문 종류">
       <button
         v-for="[id, label] in TABS"
         :key="id"
@@ -144,7 +139,7 @@ async function submit(event) {
         {{ label }}
       </button>
     </div>
-    <form @submit.prevent="submit">
+    <form class="form" @submit.prevent="submit">
       <fieldset :disabled="busy">
         <template v-if="tab === 'notion'">
           <label>
@@ -158,8 +153,8 @@ async function submit(event) {
           </label>
         </template>
         <template v-else-if="tab === 'local'">
-          <div v-if="isDesktop" class="submit-row">
-            <button type="button" @click="pickFolder">폴더 선택</button>
+          <div v-if="isDesktop">
+            <button type="button" class="btn btn-outline" @click="pickFolder">폴더 선택</button>
           </div>
           <p v-if="foldersLoading" class="hint" role="status">폴더 목록을 불러오는 중입니다.</p>
           <p v-else-if="folders && !folders.length" class="hint">
@@ -169,7 +164,7 @@ async function submit(event) {
               <code>LOCAL_SOURCE_ROOTS</code>를 설정하세요.
             </template>
           </p>
-          <fieldset v-else-if="folders">
+          <fieldset v-else-if="folders" class="folders">
             <legend>워크스페이스</legend>
             <label v-for="f in folders" :key="f.id" class="choice">
               <input v-model="folderId" type="radio" name="folder_id" :value="f.id" required />
@@ -180,12 +175,12 @@ async function submit(event) {
         </template>
         <template v-else>
           <label>
-            <span>제목<span v-if="tab === 'url'" class="optional"> (선택)</span></span>
+            <span>제목<template v-if="tab === 'url'"> (선택)</template></span>
             <input name="title" maxlength="500" :required="tab !== 'url'" />
           </label>
           <label v-if="tab === 'text'">
             본문
-            <textarea name="text" rows="7" required></textarea>
+            <textarea name="text" rows="9" required></textarea>
           </label>
           <label v-else-if="tab === 'url'">
             URL
@@ -196,23 +191,30 @@ async function submit(event) {
             <input name="file" type="file" accept="application/pdf,.pdf" required />
           </label>
         </template>
-        <div v-if="tab !== 'local'" class="submit-row">
-          <button class="primary" type="submit">{{ busy ? "수집 중…" : "수집 시작" }}</button>
+        <div v-if="tab !== 'local'" class="form-actions">
+          <button class="btn btn-primary" type="submit">
+            {{ busy ? "수집 중…" : "수집 시작" }}
+          </button>
         </div>
-        <div v-else-if="folders?.length" class="submit-row">
-          <button class="primary" type="submit">{{ busy ? "가져오는 중…" : "가져오기" }}</button>
+        <div v-else-if="folders?.length" class="form-actions">
+          <button class="btn btn-primary" type="submit">
+            {{ busy ? "가져오는 중…" : "가져오기" }}
+          </button>
         </div>
       </fieldset>
     </form>
-    <div aria-live="polite">
+    <div class="result" aria-live="polite">
       <SourceJobProgress v-if="job" label="수집 작업" :status="job.status">
         <p v-if="result" class="notice">{{ result }}</p>
         <template v-if="summary">
-          <p class="notice">
-            신규 {{ summary.counts.created }} · 변경 {{ summary.counts.updated }} · 변경 없음
-            {{ summary.counts.unchanged }} · 복원 미지원 {{ summary.counts.restored_unsupported }} ·
-            제외 {{ summary.counts.excluded }} · 실패 {{ summary.counts.failed }} (탐색
-            {{ summary.counts.scanned }})
+          <p class="notice counts">
+            <span>신규 {{ summary.counts.created }}</span>
+            <span>변경 {{ summary.counts.updated }}</span>
+            <span>변경 없음 {{ summary.counts.unchanged }}</span>
+            <span>복원 미지원 {{ summary.counts.restored_unsupported }}</span>
+            <span>제외 {{ summary.counts.excluded }}</span>
+            <span>실패 {{ summary.counts.failed }}</span>
+            <span>탐색 {{ summary.counts.scanned }}</span>
           </p>
           <p v-if="summary.counts.restored_unsupported > 0" class="notice">
             기존 수집본이 유지되며, 로컬 파일과 DB의 현재 내용이 다를 수 있습니다.
@@ -225,7 +227,7 @@ async function submit(event) {
     </div>
     <p v-if="error" class="save-error" role="alert">
       {{ error }}
-      <button v-if="tab === 'local' && !folders" type="button" @click="loadFolders">
+      <button v-if="tab === 'local' && !folders" type="button" class="link" @click="loadFolders">
         다시 시도
       </button>
     </p>
@@ -233,76 +235,36 @@ async function submit(event) {
 </template>
 
 <style scoped>
-fieldset {
-  display: grid;
-  gap: 14px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-width: 0;
+/* 288px 패널에 다섯 탭이 한 줄로 들어가게 간격을 줄인다 */
+.tabs {
+  gap: 12px;
 }
-label {
-  display: grid;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
+.form {
+  margin-top: 16px;
 }
-input:not([type="file"], [type="radio"]),
-textarea {
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid #d8dad8;
-  border-radius: 7px;
-  background: #fff;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 400;
-}
-textarea {
-  resize: vertical;
-  line-height: 1.6;
-}
-input:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 0;
-}
-input[type="file"] {
-  font-size: 13px;
-  font-weight: 400;
-}
-legend {
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
+.folders {
+  gap: 8px;
 }
 .choice {
   display: flex;
   align-items: center;
   gap: 8px;
+  color: var(--ink);
+  font-size: 14px;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
-.hint {
-  font-size: 13px;
-  color: var(--muted);
+.result,
+.save-error {
+  margin-top: 16px;
 }
-.save-error button {
-  display: inline;
-  margin-left: 6px;
-}
-small,
-.optional {
-  color: var(--muted);
-  font-weight: 400;
-}
-.submit-row {
+.counts {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  font-variant-numeric: tabular-nums;
 }
-.primary:disabled {
-  opacity: 0.6;
-  cursor: progress;
+code {
+  font: 12px var(--mono);
 }
 </style>

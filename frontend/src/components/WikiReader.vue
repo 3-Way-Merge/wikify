@@ -2,7 +2,6 @@
 // 렌더링한 위키 본문과 "연결된 문서". 내부 링크는 라우터로 열고, [n]은 cite(n)로 올린다
 import { computed, ref, watchPostEffect } from "vue";
 import { useRouter } from "vue-router";
-import { ArrowRight, Link2 } from "lucide-vue-next";
 import { usePagesStore } from "@/stores/pages";
 
 const props = defineProps({
@@ -43,37 +42,32 @@ watchPostEffect(() => {
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- lib/markdown.js가 html:false로 만들고 삽입 글자를 모두 이스케이프한다 -->
   <article ref="article" class="prose" @click="onClick" v-html="doc.html"></article>
-  <section v-if="related.length" class="related">
-    <h2><Link2 :size="16" aria-hidden="true" />연결된 문서</h2>
-    <div>
-      <RouterLink
-        v-for="p in related"
-        :key="p.slug"
-        :to="{ name: 'wiki', params: { slug: p.slug } }"
-      >
-        {{ p.title }}<ArrowRight :size="14" aria-hidden="true" />
-      </RouterLink>
-    </div>
-  </section>
+  <nav v-if="related.length" class="related" aria-labelledby="related-title">
+    <h2 id="related-title">연결된 문서</h2>
+    <RouterLink
+      v-for="p in related"
+      :key="p.slug"
+      class="link"
+      :to="{ name: 'wiki', params: { slug: p.slug } }"
+    >
+      {{ p.title }}
+    </RouterLink>
+  </nav>
 </template>
 
 <style scoped>
-.prose :deep(.cite[aria-current="true"]) {
-  color: #fff;
-  background: var(--blue);
-}
-.related a {
+.related {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--round);
-  padding: 7px 9px;
-  font-size: 13px;
-  color: var(--text);
-  text-decoration: none;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 48px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
 }
-.related a:hover {
-  background: var(--blue-wash);
+.related h2 {
+  width: 100%;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
 }
 </style>

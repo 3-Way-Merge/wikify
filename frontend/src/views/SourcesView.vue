@@ -1,8 +1,8 @@
 <script setup>
-// S02 원문 등록·목록·컴파일: 원문을 모으고, 고른 원문과 스키마로 위키를 만든 뒤 S03으로 보낸다.
+// S02 원문 목록·등록·컴파일: 목록에서 원문을 고르고 아래 막대에서 위키를 만든다. 등록 폼은 우측 패널로 연다.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { Files, Sparkles } from "lucide-vue-next";
+import { X } from "lucide-vue-next";
 import { api, apiAll, errorText, waitForJob } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
@@ -37,6 +37,9 @@ const compiling = ref(false);
 const compileError = ref("");
 const compileNote = ref("");
 const openPath = ref("");
+
+// 원문 추가 패널. 원문이 하나도 없으면 처음부터 열어 둔다 (onMounted)
+const adding = ref(false);
 
 // 화면을 떠나면 폴링을 멈추고, 끝난 컴파일이 사용자를 끌고 가지 않게 한다
 const leaving = new AbortController();
@@ -112,28 +115,34 @@ async function compile() {
   }
 }
 
-onMounted(() => {
-  loadSources();
+onMounted(async () => {
   loadSchemas();
+  await loadSources();
+  if (listState.value === "ok" && !sources.value.length) adding.value = true;
 });
 </script>
 
 <template>
-  <AppShell>
+  <AppShell :panel-open="adding">
     <template #crumbs>
-      <Files :size="16" aria-hidden="true" />
       <strong>원문</strong>
     </template>
+    <template #actions>
+      <button
+        type="button"
+        class="btn"
+        data-panel="add"
+        :aria-pressed="adding"
+        @click="adding = !adding"
+      >
+        원문 추가
+      </button>
+    </template>
 
-    <main class="reader">
-      <SourceAddForm class="panel" @collected="onCollected" />
-
-      <section class="panel" aria-labelledby="list-title">
-        <header class="side-title">
-          <Files :size="20" aria-hidden="true" />
-          <h2 id="list-title">원문 목록</h2>
-          <span class="count">{{ rows.length }}건 · {{ selected.length }}건 선택됨</span>
-        </header>
+    <main class="page">
+      <div class="doc">
+        <h1 class="doc-title">원문</h1>
+        <p class="doc-meta">{{ rows.length }}건</p>
         <p v-if="listState === 'loading'" class="empty">불러오는 중…</p>
         <p v-else-if="listState === 'error'" class="save-error">
           원문 목록을 불러오지 못했습니다.
@@ -169,76 +178,73 @@ onMounted(() => {
                 <td>
                   <label :for="`source-${row.id}`">{{ row.title }}</label>
                 </td>
-                <td>
-                  <span class="type">{{ TYPE_LABEL[row.source_type] ?? row.source_type }}</span>
-                </td>
-                <td class="num">{{ formatDateTime(row.collected_at) || "–" }}</td>
-                <td class="num">
+                <td class="meta">{{ TYPE_LABEL[row.source_type] ?? row.source_type }}</td>
+                <td class="meta">{{ formatDateTime(row.collected_at) || "–" }}</td>
+                <td class="meta">
                   {{ row.latest_version_no ? `v${row.latest_version_no}` : "–" }}
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
-      </section>
+      </div>
+    </main>
 
-      <section class="panel" aria-labelledby="compile-title">
-        <header class="side-title">
-          <Sparkles :size="20" aria-hidden="true" />
-          <h2 id="compile-title">위키 만들기</h2>
-        </header>
+    <footer class="compile" aria-label="위키 만들기">
+      <div v-if="compileJob || compileError" class="compile-status">
+        <SourceJobProgress v-if="compileJob" label="위키 만들기 작업" :status="compileJob.status">
+          <p v-if="compileNote" class="notice">{{ compileNote }}</p>
+          <RouterLink v-if="openPath" class="link" :to="openPath">위키 열기</RouterLink>
+        </SourceJobProgress>
+        <p v-if="compileError" class="save-error" role="alert">{{ compileError }}</p>
+      </div>
+      <div class="form bare compile-row">
         <p v-if="schemas && !schemas.length" class="save-error">
           사용할 스키마가 없습니다. 스키마 목록을 불러오지 못했거나 프리셋이 적재되지 않았습니다.
         </p>
-        <label v-else class="schema">
+        <label v-else>
           스키마
           <select v-model="schemaId" :disabled="compiling">
             <option v-for="s in schemas" :key="s.id" :value="s.id">
-              {{ s.name }} · revision {{ s.revision }}
+              {{ s.name }} (revision {{ s.revision }})
             </option>
           </select>
         </label>
-        <p v-if="schema?.rules_json?.sections" class="sections">
-          {{ schema.rules_json.sections.join(" / ") }}
+        <p class="hint sections">
+          <template v-if="schema?.rules_json?.sections">
+            {{ schema.rules_json.sections.join(" / ") }}
+          </template>
         </p>
-        <div class="submit-row">
-          <button
-            class="primary"
-            type="button"
-            :disabled="!selected.length || !schemaId || compiling"
-            @click="compile"
-          >
-            선택한 원문 {{ selected.length }}건으로 위키 만들기
-          </button>
-        </div>
-        <SourceJobProgress v-if="compileJob" label="위키 만들기 작업" :status="compileJob.status">
-          <p v-if="compileNote" class="notice">{{ compileNote }}</p>
-          <RouterLink v-if="openPath" :to="openPath">위키 열기</RouterLink>
-        </SourceJobProgress>
-        <p v-if="compileError" class="save-error" role="alert">{{ compileError }}</p>
-      </section>
-    </main>
+        <button
+          class="btn btn-primary"
+          type="button"
+          :disabled="!selected.length || !schemaId || compiling"
+          @click="compile"
+        >
+          {{ selected.length ? `${selected.length}건으로 위키 만들기` : "위키 만들기" }}
+        </button>
+      </div>
+    </footer>
+
+    <template #panel>
+      <header class="panel-head">
+        <h2>원문 추가</h2>
+        <button type="button" class="btn btn-icon" aria-label="패널 닫기" @click="adding = false">
+          <X :size="16" />
+        </button>
+      </header>
+      <SourceAddForm class="panel-scroll" @collected="onCollected" />
+    </template>
   </AppShell>
 </template>
 
 <style scoped>
-.reader {
-  display: grid;
-  /* 넓은 표가 열을 키우지 않고 자기 안에서 가로 스크롤되게 한다 */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 34px;
-}
-.panel + .panel {
-  padding-top: 28px;
-  border-top: 1px solid var(--line);
-}
-.count {
-  margin-left: auto;
-  font-size: 13px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.doc > .empty,
+.doc > .save-error {
+  margin-top: 32px;
 }
 .table-wrap {
+  margin-top: 32px;
   overflow-x: auto;
 }
 table {
@@ -246,82 +252,77 @@ table {
   /* 좁은 화면에서는 제목을 잘게 꺾지 않고 표만 가로로 스크롤한다 */
   min-width: 560px;
   border-collapse: collapse;
-  font-size: 14px;
 }
-th {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 650;
+th,
+td {
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
   text-align: left;
   white-space: nowrap;
 }
-td {
-  padding: 10px;
-  border-bottom: 1px solid var(--line);
-  vertical-align: middle;
+th {
+  border-color: var(--line);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
 }
-td:first-child,
-th:first-child {
-  width: 36px;
+/* 체크박스는 화면 제목과 같은 왼쪽 선에, 마지막 칸은 오른쪽 선에 맞춘다 */
+th:first-child,
+td:first-child {
+  padding: 0 8px 0 0;
+  /* 체크박스를 칸 가운데 줄에 맞춘다 */
+  line-height: 0;
 }
-td label {
-  cursor: pointer;
+th:nth-child(2),
+td:nth-child(2) {
+  width: 100%;
+  padding-left: 0;
+  white-space: normal;
   word-break: keep-all;
 }
-tr.fresh {
-  background: var(--blue-wash);
+th:last-child,
+td:last-child {
+  padding-right: 0;
+  text-align: right;
 }
-input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--blue);
+td label {
+  display: block;
+  padding: 8px 0;
 }
-.type {
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--note);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.num {
-  color: var(--muted);
+.meta {
+  color: var(--ink-2);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
-.schema {
+tr.fresh {
+  background: var(--accent-tint);
+}
+/* 고른 원문으로 위키를 만드는 막대: 본문 스크롤 밖, 창 아래에 붙는다. 윗선이 사이드바 계정 줄의 윗선과 이어진다 */
+.compile {
+  flex: none;
+  padding: 0 8px 0 16px;
+  border-top: 1px solid var(--hairline);
+}
+.compile-status {
   display: grid;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
+  gap: 8px;
+  padding: 12px 0 4px;
 }
-select {
-  max-width: 360px;
-  padding: 8px 10px;
-  border: 1px solid #d8dad8;
-  border-radius: 7px;
-  background: #fff;
-  font: inherit;
-  font-size: 14px;
-}
-select:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 0;
+.compile-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: calc(var(--bar) - 1px);
 }
 .sections {
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 13px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.submit-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-.primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.compile-row .save-error {
+  flex: 1;
 }
 </style>

@@ -1,7 +1,7 @@
 <script setup>
-// S03 우측 패널: 출처 노트(위키 문장 ↔ 수집 당시 원문 대조)와 질문하기(챗봇)
-import { computed, reactive, watch } from "vue";
-import { ArrowUpRight, MessageCircle, Quote } from "lucide-vue-next";
+// S03 우측 패널: 출처(위키 문장 ↔ 수집 당시 원문 대조)와 질문(챗봇). 어느 쪽을 보일지는 상단 바가 tab으로 정한다
+import { computed, nextTick, reactive, watch } from "vue";
+import { ChevronDown, ChevronUp, X } from "lucide-vue-next";
 import { api } from "@/api/client";
 import { formatDate } from "@/lib/format";
 import { plainText } from "@/lib/markdown";
@@ -11,12 +11,25 @@ const props = defineProps({
   sentences: { type: Array, required: true }, // version.sentences
   sections: { type: Object, required: true }, // {n: 소제목} (renderWiki 결과)
 });
-const emit = defineEmits(["open-citation"]);
+const emit = defineEmits(["open-citation", "close"]);
 const selected = defineModel("selected", { type: Number, default: null });
 const tab = defineModel("tab", { type: String, default: "sources" });
 
 const numberOf = (s) => Number(s.sentence_id.slice(1));
-const sentence = computed(() => props.sentences.find((s) => numberOf(s) === selected.value));
+const index = computed(() => props.sentences.findIndex((s) => numberOf(s) === selected.value));
+const sentence = computed(() => props.sentences[index.value]);
+
+// 이전·다음 인용으로 옮기고, 본문의 그 [n]이 화면 밖이면 보이는 데까지만 스크롤한다
+function step(delta) {
+  const next = props.sentences[index.value + delta];
+  if (!next) return;
+  selected.value = numberOf(next);
+  nextTick(() =>
+    document
+      .querySelector(`.prose button.cite[data-n="${selected.value}"]`)
+      ?.scrollIntoView({ block: "nearest" })
+  );
+}
 
 // 청크는 불변(SourceVersion)이라 한 번 받은 것은 다시 부르지 않는다.
 // 실패하면 상세 응답의 quote_text·original_url로 보여 준다
@@ -51,7 +64,7 @@ const safeUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 function collected(chunk) {
   const version = formatDate(chunk.version_collected_at);
   const first = formatDate(chunk.document.collected_at);
-  return first && first !== version ? `${version} 수집 · 최초 수집 ${first}` : `${version} 수집`;
+  return first && first !== version ? `${version} 수집, 최초 수집 ${first}` : `${version} 수집`;
 }
 
 const papers = computed(() =>
@@ -78,105 +91,143 @@ const papers = computed(() =>
 </script>
 
 <template>
-  <aside class="inspector" aria-label="출처 노트와 질문하기">
-    <div class="tabs" role="group" aria-label="오른쪽 패널 보기">
-      <button type="button" :aria-pressed="tab === 'sources'" @click="tab = 'sources'">
-        <Quote :size="18" aria-hidden="true" />출처 노트
+  <header class="panel-head">
+    <h2>{{ tab === "sources" ? "출처" : "질문" }}</h2>
+    <template v-if="tab === 'sources' && sentences.length">
+      <span class="step">{{ index < 0 ? "–" : index + 1 }} / {{ sentences.length }}</span>
+      <button
+        type="button"
+        class="btn btn-icon"
+        aria-label="이전 인용"
+        :disabled="index <= 0"
+        @click="step(-1)"
+      >
+        <ChevronUp :size="16" />
       </button>
-      <button type="button" :aria-pressed="tab === 'chat'" @click="tab = 'chat'">
-        <MessageCircle :size="18" aria-hidden="true" />질문하기
+      <button
+        type="button"
+        class="btn btn-icon"
+        aria-label="다음 인용"
+        :disabled="index >= sentences.length - 1"
+        @click="step(1)"
+      >
+        <ChevronDown :size="16" />
       </button>
-    </div>
+    </template>
+    <button type="button" class="btn btn-icon" aria-label="패널 닫기" @click="emit('close')">
+      <X :size="16" />
+    </button>
+  </header>
 
-    <div v-show="tab === 'sources'">
-      <p v-if="!sentences.length" class="source-empty">현재 본문에 연결된 인용이 없습니다.</p>
-      <template v-else>
-        <div class="cite-switcher" role="group" aria-label="대조할 인용 선택">
-          <button
-            v-for="s in sentences"
-            :key="s.sentence_id"
-            type="button"
-            :aria-pressed="numberOf(s) === selected"
-            :aria-label="`인용 ${numberOf(s)} 선택`"
-            @click="selected = numberOf(s)"
-          >
-            [{{ numberOf(s) }}]
-          </button>
-        </div>
-
-        <p v-if="!sentence" class="source-empty">
-          인용 [{{ selected }}]에 연결된 문장이 없습니다. 직접 편집으로 새로 넣은 번호일 수
-          있습니다.
+  <div v-show="tab === 'sources'" class="panel-scroll evidence">
+    <p v-if="!sentences.length" class="empty">현재 본문에 연결된 인용이 없습니다.</p>
+    <p v-else-if="!sentence" class="empty">
+      인용 [{{ selected }}]에 연결된 문장이 없습니다. 직접 편집으로 새로 넣은 번호일 수 있습니다.
+    </p>
+    <template v-else>
+      <section>
+        <h3>
+          위키 문장<span class="cite on">[{{ selected }}]</span>
+          <small v-if="sections[selected]">{{ sections[selected] }}</small>
+        </h3>
+        <p class="claim">{{ plainText(sentence.text) }}</p>
+        <p v-if="sentence.user_edited" class="hint">
+          직접 편집한 문장입니다. 아래 원문과 대조해 주세요.
         </p>
-        <template v-else>
-          <div class="claim-block">
-            <h3>
-              위키 문장<small v-if="sections[selected]"> · {{ sections[selected] }}</small>
-            </h3>
-            <p>{{ plainText(sentence.text) }}</p>
-            <small v-if="sentence.user_edited"
-              >직접 편집한 문장입니다. 아래 원문과 대조해 주세요.</small
-            >
-          </div>
-          <p v-if="!papers.length" class="source-empty">이 문장에 연결된 출처가 없습니다.</p>
-          <section v-for="p in papers" :key="p.id" class="source-paper">
-            <h3>수집 당시 원문</h3>
-            <template v-if="p.chunk">
-              <p class="source-name">{{ p.chunk.document.title }}</p>
-              <p class="source-meta">
-                {{ TYPE_LABEL[p.chunk.document.source_type] ?? p.chunk.document.source_type }} ·
-                버전 {{ p.chunk.version_no }} · {{ collected(p.chunk) }} · {{ p.chunk.ordinal }}번째
-                구간
-              </p>
-            </template>
-            <p v-else-if="p.loading" class="source-meta">원문 구간을 불러오는 중입니다.</p>
-            <blockquote class="excerpt">
-              {{ p.parts[0] }}<mark>{{ p.parts[1] }}</mark
-              >{{ p.parts[2] }}
-            </blockquote>
-            <a v-if="p.url" class="source-link" :href="p.url" target="_blank" rel="noopener">
-              원본 열기<ArrowUpRight :size="15" aria-hidden="true" /><span class="sr-only"
-                >(새 탭)</span
-              >
-            </a>
-          </section>
+      </section>
+      <p v-if="!papers.length" class="empty">이 문장에 연결된 출처가 없습니다.</p>
+      <section v-for="p in papers" :key="p.id">
+        <h3>수집 당시 원문</h3>
+        <template v-if="p.chunk">
+          <p class="source-name">{{ p.chunk.document.title }}</p>
+          <p class="source-meta">
+            <span>{{
+              TYPE_LABEL[p.chunk.document.source_type] ?? p.chunk.document.source_type
+            }}</span>
+            <span>버전 {{ p.chunk.version_no }}</span>
+            <span>{{ collected(p.chunk) }}</span>
+            <span>{{ p.chunk.ordinal }}번째 구간</span>
+          </p>
         </template>
-      </template>
-    </div>
+        <p v-else-if="p.loading" class="source-meta">원문 구간을 불러오는 중입니다.</p>
+        <blockquote class="excerpt">
+          {{ p.parts[0] }}<mark>{{ p.parts[1] }}</mark
+          >{{ p.parts[2] }}
+        </blockquote>
+        <a v-if="p.url" class="link" :href="p.url" target="_blank" rel="noopener">
+          원본 열기<span class="sr-only">(새 탭)</span>
+        </a>
+      </section>
+    </template>
+  </div>
 
-    <div v-show="tab === 'chat'">
-      <ChatPanel @open-citation="emit('open-citation', $event)" />
-    </div>
-  </aside>
+  <ChatPanel v-show="tab === 'chat'" @open-citation="emit('open-citation', $event)" />
 </template>
 
 <style scoped>
-.tabs {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 15px;
+.evidence section + section,
+.evidence section + .empty {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
 }
-.tabs button {
+h3 {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  color: var(--muted);
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
 }
-.tabs button:hover {
-  background: var(--blue-wash);
+h3 .cite {
+  top: 0;
+  cursor: default;
 }
-.tabs button[aria-pressed="true"] {
+h3 small {
+  margin-left: auto;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.claim {
+  margin-top: 8px;
+  line-height: 1.7;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.hint {
+  margin-top: 8px;
+}
+.source-name {
+  margin-top: 8px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.excerpt {
+  margin: 12px 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.excerpt mark {
   color: var(--ink);
-  box-shadow: inset 0 -2px 0 var(--blue);
 }
-.tabs button[aria-pressed="true"] svg {
-  color: var(--blue);
-}
-.source-paper + .source-paper {
-  margin-top: 12px;
+.link {
+  color: var(--ink-2);
+  font-size: 13px;
 }
 </style>

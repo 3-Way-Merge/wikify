@@ -1,7 +1,7 @@
 <script setup>
-// S04 모닝 브리핑 카드(S03 본문 위). 바뀐 문서를 누르면 open-page(wiki_page_id)를 올린다
+// S04 모닝 브리핑(S03 상단 바 아래의 한 줄 띠). 바뀐 문서를 누르면 open-page(wiki_page_id)를 올린다
 import { computed, onMounted, ref } from "vue";
-import { ArrowRight, Sunrise, X } from "lucide-vue-next";
+import { X } from "lucide-vue-next";
 import { api } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
 
@@ -30,127 +30,85 @@ function close() {
 
 <template>
   <section v-if="visible" class="briefing" aria-labelledby="briefing-title">
-    <header>
-      <Sunrise :size="17" aria-hidden="true" />
-      <h2 id="briefing-title">모닝 브리핑</h2>
-      <time :datetime="briefing.finished_at">{{ formatDateTime(briefing.finished_at) }}</time>
-      <button type="button" class="close" aria-label="브리핑 닫기" @click="close">
-        <X :size="16" />
-      </button>
-    </header>
-    <dl class="stats">
-      <div>
-        <dt>읽은 원문</dt>
-        <dd>{{ briefing.result_summary.sources_read }}</dd>
-      </div>
-      <div>
-        <dt>자동 보강</dt>
-        <dd>{{ briefing.result_summary.pages_updated }}</dd>
-      </div>
-      <div>
-        <dt>새 제안</dt>
-        <dd>{{ briefing.result_summary.proposals_created }}</dd>
-      </div>
-    </dl>
-    <ul v-if="briefing.updated_pages.length" class="changes" aria-label="바뀐 문서">
-      <li v-for="page in briefing.updated_pages" :key="page.wiki_page_id">
-        <button type="button" @click="emit('open-page', page.wiki_page_id)">
-          {{ page.title }}
-        </button>
-        <p>{{ page.change_summary }}</p>
-      </li>
-    </ul>
-    <RouterLink v-if="briefing.pending_proposal_count > 0" to="/proposals" class="review">
-      승인 대기 {{ briefing.pending_proposal_count }}건 검수하기
-      <ArrowRight :size="14" aria-hidden="true" />
-    </RouterLink>
+    <div>
+      <p>
+        <b id="briefing-title">모닝 브리핑</b>
+        <time :datetime="briefing.finished_at">{{ formatDateTime(briefing.finished_at) }}</time>
+        <span>
+          원문 {{ briefing.result_summary.sources_read }}건을 읽어 문서
+          {{ briefing.result_summary.pages_updated }}건을 보강하고 제안
+          {{ briefing.result_summary.proposals_created }}건을 만들었습니다.
+        </span>
+        <RouterLink v-if="briefing.pending_proposal_count > 0" to="/proposals" class="link">
+          승인 대기 {{ briefing.pending_proposal_count }}건 검수하기
+        </RouterLink>
+      </p>
+      <ul v-if="briefing.updated_pages.length" aria-label="바뀐 문서">
+        <li v-for="page in briefing.updated_pages" :key="page.wiki_page_id">
+          <button type="button" class="link" @click="emit('open-page', page.wiki_page_id)">
+            {{ page.title }}
+          </button>
+          <span>{{ page.change_summary }}</span>
+        </li>
+      </ul>
+    </div>
+    <button type="button" class="btn btn-icon" aria-label="브리핑 닫기" @click="close">
+      <X :size="16" />
+    </button>
   </section>
 </template>
 
 <style scoped>
 .briefing {
-  margin-bottom: 24px;
-  padding: 16px 18px 14px;
-  border: 1px solid var(--blue-wash);
-  border-radius: 10px;
-  background: #f2f5fa;
-}
-header {
   display: flex;
-  align-items: center;
+  flex: none;
+  align-items: flex-start;
   gap: 8px;
-  color: var(--blue);
-}
-h2 {
-  font-size: 15px;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-time {
-  color: var(--muted);
-  font-size: 12px;
-}
-.close {
-  margin-left: auto;
-  padding: 5px;
-  border-radius: 6px;
-  color: var(--muted);
-  display: grid;
-}
-.close:hover {
-  background: var(--blue-wash);
-  color: var(--ink);
-}
-.stats {
-  display: flex;
-  gap: 28px;
-  margin: 12px 0 0;
-}
-.stats dt {
-  color: var(--muted);
-  font-size: 12px;
-}
-.stats dd {
-  margin: 0;
-  color: var(--ink);
-  font:
-    650 22px/1.2 system-ui,
-    sans-serif;
+  /* 28px 줄 + 여백 + 아래 선 = 40px */
+  padding: 6px 8px 5px 16px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
+  line-height: 28px;
+  background: var(--sidebar);
 }
-.changes {
-  list-style: none;
-  margin: 12px 0 0;
-  padding: 10px 0 0;
-  border-top: 1px solid var(--blue-wash);
-  display: grid;
-  gap: 8px;
+.briefing > div {
+  flex: 1;
+  min-width: 0;
 }
-.changes button {
+p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+b {
+  color: var(--ink);
+  font-weight: 600;
+}
+span {
+  color: var(--ink);
+}
+/* 바뀐 문서가 많아도 본문을 밀어내지 않게 3줄까지만 보이고 그 안에서 스크롤한다 */
+ul {
+  max-height: 84px;
   padding: 0;
-  color: var(--blue);
-  font-size: 14px;
-  font-weight: 650;
-  text-align: left;
+  overflow-y: auto;
+  list-style: none;
 }
-.changes button:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+li {
+  display: flex;
+  gap: 12px;
 }
-.changes p {
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.6;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
+li .link {
+  flex: none;
+  color: var(--ink);
 }
-.review {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 12px;
-  color: var(--blue);
-  font-size: 13px;
-  font-weight: 650;
+li span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

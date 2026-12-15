@@ -1,11 +1,10 @@
 <script setup>
 // S06 버전 Diff·롤백 + S09 이슈 타임라인. Diff는 서버가 아니라 화면에서 두 body_md로 만든다.
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { createTwoFilesPatch } from "diff";
 import { html as diffHtml } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
-import { ArrowLeft, ArrowRight, ChevronRight, Library } from "lucide-vue-next";
 import { api, ApiError, errorText } from "@/api/client";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
@@ -34,13 +33,6 @@ const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const authorOf = (v) => AUTHORS[v.author_type] || v.author_type;
 // 숫자 뒤 조사: 끝자리 0·3·6(영·삼·육)만 받침이 있어 "으로" (백엔드 change_summary와 같은 규칙)
 const ro = (n) => ([0, 3, 6].includes(n % 10) ? "으로" : "로");
-
-// 좁은 화면에서는 좌우 대신 위아래(line-by-line)로 비교한다
-const narrowQuery = window.matchMedia("(max-width: 900px)");
-const narrow = ref(narrowQuery.matches);
-const onNarrow = (e) => (narrow.value = e.matches);
-narrowQuery.addEventListener("change", onNarrow);
-onBeforeUnmount(() => narrowQuery.removeEventListener("change", onNarrow));
 
 async function loadVersions(pageId) {
   loading.value = true;
@@ -85,10 +77,11 @@ const diff = computed(() => {
     withNewline(b.body_md)
   );
   return diffHtml(patch, {
-    outputFormat: narrow.value ? "line-by-line" : "side-by-side",
+    // 720px 본문 열 안에서 읽으므로 늘 한 열(위아래)로 비교한다
+    outputFormat: "line-by-line",
     matching: "lines",
     drawFileList: false,
-    // 긴 한국어 문단이 가로로 잘리지 않게 줄바꿈한다 (좌우 행 높이도 한 표에서 맞춰진다)
+    // 긴 한국어 문단이 가로로 잘리지 않게 줄바꿈한다
     wrapLines: true,
   });
 });
@@ -117,298 +110,192 @@ async function rollback(v) {
 <template>
   <AppShell>
     <template #crumbs>
-      <Library :size="16" aria-hidden="true" />
-      <RouterLink to="/wiki">라이브러리</RouterLink>
-      <ChevronRight :size="14" aria-hidden="true" />
-      <RouterLink v-if="page" :to="`/wiki/${page.slug}`">{{ page.title }}</RouterLink>
-      <ChevronRight v-if="page" :size="14" aria-hidden="true" />
+      <RouterLink to="/wiki">위키</RouterLink>
+      <template v-if="page">
+        <span class="sep" aria-hidden="true">/</span>
+        <RouterLink :to="`/wiki/${page.slug}`">{{ page.title }}</RouterLink>
+      </template>
+      <span class="sep" aria-hidden="true">/</span>
       <strong>버전 기록</strong>
     </template>
-    <template #actions>
-      <RouterLink v-if="page" :to="`/wiki/${page.slug}`" class="subtle back">
-        <ArrowLeft :size="15" aria-hidden="true" />
-        문서로 돌아가기
-      </RouterLink>
-    </template>
 
-    <main class="history">
-      <header class="history-head">
-        <h1>{{ page?.title || "버전 기록" }}</h1>
-        <p>버전마다 무엇이 바뀌었고 어떤 원문이 새 근거가 됐는지 보여 줍니다.</p>
-      </header>
+    <main class="page">
+      <div class="doc">
+        <h1 class="doc-title minor">{{ page?.title || "버전 기록" }}</h1>
 
-      <div role="status" aria-live="polite">
-        <p v-if="notice" class="notice">{{ notice }}</p>
-      </div>
-      <p v-if="error" class="save-error" role="alert">{{ error }}</p>
+        <div role="status" aria-live="polite">
+          <p v-if="notice" class="notice">{{ notice }}</p>
+        </div>
+        <p v-if="error" class="save-error" role="alert">{{ error }}</p>
 
-      <p v-if="pages.loaded && !page" class="empty">문서를 찾을 수 없습니다.</p>
-      <p v-else-if="!versions.length && (loading || !pages.loaded)" class="empty">불러오는 중…</p>
+        <p v-if="pages.loaded && !page" class="empty">문서를 찾을 수 없습니다.</p>
+        <p v-else-if="!versions.length && (loading || !pages.loaded)" class="empty">불러오는 중…</p>
 
-      <div v-if="versions.length" class="history-grid">
-        <section class="timeline" aria-labelledby="timeline-title">
-          <h2 id="timeline-title">변경 이력</h2>
-          <ol>
-            <li
-              v-for="v in versions"
-              :key="v.id"
-              :aria-current="v.version_no === currentNo ? 'true' : undefined"
-            >
-              <div class="version-line">
-                <strong>버전 {{ v.version_no }}</strong>
-                <span class="author" :data-author="v.author_type">{{ authorOf(v) }}</span>
-                <span v-if="v.version_no === currentNo" class="current">현재</span>
-              </div>
-              <time :datetime="v.created_at">{{ formatDateTime(v.created_at) }}</time>
-              <p v-if="v.change_summary" class="change">{{ v.change_summary }}</p>
-              <ul v-if="v.sources.length" class="sources" aria-label="이 버전에서 새로 인용한 원문">
-                <li v-for="s in v.sources" :key="`${s.document_id}-${s.collected_at}`">
-                  <a
-                    v-if="httpUrl(s.original_url)"
-                    :href="httpUrl(s.original_url)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >{{ s.title }}</a
-                  >
-                  <span v-else>{{ s.title }}</span>
-                  <small>{{ formatDate(s.collected_at) }} 수집</small>
-                </li>
-              </ul>
-              <p v-else class="no-sources">이 버전에서 새로 인용한 원문 없음</p>
-              <button
-                v-if="v.version_no !== currentNo"
-                type="button"
-                class="subtle rollback"
-                :disabled="rollingBack !== null"
-                @click="rollback(v)"
+        <template v-if="versions.length">
+          <section aria-labelledby="timeline-title">
+            <h2 id="timeline-title" class="sr-only">변경 이력</h2>
+            <ol class="versions">
+              <li
+                v-for="v in versions"
+                :key="v.id"
+                :aria-current="v.version_no === currentNo ? 'true' : undefined"
               >
-                {{
-                  rollingBack === v.version_no
-                    ? "되돌리는 중…"
-                    : `버전 ${v.version_no}${ro(v.version_no)} 되돌리기`
-                }}
-              </button>
-            </li>
-          </ol>
-        </section>
+                <strong>버전 {{ v.version_no }}</strong>
+                <div class="what">
+                  <p v-if="v.change_summary">{{ v.change_summary }}</p>
+                  <p class="meta">
+                    <time :datetime="v.created_at">{{ formatDateTime(v.created_at) }}</time>
+                    <span>{{ authorOf(v) }}</span>
+                  </p>
+                  <ul v-if="v.sources.length" aria-label="이 버전에서 새로 인용한 원문">
+                    <li
+                      v-for="s in v.sources"
+                      :key="`${s.document_id}-${s.collected_at}`"
+                      class="meta"
+                    >
+                      <a
+                        v-if="httpUrl(s.original_url)"
+                        class="link"
+                        :href="httpUrl(s.original_url)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >{{ s.title }}</a
+                      >
+                      <span v-else>{{ s.title }}</span>
+                      <small>{{ formatDate(s.collected_at) }} 수집</small>
+                    </li>
+                  </ul>
+                  <p v-else class="meta">이 버전에서 새로 인용한 원문 없음</p>
+                </div>
+                <span v-if="v.version_no === currentNo" class="current">현재</span>
+                <!-- 줄 머리가 이미 버전 번호라 글자는 짧게 두고, 읽어 주는 이름은 예전 문구 그대로 둔다 -->
+                <button
+                  v-if="v.version_no !== currentNo"
+                  type="button"
+                  class="btn"
+                  :disabled="rollingBack !== null"
+                  :aria-label="
+                    rollingBack === v.version_no
+                      ? '되돌리는 중…'
+                      : `버전 ${v.version_no}${ro(v.version_no)} 되돌리기`
+                  "
+                  @click="rollback(v)"
+                >
+                  {{ rollingBack === v.version_no ? "되돌리는 중…" : "되돌리기" }}
+                </button>
+              </li>
+            </ol>
+          </section>
 
-        <section class="compare" aria-labelledby="compare-title">
-          <h2 id="compare-title">버전 비교</h2>
-          <p v-if="versions.length < 2" class="empty">아직 비교할 이전 버전이 없습니다.</p>
-          <template v-else>
-            <div class="pickers">
-              <label>
-                이전
-                <select v-model.number="fromNo">
-                  <option v-for="v in versions" :key="v.id" :value="v.version_no">
-                    버전 {{ v.version_no }} · {{ authorOf(v) }}
-                  </option>
-                </select>
-              </label>
-              <ArrowRight :size="15" aria-hidden="true" />
-              <label>
-                이후
-                <select v-model.number="toNo">
-                  <option v-for="v in versions" :key="v.id" :value="v.version_no">
-                    버전 {{ v.version_no }} · {{ authorOf(v) }}
-                  </option>
-                </select>
-              </label>
+          <section class="compare" aria-labelledby="compare-title">
+            <div class="form bare pickers">
+              <h2 id="compare-title">버전 비교</h2>
+              <template v-if="versions.length > 1">
+                <label>
+                  이전
+                  <select v-model.number="fromNo">
+                    <option v-for="v in versions" :key="v.id" :value="v.version_no">
+                      버전 {{ v.version_no }} ({{ authorOf(v) }})
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  이후
+                  <select v-model.number="toNo">
+                    <option v-for="v in versions" :key="v.id" :value="v.version_no">
+                      버전 {{ v.version_no }} ({{ authorOf(v) }})
+                    </option>
+                  </select>
+                </label>
+              </template>
             </div>
-            <p v-if="fromNo === toNo" class="empty">
-              같은 버전을 골랐습니다. 다른 버전을 고르세요.
-            </p>
-            <p v-else-if="!diff" class="empty">두 버전의 본문이 같습니다.</p>
-            <!-- diff2html이 본문을 이스케이프해 만든 HTML이다 -->
-            <!-- eslint-disable-next-line vue/no-v-html -->
-            <div v-else class="diff" v-html="diff" />
-          </template>
-        </section>
+            <p v-if="versions.length < 2" class="empty">아직 비교할 이전 버전이 없습니다.</p>
+            <template v-else>
+              <p v-if="fromNo === toNo" class="empty">
+                같은 버전을 골랐습니다. 다른 버전을 고르세요.
+              </p>
+              <p v-else-if="!diff" class="empty">두 버전의 본문이 같습니다.</p>
+              <!-- diff2html이 본문을 이스케이프해 만든 HTML이다 -->
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <div v-else class="diff" v-html="diff" />
+            </template>
+          </section>
+        </template>
       </div>
     </main>
   </AppShell>
 </template>
 
 <style scoped>
-.history {
-  max-width: 1500px;
-  margin: 0 auto;
-  padding: clamp(24px, 2.6vw, 42px) clamp(20px, 3vw, 50px) 64px;
+/* 전역 .doc > .notice 여백은 role="status" 감싸개 안쪽까지 닿지 않는다 */
+.notice,
+.doc > .empty {
+  margin-top: 16px;
 }
-.history-head h1 {
-  font-size: clamp(24px, 2.2vw, 32px);
-  letter-spacing: -0.035em;
-}
-.history-head p {
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 14px;
-  word-break: keep-all;
-}
-.history-grid {
-  display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: clamp(20px, 2.4vw, 40px);
-  margin-top: 26px;
-  align-items: start;
-}
-.history-grid h2 {
-  margin-bottom: 12px;
-  font-size: 15px;
-  letter-spacing: -0.02em;
-}
-.timeline ol {
-  list-style: none;
+ol,
+ul {
   padding: 0;
-  border-left: 2px solid var(--line);
+  list-style: none;
 }
-.timeline li {
-  position: relative;
-  padding: 0 0 22px 18px;
+.versions {
+  margin-top: 24px;
+  font-variant-numeric: tabular-nums;
 }
-.timeline ol > li::before {
-  content: "";
-  position: absolute;
-  left: -6px;
-  top: 7px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--paper);
-  border: 2px solid #9aa9c5;
+/* 줄 머리(버전 번호), 내용, 줄 끝(현재 표시 또는 되돌리기) */
+.versions > li {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hairline);
 }
-.timeline ol > li[aria-current]::before {
-  background: var(--blue);
-  border-color: var(--blue);
+.versions strong {
+  font-weight: 500;
 }
-.version-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 15px;
-}
-.author {
-  padding: 1px 7px;
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--rail);
-}
-.author[data-author="user"],
-.author[data-author="proposal_accept"] {
-  color: var(--blue);
-  background: var(--blue-wash);
-}
-.author[data-author="rollback"] {
-  color: #7a5414;
-  background: var(--note);
-}
-.current {
-  color: var(--blue);
-  font-size: 12px;
-  font-weight: 650;
-}
-.timeline time {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.change {
-  margin-top: 6px;
-  font-size: 14px;
-  line-height: 1.65;
+/* 띄어쓰기 없는 긴 제목(파일 이름 등)도 열 안에서 줄바꿈되게 한다 */
+.what,
+.what ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-.sources {
-  list-style: none;
-  margin-top: 8px;
-  padding: 8px 10px;
-  background: var(--note);
-  border-radius: var(--round);
-  font-size: 13px;
-}
-.sources li {
-  padding: 0;
-}
-.sources li + li {
-  margin-top: 4px;
-}
-.sources small {
-  display: block;
-  color: #645e50;
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  color: var(--ink-2);
   font-size: 12px;
+  line-height: 16px;
 }
-.no-sources {
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 12px;
+.meta small {
+  font-size: inherit;
 }
-.rollback {
-  margin-top: 8px;
-  padding: 6px 10px;
-  color: var(--blue);
-  border: 1px solid var(--line);
+/* 28px 버튼을 20px 첫 줄 가운데에 맞춘다. "현재"는 버튼 글자와 같은 자리에 놓인다 */
+.versions .btn {
+  margin: -4px 0;
 }
-.rollback:disabled {
-  opacity: 0.55;
-  cursor: progress;
+.current {
+  padding: 0 8px;
+  color: var(--ink-2);
+}
+.compare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 48px;
+}
+.compare h2 {
+  margin-right: auto;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
 }
 .pickers {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 14px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.pickers select {
-  margin-left: 6px;
-  padding: 6px 8px;
-  font: inherit;
-  color: var(--ink);
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.pickers select:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
-}
-.back {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  text-decoration: none;
-  color: var(--blue);
-}
-.breadcrumbs a {
-  color: inherit;
-  text-decoration: none;
-}
-.breadcrumbs a:hover {
-  color: var(--blue);
-}
-/* diff2html 마크업은 v-html이라 :deep으로만 닿는다. 파일 머리(이름·Viewed 체크박스)는 숨긴다 */
-.diff :deep(.d2h-file-header) {
-  display: none;
-}
-.diff :deep(.d2h-file-wrapper) {
-  margin: 0;
-  border-color: var(--line);
-  border-radius: var(--round);
-}
-.diff :deep(.d2h-diff-table) {
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1.7;
-}
-@media (max-width: 1150px) {
-  .history-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  gap: 8px;
 }
 </style>

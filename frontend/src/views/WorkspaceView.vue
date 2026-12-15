@@ -1,5 +1,5 @@
 <script setup>
-// S03 위키 워크스페이스: 좌측 문서 목록·목차, 가운데 본문(브리핑·표지·직접 편집), 우측 출처 노트·질문하기
+// S03 위키 워크스페이스: 사이드바 문서 목록·목차, 가운데 본문(브리핑·직접 편집), 필요할 때 여는 우측 출처·질문 패널
 import {
   computed,
   defineAsyncComponent,
@@ -11,21 +11,10 @@ import {
   watch,
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
-import {
-  BookMarked,
-  ChevronRight,
-  History,
-  Library,
-  PenLine,
-  Quote,
-  RefreshCw,
-  Save,
-  Sparkles,
-} from "lucide-vue-next";
+import { Ellipsis, LoaderCircle } from "lucide-vue-next";
 import { api, ApiError, errorText, waitForJob } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
 import { usePagesStore } from "@/stores/pages";
-import cover from "@/assets/cover-book.jpg";
 import AppShell from "@/components/AppShell.vue";
 import BriefingCard from "@/components/BriefingCard.vue";
 import CitationInspector from "@/components/CitationInspector.vue";
@@ -45,6 +34,10 @@ const errorMessage = ref("");
 const bodies = reactive({}); // {slug: body_md}. 좌측 본문 검색용
 const selected = ref(null); // 출처 노트에서 고른 인용 번호 n (문장 s{n})
 const tab = ref("sources");
+// 우측 패널은 닫힌 채로 시작한다. 본문의 [n]이나 상단 바의 출처·질문으로 연다
+const panelOpen = ref(false);
+const preview = ref(false); // 편집 중 미리보기 (WikiEditor가 열릴 때마다 끈다)
+const scroller = ref(null); // 본문 스크롤 영역 (창 전체는 스크롤하지 않는다)
 const doc = computed(() => renderWiki(page.value?.version.body_md, pages.bySlug));
 let pendingSection = null; // 챗봇 인용으로 열 때 스크롤할 소제목
 
@@ -104,7 +97,7 @@ function scrollToSection() {
   pendingSection = null;
   const heading = title && doc.value.headings.find((h) => h.raw === title || h.text === title);
   const el = heading && document.getElementById(heading.id);
-  if (!el) return window.scrollTo(0, 0);
+  if (!el) return scroller.value?.scrollTo(0, 0);
   el.scrollIntoView({ block: "start" });
   el.focus({ preventScroll: true });
 }
@@ -112,6 +105,12 @@ function scrollToSection() {
 function onCite(n) {
   selected.value = n;
   tab.value = "sources";
+  panelOpen.value = true;
+}
+
+function togglePanel(name) {
+  panelOpen.value = !(panelOpen.value && tab.value === name);
+  tab.value = name;
 }
 
 function openPage(id) {
@@ -341,7 +340,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppShell>
+  <AppShell :panel-open="panelOpen">
     <template #rail>
       <LibraryNav
         :pages="pages.pages"
@@ -352,73 +351,99 @@ onBeforeUnmount(() => {
       />
     </template>
     <template #crumbs>
-      <Library :size="16" aria-hidden="true" />
-      <span>라이브러리</span>
+      <span>위키</span>
       <template v-if="page">
-        <ChevronRight :size="13" aria-hidden="true" />
+        <span class="sep" aria-hidden="true">/</span>
         <strong>{{ page.title }}</strong>
       </template>
     </template>
     <template #actions>
       <template v-if="editing">
-        <button type="button" class="subtle" @click="cancelEdit">취소</button>
-        <button type="button" class="primary" :disabled="saving || !dirty" @click="save">
-          <Save :size="16" aria-hidden="true" />{{ saving ? "저장 중" : "저장" }}
+        <span class="bar-status" role="status">
+          {{ dirty ? "저장하지 않은 변경 사항" : "편집 중" }}
+        </span>
+        <button type="button" class="btn" :aria-pressed="preview" @click="preview = !preview">
+          미리보기
+        </button>
+        <button type="button" class="btn" @click="cancelEdit">취소</button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          title="Ctrl/⌘ + S"
+          :disabled="saving || !dirty"
+          @click="save"
+        >
+          {{ saving ? "저장 중" : "저장" }}
         </button>
       </template>
       <template v-else>
-        <button type="button" class="subtle" :disabled="dreaming" @click="runDreamingNow">
-          <RefreshCw :size="16" :class="{ spin: dreaming }" aria-hidden="true" />{{
-            dreaming ? "Dreaming 중…" : "Dreaming 실행"
-          }}
+        <span v-if="compacting" class="bar-status" role="status">
+          <LoaderCircle :size="14" class="spin" aria-hidden="true" />다듬는 중…
+        </span>
+        <button type="button" class="btn" :disabled="dreaming" @click="runDreamingNow">
+          {{ dreaming ? "Dreaming 중…" : "Dreaming 실행" }}
         </button>
-        <template v-if="pageReady">
+        <button v-if="pageReady" type="button" class="btn" data-action="edit" @click="startEdit">
+          편집
+        </button>
+      </template>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="btn"
+        data-panel="sources"
+        :aria-pressed="panelOpen && tab === 'sources'"
+        @click="togglePanel('sources')"
+      >
+        출처
+      </button>
+      <button
+        type="button"
+        class="btn"
+        data-panel="chat"
+        :aria-pressed="panelOpen && tab === 'chat'"
+        @click="togglePanel('chat')"
+      >
+        질문
+      </button>
+      <template v-if="pageReady && !editing">
+        <button type="button" class="btn btn-icon" popovertarget="doc-menu" aria-label="문서 메뉴">
+          <Ellipsis :size="16" />
+        </button>
+        <div id="doc-menu" popover class="menu">
           <button
             type="button"
-            class="subtle compact-btn"
-            :class="{ recommended: page.needs_compaction }"
+            class="nav-row"
+            popovertarget="doc-menu"
+            popovertargetaction="hide"
             :disabled="compacting"
             @click="startCompaction"
           >
-            <Sparkles :size="16" aria-hidden="true" />{{
-              compacting ? "다듬는 중…" : page.needs_compaction ? "문서 다듬기 권장" : "문서 다듬기"
-            }}
+            <span>문서 다듬기</span>
+            <small v-if="page.needs_compaction" class="count">권장</small>
           </button>
-          <RouterLink
-            class="subtle history-link"
-            :to="{ name: 'history', params: { slug: page.slug } }"
-          >
-            <History :size="16" aria-hidden="true" />버전 기록
+          <RouterLink class="nav-row" :to="{ name: 'history', params: { slug: page.slug } }">
+            <span>버전 기록</span>
           </RouterLink>
-          <button type="button" class="primary" @click="startEdit">
-            <PenLine :size="16" aria-hidden="true" />문서 편집
-          </button>
-        </template>
+        </div>
       </template>
     </template>
 
-    <div class="pages">
-      <main class="reader">
-        <BriefingCard :key="briefingKey" @open-page="openPage" />
+    <BriefingCard :key="briefingKey" @open-page="openPage" />
+    <main ref="scroller" class="page">
+      <div class="doc">
         <template v-if="page">
-          <div class="cover">
-            <div class="cover-title">
-              <h1>{{ page.title }}</h1>
-            </div>
-            <img :src="cover" class="cover-art" alt="" width="215" height="145" />
-          </div>
-          <div class="doc-meta">
-            <span><BookMarked :size="15" aria-hidden="true" />개념 위키</span>
-            <span><Quote :size="14" aria-hidden="true" />인용 {{ doc.cites.length }}개</span>
-            <span><History :size="14" aria-hidden="true" />버전 {{ page.current_version_no }}</span>
-            <span v-if="page.user_edited"
-              ><PenLine :size="14" aria-hidden="true" />직접 편집됨</span
-            >
-            <span v-if="page.needs_compaction" class="compact-badge">
-              <Sparkles :size="14" aria-hidden="true" />패치 {{ page.versions_since_compaction }}회
-              누적 · 다듬기 권장
+          <h1 class="doc-title">{{ page.title }}</h1>
+          <p class="doc-meta">
+            <RouterLink :to="{ name: 'history', params: { slug: page.slug } }">
+              버전 {{ page.current_version_no }}
+            </RouterLink>
+            <span>인용 {{ doc.cites.length }}개</span>
+            <span v-if="page.user_edited">직접 편집됨</span>
+            <span v-if="page.needs_compaction">
+              패치 {{ page.versions_since_compaction }}회 누적, 다듬기 권장
             </span>
-          </div>
+          </p>
           <p v-if="notice" class="notice" role="status">
             {{ notice }}
             <RouterLink v-if="noticeProposalLink" to="/proposals">제안 검수 열기</RouterLink>
@@ -426,94 +451,95 @@ onBeforeUnmount(() => {
           <p v-if="!editing && saveError" class="save-error" role="alert">{{ saveError }}</p>
 
           <template v-if="editing">
-            <div class="edit-state" role="status">
-              <i aria-hidden="true"></i>{{ dirty ? "저장하지 않은 변경 사항" : "편집 중" }}
-              <small>Ctrl/⌘ + S로 저장</small>
+            <div v-if="conflict" class="conflict">
+              <p role="alert">
+                다른 곳에서 이 문서가 먼저 저장되어(현재 버전 {{ conflict.current_version_no }})
+                저장하지 못했습니다. 내 초안은 편집기에 그대로 있습니다. 남길 내용을 복사한 뒤
+                최신본을 불러와 다시 고쳐 주세요.
+              </p>
+              <button type="button" class="btn btn-outline" @click="loadLatest">
+                최신본 불러오기
+              </button>
+              <details class="conflict-copy">
+                <summary>최신 저장본 보기 (버전 {{ conflict.current_version_no }})</summary>
+                <pre tabindex="0">{{ conflict.latest_body_md }}</pre>
+              </details>
             </div>
-            <div v-if="conflict" class="save-error" role="alert">
-              다른 곳에서 이 문서가 먼저 저장되어(현재 버전 {{ conflict.current_version_no }})
-              저장하지 못했습니다. 내 초안은 편집기에 그대로 있습니다. 남길 내용을 복사한 뒤
-              최신본을 불러와 다시 고쳐 주세요.
-              <button type="button" @click="loadLatest">최신본 불러오기</button>
-            </div>
-            <details v-if="conflict" class="conflict-copy">
-              <summary>최신 저장본 보기 (버전 {{ conflict.current_version_no }})</summary>
-              <pre tabindex="0">{{ conflict.latest_body_md }}</pre>
-            </details>
             <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
-            <WikiEditor :key="editorKey" v-model="draft" @save="save" @cite="onCite" />
+            <WikiEditor
+              :key="editorKey"
+              v-model="draft"
+              v-model:preview="preview"
+              @save="save"
+              @cite="onCite"
+            />
           </template>
-          <WikiReader v-else :doc="doc" :slug="page.slug" :selected="selected" @cite="onCite" />
+          <WikiReader
+            v-else
+            :doc="doc"
+            :slug="page.slug"
+            :selected="panelOpen && tab === 'sources' ? selected : null"
+            @cite="onCite"
+          />
         </template>
 
-        <div v-else-if="problem === 'missing'" class="empty state">
+        <div v-else-if="problem === 'missing'" class="empty">
           <b>문서를 찾을 수 없습니다</b>
           <p>주소의 문서가 없거나 지워졌습니다. 왼쪽 목록에서 다른 문서를 골라 주세요.</p>
-          <RouterLink to="/wiki">첫 문서 열기</RouterLink>
+          <RouterLink class="link" to="/wiki">첫 문서 열기</RouterLink>
         </div>
-        <div v-else-if="problem === 'empty'" class="empty state">
+        <div v-else-if="problem === 'empty'" class="empty">
           <b>아직 위키 문서가 없습니다</b>
           <p>원문을 등록하고 컴파일하면 개념별 위키 문서가 만들어집니다.</p>
-          <RouterLink to="/sources">원문 등록하러 가기</RouterLink>
+          <RouterLink class="link" to="/sources">원문 등록하러 가기</RouterLink>
         </div>
-        <div v-else-if="problem === 'error'" class="empty state" role="alert">
+        <div v-else-if="problem === 'error'" class="empty" role="alert">
           <b>문서를 불러오지 못했습니다</b>
           <p>{{ errorMessage }}</p>
-          <button type="button" @click="open(currentSlug())">다시 시도</button>
+          <button type="button" class="link" @click="open(currentSlug())">다시 시도</button>
         </div>
-        <p v-else class="empty state" role="status">문서를 불러오는 중입니다.</p>
-      </main>
+        <p v-else class="empty" role="status">문서를 불러오는 중입니다.</p>
+      </div>
+    </main>
 
+    <template #panel>
       <CitationInspector
         v-model:selected="selected"
         v-model:tab="tab"
         :sentences="page?.version.sentences || []"
         :sections="doc.sections"
         @open-citation="onChatCitation"
+        @close="panelOpen = false"
       />
-    </div>
+    </template>
   </AppShell>
 </template>
 
 <style scoped>
-.history-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 7px;
-  color: var(--text);
-  text-decoration: none;
+/* 409 동시 편집 충돌: 초안은 그대로 두고, 무엇이 일어났고 다음에 무엇을 할지만 말한다 */
+.conflict {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--danger-tint);
+  word-break: keep-all;
 }
-.history-link:hover {
-  background: var(--blue-wash);
+.conflict-copy {
+  width: 100%;
+  color: var(--ink-2);
 }
-.compact-btn.recommended {
-  color: var(--blue);
-  background: var(--blue-wash);
-}
-.compact-badge {
-  color: var(--blue);
-  font-weight: 600;
-}
-.primary:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.state {
-  margin-top: 24px;
-  font-size: 15px;
-}
-.state b {
+.conflict-copy pre {
+  max-height: 240px;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 4px;
   color: var(--ink);
-}
-@media (max-width: 920px) {
-  /* 모바일에서는 출처 노트를 본문 아래에 쌓는다 (전역 CSS는 시트로 띄우려고 숨긴다) */
-  .pages > .inspector {
-    display: block;
-    position: static;
-    height: auto;
-    border-left: 0;
-    border-top: 1px solid var(--line);
-  }
+  font: 13px/1.6 var(--mono);
+  white-space: pre-wrap;
+  background: var(--canvas);
 }
 </style>

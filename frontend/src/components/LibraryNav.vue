@@ -1,7 +1,7 @@
 <script setup>
-// S03 좌측 레일: 문서 검색·목록(승인 대기 배지)·현재 문서 목차
+// S03 사이드바: 문서 검색·목록(승인 대기 건수)·현재 문서 목차
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { FileText, Search, X } from "lucide-vue-next";
+import { Search, X } from "lucide-vue-next";
 
 const props = defineProps({
   pages: { type: Array, required: true },
@@ -51,9 +51,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
-  <nav class="library-nav" aria-label="위키 문서 목록">
-    <div class="search-field">
-      <Search :size="16" aria-hidden="true" />
+  <nav class="library" aria-label="위키 문서 목록">
+    <div class="search">
+      <Search :size="14" aria-hidden="true" />
       <input
         ref="input"
         v-model="query"
@@ -64,27 +64,29 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         @keydown.enter="!$event.isComposing && results.length && open(results[0].slug)"
       />
       <button v-if="query" type="button" aria-label="검색어 지우기" @click="clear">
-        <X :size="16" />
+        <X :size="14" />
       </button>
       <kbd v-else aria-hidden="true">/</kbd>
     </div>
 
-    <div class="library-label">
-      <h2>{{ searching ? "검색 결과" : "내 라이브러리" }}</h2>
-      <span role="status">{{ results.length }}개</span>
+    <div class="side-label">
+      <h2>{{ searching ? "검색 결과" : "문서" }}</h2>
+      <span v-show="searching" class="count" role="status">
+        {{ results.length }}<span class="sr-only">개</span>
+      </span>
     </div>
-    <ul class="doc-list">
+    <ul>
       <li v-for="p in results" :key="p.id">
         <button
           type="button"
+          class="nav-row"
           :aria-current="p.slug === activeSlug ? 'page' : undefined"
           @click="open(p.slug)"
         >
-          <FileText :size="16" aria-hidden="true" />
-          <span class="doc-name">{{ p.title }}</span>
+          <span>{{ p.title }}</span>
           <small
             v-if="p.pending_proposal_count"
-            class="pending"
+            class="count"
             :title="`승인 대기 제안 ${p.pending_proposal_count}건`"
           >
             <span class="sr-only">승인 대기</span>{{ p.pending_proposal_count }}
@@ -95,37 +97,76 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
     <div v-if="searching && !results.length" class="empty">
       <b>검색 결과가 없습니다</b>
       <p>본문 검색은 이번에 열어 본 문서 안에서만 합니다.</p>
-      <button type="button" @click="clear">전체 문서 보기</button>
+      <button type="button" class="link" @click="clear">전체 문서 보기</button>
     </div>
 
-    <div v-if="headings.length" class="toc">
-      <h2>문서 목차</h2>
+    <template v-if="headings.length">
+      <div class="side-label"><h2>목차</h2></div>
       <button
         v-for="h in headings"
         :key="h.id"
         type="button"
+        class="nav-row toc"
         :class="{ sub: h.level === 3 }"
         @click="scrollTo(h.id)"
       >
-        <span aria-hidden="true" class="section-dot"></span>{{ h.text }}
+        <span>{{ h.text }}</span>
       </button>
-    </div>
+    </template>
   </nav>
 </template>
 
 <style scoped>
-.pending {
-  min-width: 20px;
-  padding: 0 6px;
-  border-radius: 10px;
-  background: var(--marker);
-  color: #5b4a1c;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 20px;
-  text-align: center;
+.library {
+  padding: 12px 8px 16px;
 }
-.toc .sub {
-  padding-left: 22px;
+ul {
+  padding: 0;
+  list-style: none;
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  background: var(--hover);
+}
+.search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  font-size: 13px;
+  background: none;
+}
+.search input::placeholder {
+  color: var(--ink-2);
+}
+.search button {
+  display: grid;
+  color: var(--ink-2);
+}
+kbd {
+  font: 12px var(--font);
+}
+.empty {
+  padding: 8px;
+  font-size: 13px;
+}
+.toc {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.toc.sub {
+  padding-left: 24px;
 }
 </style>
