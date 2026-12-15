@@ -1,6 +1,6 @@
 # `search_rag/` — 위키 섹션 ES 하이브리드 검색 · RAG 챗봇
 
-`wiki/`는 `contracts.py`의 두 함수(`search_wiki`, `reindex_wiki_page`)만 호출하며 Elasticsearch에 직접 의존하지 않습니다.
+`wiki/`는 `contracts.py`의 세 함수(`search_wiki`, `reindex_wiki_page`, `reset_index`)만 호출하며 Elasticsearch에 직접 의존하지 않습니다.
 
 ## 1. 구성 파일
 
@@ -25,3 +25,5 @@ POSTGRES_HOST=localhost .venv/bin/python manage.py reindex_wiki
 POSTGRES_HOST=localhost SEARCH_BACKEND=elasticsearch .venv/bin/python manage.py eval_search
 POSTGRES_HOST=localhost SEARCH_BACKEND=db .venv/bin/pytest search_rag -q
 ```
+
+임베딩 모델이나 `EMBEDDING_DIM`을 바꾸면 `reindex_wiki`를 실행합니다. 그 전까지 색인 `_meta`가 달라 검색이 503으로 끝납니다.

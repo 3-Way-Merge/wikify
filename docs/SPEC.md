@@ -53,10 +53,12 @@
   - `page_title`, `section_title`, `content` (`text`, `analyzer: "wiki_nori"`)
   - `embedding` (`dense_vector`, `dims: 768`, `index: true`, `similarity: "cosine"`) — 입력 형식 `"title: {page_title} > {section_title} | text: {content}"`
   - `citations` (`object`, `enabled: false`)
+  - `_meta`: `{"embedding_model", "embedding_dim"}` — 색인을 만들 때의 임베딩 설정. 색인에 `_meta`가 없거나 현재 설정과 다르면 검색·색인이 `503 SERVICE_UNAVAILABLE`("`python manage.py reindex_wiki` 를 실행하세요")로 끝납니다.
+- **재색인**: `reindex_wiki`는 `contracts.reset_index()`로 색인을 지우고 현재 설정의 `_meta`로 새로 만든 뒤 모든 문서를 다시 넣습니다. 문서 색인은 임베딩을 먼저 만들고 성공한 뒤에 기존 섹션을 교체하므로, 임베딩 호출이 실패하거나 차원이 `EMBEDDING_DIM`과 다르면 오류로 끝나고 기존 섹션은 남습니다.
 - **검색 3모드 (`search_wiki(query, top_k=5, mode="hybrid")`)**:
   - `keyword`: `multi_match` (`page_title^2`, `section_title^2`, `content`).
   - `vector`: kNN cosine 검색 (임베딩 키가 없으면 `503 SERVICE_UNAVAILABLE`).
-  - `hybrid`: BM25 상위 풀 + kNN 상위 풀을 Python **RRF(`k=60`)**로 결합 (ES 8.15 Basic 라이선스 호환). 임베딩 불가 시 `keyword`로 폴백하며, 결과에 `keyword_score`, `vector_score`, `effective_mode`를 함께 실어 `chatbot.py`가 원시 점수로 보류 관문을 판정합니다.
+  - `hybrid`: BM25 상위 풀 + kNN 상위 풀을 Python **RRF(`k=60`)**로 결합 (ES 8.15 Basic 라이선스 호환). 임베딩 설정이 없으면(Mock·Anthropic 키) `keyword`로 폴백하며, 결과에 `keyword_score`, `vector_score`, `effective_mode`를 함께 실어 `chatbot.py`가 원시 점수로 보류 관문을 판정합니다.
 
 ---
 
