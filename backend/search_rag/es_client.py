@@ -24,7 +24,8 @@ def get_client() -> Elasticsearch:
 
 def _embedding_model() -> str | None:
     if settings.EMBEDDING_BACKEND == "local":
-        return local_embedding.MODEL_ID
+        # 모델을 받기 전에 만든 색인은 벡터가 없으므로, 받은 뒤 _meta 불일치로 재색인을 요구한다
+        return local_embedding.MODEL_ID if local_embedding.is_ready() else None
     return credentials.embedding_model()
 
 

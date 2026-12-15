@@ -201,11 +201,14 @@ def test_score_gate_uses_vector_score_not_rrf_rank(settings):
     )
 
 
-def test_index_body_records_local_embedding_model(settings):
+def test_index_body_records_local_embedding_model_only_when_downloaded(settings, monkeypatch):
     settings.EMBEDDING_BACKEND = "local"
 
-    meta = es_client.index_body()["mappings"]["_meta"]
+    monkeypatch.setattr(local_embedding, "is_ready", lambda: False)
+    assert es_client.index_body()["mappings"]["_meta"]["embedding_model"] is None
 
+    monkeypatch.setattr(local_embedding, "is_ready", lambda: True)
+    meta = es_client.index_body()["mappings"]["_meta"]
     assert meta["embedding_model"] == "qwen3-embedding-0.6b-onnx-int8"
 
 

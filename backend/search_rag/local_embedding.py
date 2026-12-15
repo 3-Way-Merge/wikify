@@ -118,7 +118,7 @@ def embed(texts: list[str], *, is_query: bool = False) -> list[list[float]] | No
             "attention_mask": attention_mask,
             "position_ids": position_ids,
         }
-        # INT8 동적 양자화는 패딩 길이에 따라 값이 달라져(실측 cos 0.906) 한 개씩 추론한다
+        # 패딩을 넣은 배치와 단건의 벡터가 달랐다(실측 cos 0.906). 한 개씩 추론해 패딩을 없앤다
         for item in past_inputs:
             feed[item.name] = np.zeros((1, item.shape[1], 0, item.shape[3]), dtype=np.float32)
         hidden = session.run(None, feed)[0]
