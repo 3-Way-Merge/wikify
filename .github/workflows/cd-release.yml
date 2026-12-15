@@ -130,6 +130,7 @@ jobs:
           retention-days: 30
 
   desktop-build:
+    name: desktop-build (${{ matrix.os }})
     needs: ci
     strategy:
       fail-fast: false
@@ -167,6 +168,8 @@ jobs:
 
       - name: Build Django sidecar
         working-directory: backend
+        env:
+          DJANGO_SECRET_KEY: pyinstaller-build-only
         run: |
           python -m pip install -r requirements.txt
           python -m PyInstaller wikify-backend.spec --noconfirm --distpath ../src-tauri/binaries
