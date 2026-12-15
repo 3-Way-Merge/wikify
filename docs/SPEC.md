@@ -7,6 +7,10 @@
 ## 1. 실행 구조 및 환경변수
 
 - **로컬 단독 실행**: Docker Compose(`infra/docker-compose.yml`)로 PostgreSQL 16 + Elasticsearch 8.15.3(Nori)만 띄우고, Django(`runserver`)와 Vue 3(`npm run dev`)를 호스트 `localhost`에서 실행합니다.
+- **데스크톱 실행 (`src-tauri/`, 방식 A)**: Tauri v2 셸이 `docker compose -p infra up -d --wait --no-recreate`로 위 2컨테이너를 확인·기동한 뒤, PyInstaller `--onedir` Django sidecar(`backend/wikify-backend.spec`, 진입점 `manage.py`)를 `migrate` → `runserver --noreload 127.0.0.1:<임의 포트>`로 실행하고 `/api/health/` 통과 후 Vue 화면을 올립니다. 종료 시 sidecar 프로세스 그룹을 끝내고, 셸이 비정상 종료되면 sidecar가 stdin EOF를 보고 스스로 끝납니다.
+  - **로컬 토큰**: 셸이 실행 회차마다 랜덤 `WIKIFY_LOCAL_TOKEN`을 sidecar env로 주입합니다. 값이 있으면 모든 요청에 `X-Wikify-Local-Token` 헤더가 필요하고(`401 UNAUTHORIZED`), 이때에 한해 `DJANGO_DEBUG=false`에서도 `DEV_BYPASS_AUTH=true`를 허용합니다. WebView의 JS는 토큰·포트를 모르고 `wikify://localhost/api/…`(Rust 프록시)로 요청합니다. `window.__TAURI_INTERNALS__`가 없는 웹 개발 모드는 `/api` 상대 경로 그대로입니다.
+  - **설정·경로**: `LLM_API_KEY`·`LLM_MODEL`·`EMBEDDING_BACKEND`·수집 폴더는 OS Keychain(`Wikify`/`settings`)에 저장하고 sidecar env로만 주입합니다(나머지 기본값은 번들된 `.env.example`). `EMBEDDING_BACKEND=local`이면 `RAG_SCORE_THRESHOLD_VECTOR=0.735`를 함께 주입하고 기동 때 `download_embedding_model`을 실행합니다. `LOCAL_MEDIA_ROOT`는 로컬 임베딩 모델과 같은 OS 앱 데이터 폴더(`Wikify/media`)이고, 네이티브 폴더 선택기로 고른 폴더는 `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 주입합니다.
+  - **IPC 커맨드 4개**: `start_backend`(실패 코드 `DOCKER_MISSING`·`DOCKER_STOPPED`·`INFRA_FAILED`·`SIDECAR_FAILED`), `get_settings`(키는 `has_llm_api_key`만), `save_settings`, `pick_local_folder`.
 - **LLM·임베딩 해석 (`backend/wiki/credentials.py`)**: `.env`의 `LLM_API_KEY` 접두사로 공급자와 주소를 결정합니다.
   - `S16`: SSAFY GMS (`https://gms.ssafy.io/gmsapi/{api.openai.com/v1 | api.anthropic.com | generativelanguage.googleapis.com}`)
   - `sk-ant-`: Anthropic (임베딩 없음 → 키워드 폴백)
@@ -25,6 +29,7 @@
 
 | 영역 | 메서드 · 경로 | 설명 | 비동기 |
 | --- | --- | --- | --- |
+| 상태 | `GET /api/health/` | 데스크톱 sidecar 기동 확인 (`{"status": "ok"}`, 인증·DB 조회 없음) | 동기 |
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순) | 동기 |
 | 수집 | `POST /api/sources/notion/` | Notion 페이지 단건 수집 (Markdown + 청크) | `202` |

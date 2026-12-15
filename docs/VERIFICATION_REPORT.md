@@ -166,3 +166,21 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
+4. **M4 데스크톱 화면 조작 항목**: §7 표의 "미확인" 5건(검증 당시 화면 잠금으로 화면 조작 불가).
+
+---
+
+## 7. M4 데스크톱 셸 실구동 검증 (2026-12-16, macOS 27.2 arm64, 미서명 `.app`)
+
+빌드: `cd backend && .venv/bin/pyinstaller wikify-backend.spec --noconfirm --distpath ../src-tauri/binaries --workpath build` → `cd frontend && npm run tauri -- build --bundles app`. 게이트: `cargo check`, `cargo test`(4 passed), `cargo clippy -- -D warnings`, 백엔드 `pytest` 476 passed.
+
+| 항목 | 결과 |
+| --- | --- |
+| 빌드 | 실측: PyInstaller 6.22.3 `62s`(sidecar `214M`, `.onnx` 미포함), `tauri build` `44s`, `Wikify.app` `235M` |
+| 기동 (`open Wikify.app`) | 실측: sidecar가 `127.0.0.1:<임의 포트>`에만 바인드, 토큰 없는 `/api/health/`는 `401`, WebView 요청은 프록시 경유 `200`(`sidecar.log`), 기존 PG·ES 컨테이너 재생성 없음 |
+| Docker 자동 기동 | 실측: `docker stop llm-wiki-es` 후 실행 → ES 재기동·sidecar 대기까지 `22s` |
+| Docker 중지 | 실측: `DOCKER_HOST`를 없는 소켓으로 지정 → 앱 생존, sidecar 미기동. 안내문·"다시 시도" 버튼 화면은 **미확인** |
+| 종료 후 고아 프로세스 | 실측: 종료 요청(AppleScript quit) 후 `pgrep wikify-backend` 0건, 셸 `kill -9` 후 약 `0.5s` 안에 sidecar 자진 종료. 창 닫기 버튼은 **미확인** |
+| Keychain | 실측: Rust `store_settings` → `load_settings` 왕복(임시 테스트, 접근 대화상자 없음). 설정 화면 저장·sidecar 재시작은 **미확인** |
+| 화면 | UI 진입 화면, 네이티브 폴더 선택기는 **미확인** |
+| 웹 개발 모드 | 실측: `runserver` + Vite 프록시에서 `/api/health/`·`/api/wiki/pages/` `200`, 부트 관문 없이 `main.js` 로드 |
