@@ -381,11 +381,7 @@ onBeforeUnmount(() => {
             @click="startCompaction"
           >
             <Sparkles :size="16" aria-hidden="true" />{{
-              compacting
-                ? "다듬는 중…"
-                : page.needs_compaction
-                  ? "문서 다듬기 권장"
-                  : "문서 다듬기"
+              compacting ? "다듬는 중…" : page.needs_compaction ? "문서 다듬기 권장" : "문서 다듬기"
             }}
           </button>
           <RouterLink

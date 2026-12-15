@@ -34,7 +34,12 @@ const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 const compactDiff = (p) => {
   const before = p.candidate_json.before_body_md ?? p.candidate_json.before_text ?? "";
   const after = p.candidate_json.after_body_md ?? p.candidate_json.after_text ?? "";
-  const patch = createTwoFilesPatch("현재 문서", "재구성안", withNewline(before), withNewline(after));
+  const patch = createTwoFilesPatch(
+    "현재 문서",
+    "재구성안",
+    withNewline(before),
+    withNewline(after)
+  );
   return diffHtml(patch, {
     outputFormat: narrow.value ? "line-by-line" : "side-by-side",
     matching: "lines",
