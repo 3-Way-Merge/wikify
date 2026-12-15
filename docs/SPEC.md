@@ -16,7 +16,7 @@
   - `USE_MOCK_LLM`: `true`면 테스트용 모의 LLM 사용, `false`면 실제 LLM·임베딩 호출.
   - `SEARCH_BACKEND`: `elasticsearch`(기본) 또는 `db`(단위 테스트·초경량 폴백). `contracts.py` 경계를 통해 추후 SQLite3 FTS5+BLOB·`pgvector`로 교체 가능.
   - `EMBEDDING_BACKEND`: `api`(기본, 위 `LLM_API_KEY` 공급자 임베딩) 또는 `local`(내장 `Qwen3-Embedding-0.6B` ONNX INT8, `onnxruntime` CPU). `local`은 `python manage.py download_embedding_model`로 모델(613MB)과 토크나이저를 OS 앱 데이터 폴더(`Wikify/models/qwen3-embedding-0.6b-onnx-int8`)에 받아 SHA-256을 검증한 뒤에 동작합니다. 질의에만 instruction prefix를 붙이고, last-token pooling → 1024→`EMBEDDING_DIM` 슬라이스 → L2 정규화를 거칩니다. 색인 `_meta.embedding_model`에는 `qwen3-embedding-0.6b-onnx-int8`이 기록되므로 `api ↔ local`을 바꾸면 `reindex_wiki` 전까지 검색이 `503`입니다.
-  - `RAG_SCORE_THRESHOLD_KEYWORD` (`3.5` 기본), `RAG_SCORE_THRESHOLD_VECTOR` (`0.77` 기본, ES cosine `(1+cos)/2` 기준): RAG 1차 보류 관문 임계값. `0.77`은 `gemini-embedding-2` 기준이고, `EMBEDDING_BACKEND=local`에서는 실측 보정값 `0.69`를 씁니다([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §3.3).
+  - `RAG_SCORE_THRESHOLD_KEYWORD` (`3.5` 기본), `RAG_SCORE_THRESHOLD_VECTOR` (`0.77` 기본, ES cosine `(1+cos)/2` 기준): RAG 1차 보류 관문 임계값. `0.77`은 `gemini-embedding-2` 기준이고, `EMBEDDING_BACKEND=local`에서는 실측 보정값 `0.735`를 씁니다([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §3.3).
   - `DEV_BYPASS_AUTH`: `true`면 로컬 개발용 `demo@local` 자동 인증.
 
 ---
