@@ -150,22 +150,14 @@ class WikiPageDetailSerializer(serializers.ModelSerializer):
             "version",
         ]
 
-    def _current(self, page):
-        cache = getattr(self, "_current_cache", None)
-        if cache is None:
-            cache = self._current_cache = {}
-        if page.pk not in cache:
-            cache[page.pk] = current_version(page)
-        return cache[page.pk]
-
     def get_version(self, page):
-        return WikiVersionSerializer(self._current(page)).data
+        return WikiVersionSerializer(current_version(page)).data
 
     def get_versions_since_compaction(self, page):
-        return versions_since_compaction(page, self._current(page))
+        return versions_since_compaction(page, current_version(page))
 
     def get_needs_compaction(self, page):
-        return needs_compaction(page, self._current(page))
+        return needs_compaction(page, current_version(page))
 
 
 class CompactRequestSerializer(serializers.Serializer):
