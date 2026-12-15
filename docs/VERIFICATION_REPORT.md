@@ -10,7 +10,7 @@
 - **데이터**: 데모 시드 위키 **5개 문서 · 14개 섹션** (`loaddata demo` → `manage.py reindex_wiki`).
 - **모델 및 스위칭**:
   - `SEARCH_BACKEND=elasticsearch`, `USE_MOCK_LLM=false`
-  - 답변 LLM: `gpt-6-sol`, 경량 LLM: `gpt-6-luna`, 임베딩: `gemini-embedding-2` (`EMBEDDING_DIM=768`, SSAFY GMS 경유)
+  - LLM: `LLM_MODEL` 하나(§4 챗봇은 `gpt-6-sol`, §5 쓰기 흐름은 `gpt-6-sol`·`gpt-6-luna` 각각), 임베딩: `gemini-embedding-2` (`EMBEDDING_DIM=768`, SSAFY GMS 경유)
   - 1차 보류 임계값: `RAG_SCORE_THRESHOLD_KEYWORD=3.5`, `RAG_SCORE_THRESHOLD_VECTOR=0.77`
 
 ---
@@ -20,9 +20,9 @@
 | 항목 | 실행 명령 / 조건 | 검증 결과 |
 | --- | --- | --- |
 | **백엔드 린트·포맷** | `cd backend && .venv/bin/ruff check . && .venv/bin/ruff format --check .` | **`All checks passed!`** (`119 files already formatted`) |
-| **프론트엔드 린트·빌드** | `cd frontend && npm run lint && npm run build` | `eslint` **0오류**, Vite `1,867`모듈 **`1.77s`** 빌드 |
+| **프론트엔드 린트·빌드** | `cd frontend && npm run lint && npm run build` | `eslint` **0오류**, Vite `1,867`모듈 **`1.86s`** 빌드 |
 | **Django 시스템·마이그레이션** | `manage.py check`, `makemigrations --check --dry-run` | `System check identified no issues (0 silenced)`, `No changes detected` (`wiki.0008` 적용) |
-| **백엔드 전체 테스트** | `POSTGRES_HOST=localhost USE_MOCK_LLM=true SEARCH_BACKEND=db .venv/bin/pytest -o addopts="" --tb=short` | **`442 passed in 30.27s`** (실패 0, 스킵 0) |
+| **백엔드 전체 테스트** | `POSTGRES_HOST=localhost USE_MOCK_LLM=true SEARCH_BACKEND=db .venv/bin/pytest --no-header -rfE` | **`446 passed in 40.05s`** (실패 0, 2026-12-15 브랜치 `feat/T22-run1-real-key`) |
 | **ES 768차원 재색인** | `POSTGRES_HOST=localhost .venv/bin/python manage.py reindex_wiki` | **`재색인 5건, 실패 0건`**, ES `wiki_sections` **`14`문서** (`embedding` 길이 `768`) 확인 |
 | **문서 링크 검사** | 저장소 문서 대상 깨진 참조 및 `file:///Users/` 검사 | 깨진 참조 **0건**, 로컬 절대 경로 링크 **0건** |
 
@@ -71,8 +71,81 @@
 
 ---
 
-## 5. 미검증 및 후속 검증 범위
+## 5. 실키 쓰기 파이프라인 E2E (`USE_MOCK_LLM=false`, `gpt-6-sol` · `gpt-6-luna`)
 
-1. **실제 GMS 키(`USE_MOCK_LLM=false`) 기반 쓰기 파이프라인 E2E**: 원문 업로드 → LLM Compile(출처 4단 검증 및 1회 수리율) → Dreaming 자동 반영/`Proposal` 분기 → Compaction Diff 승인 흐름의 실측.
-2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + `light=True` 신규성 필터 및 수집 실행 엔드포인트 연동 검증.
+2026-12-15, 브랜치 `feat/T22-run1-real-key`. 모델마다 데모 시드(원문 2 · 위키 5)에서 시작해 같은 입력으로 한 번씩 돌렸습니다. `gpt-6-luna` 결과는 로컬 DB에 남아 있습니다. 모델당 LLM Job은 4회(Compile 1 · Dreaming 2 · Compaction 1)이고, 두 실행 모두 서버 로그에 `ERROR`·`WARNING` 줄이 없었습니다.
+
+### 5.1 입력
+
+| 경로 | 원문 | 청크 |
+| --- | --- | --- |
+| 텍스트 | 시드 `03-reinforce-hybrid-rrf.md`(보강), `05-noise-cafe-review.md`(노이즈) | 6 · 6 |
+| URL | <https://ko.wikipedia.org/wiki/Okapi_BM25> | 70 |
+| PDF | 시드 `04-conflict-chunk-size.md`(충돌)를 Chrome headless로 인쇄한 1쪽 PDF | 1 |
+| 로컬 `.md` | 임시 폴더의 가상 원문 「쿼리 재작성」 7문장(`LOCAL_SOURCE_ROOTS`) | 2 |
+| 텍스트(직접 편집 분기) | 가상 원문 「임베딩 차원 메모」 4문장 | 1 |
+
+다섯 경로 모두 `collect` Job `succeeded`, 원문과 청크가 생겼습니다. Compile 입력은 URL과 로컬 `.md`이고, Dreaming은 나머지 미처리 원문을 골랐습니다(로컬 `.md`는 Dreaming 대상이 아님, `docs/SPEC.md` §8.2).
+
+### 5.2 모델별 결과
+
+통과율 = `first_pass / (first_pass + repaired + failed)`, 1회 수리율 = `repaired / (repaired + 수리에서도 탈락한 수)`. 숫자는 컴파일 Job이 끝날 때 서버 로그에 남는 `Compile verification first_pass=… repaired=… failed=…` 줄입니다. **Compile을 모델당 한 번만 돌린 표본**입니다.
+
+| 항목 | `gpt-6-sol` | `gpt-6-luna` |
+| --- | --- | --- |
+| Compile 로그 | `first_pass=5 repaired=0 failed=0` | `first_pass=2 repaired=0 failed=0` |
+| Compile 통과율 | 5 / 5 = 100% | 2 / 2 = 100% |
+| 1회 수리율 | 0 / 0, 수리 대상 없음(미검증) | 0 / 0, 수리 대상 없음(미검증) |
+| Compile 결과 | 새 문서 4, 갱신 1(`bm25`) | 새 문서 1(`query-rewriting`), 갱신 1(`bm25`) |
+| Dreaming 보강 자동 반영 | 4버전(`hybrid-search` v2, 새 문서 `rrf`, `chunking` v2, `rag` v2) | 2버전(`hybrid-search` v2, `chunking` v2) |
+| Dreaming 충돌 Proposal | 1건(`chunking`, `replace`: 500토큰 → 200토큰) | 1건(`chunking`, `replace`: 500토큰 → 200토큰) |
+| 노이즈 원문(카페 후기) | 변경 0 | 변경 0 |
+| 직접 편집 문서 Proposal | `embedding`을 `PUT`으로 고친 뒤(v2, `user_edited=true`) Dreaming → `user_edited` Proposal 4건(`add`), 다른 문서 자동 반영 1(`hybrid-search` v3) | 같은 절차 → `user_edited` Proposal 4건(`add`), 자동 반영 0 |
+| 삭제 Proposal | 나오지 않음(미검증) | 나오지 않음(미검증) |
+| 충돌 Proposal 수락 | `chunking` v3 | `chunking` v3 |
+| Compaction 제안 | `chunking`(base v3), `chunks_used=4`, 본문 462 → 487자 | `chunking`(base v3), `chunks_used=4`, 본문 442 → 544자 |
+| Compaction 수락 | v4, `metadata_json.compacted_version=4`, `author_type=proposal_accept` | v4, `metadata_json.compacted_version=4`, `author_type=proposal_accept` |
+
+두 모델 모두 주 흐름이 멈추는 실패가 없어 `prompt.py`·`output.py`는 고치지 않았습니다.
+
+### 5.3 쓴 명령
+
+```bash
+# 서버 (.env는 그대로, 모델만 명령줄로 바꿈)
+cd backend && POSTGRES_HOST=localhost USE_MOCK_LLM=false SEARCH_BACKEND=elasticsearch \
+  LLM_MODEL=<gpt-6-sol|gpt-6-luna> LOCAL_SOURCE_ROOTS=t5=<임시 폴더> \
+  .venv/bin/python manage.py runserver --noreload
+# 색인 재생성(같은 환경 변수): _meta 없던 wiki_sections → _meta {embedding_model, embedding_dim: 768}, 5건 실패 0
+.venv/bin/python manage.py reindex_wiki
+curl -s 'localhost:9200/wiki_sections/_mapping'
+# 원문 등록
+curl -X POST localhost:8000/api/sources/upload/ --form-string source_type=text --form-string title=… --form-string text=…
+curl -X POST localhost:8000/api/sources/upload/ --form-string source_type=url --form-string url=https://ko.wikipedia.org/wiki/Okapi_BM25
+curl -X POST localhost:8000/api/sources/upload/ --form-string source_type=pdf --form-string title=… -F file=@<pdf>
+curl -X POST localhost:8000/api/sources/local/ -d '{"folder_id":"t5"}'
+# 컴파일 · Dreaming · 직접 편집 · 제안 수락 · Compaction
+curl -X POST localhost:8000/api/wiki/compile/ -d '{"source_document_ids":[<URL>,<로컬 md>],"schema_id":"00000005-0000-4000-8000-000000000001"}'
+curl -X POST localhost:8000/api/wiki/dreaming/run/
+curl -X PUT localhost:8000/api/wiki/pages/<embedding id>/ -d '{"base_version_no":1,"body_md":…}'
+curl -X POST localhost:8000/api/proposals/<id>/decision/ -d '{"decision":"accept"}'
+curl -X POST localhost:8000/api/wiki/pages/<chunking id>/compact/
+curl localhost:8000/api/jobs/<job_id>/
+# 모델 사이 되돌리기
+.venv/bin/python manage.py flush --no-input && .venv/bin/python manage.py loaddata demo && .venv/bin/python manage.py reindex_wiki
+```
+
+### 5.4 미해결 항목
+
+1. **삭제 Proposal(`op=delete`)**: 두 모델 모두 나오지 않아 실키로는 미검증입니다(Mock 테스트로만 확인).
+2. **1회 수리 경로**: 첫 검증에서 탈락한 문서가 없어 실키 수리율은 아직 숫자가 없습니다. 표본이 모델당 Compile 1회라 통과율 100%도 일반화할 수 없습니다.
+3. **PDF 추출 공백**: Chrome으로 인쇄한 PDF를 pypdf가 읽으면 띄어쓰기가 탭으로 나와 `quote_text`에 탭이 들어갑니다. 검증은 통과했고 흐름은 멈추지 않았습니다.
+4. **문장 번호 순서**: `gpt-6-sol`에서 Dreaming 보강과 충돌 수락을 거친 `chunking` v3 본문의 마커가 `[5] … [7]` 다음 `[6]` 순서였습니다. 출처 검증은 통과했고 Compaction 수락 뒤 `[1]`~`[8]`로 다시 매겨졌습니다.
+5. **같은 입력, 다른 문서 수**: 같은 URL·로컬 원문에서 `gpt-6-sol`은 새 문서 4개, `gpt-6-luna`는 1개를 만들었습니다. 어느 쪽이 스키마 의도에 맞는지는 판정하지 않았습니다.
+
+---
+
+## 6. 미검증 및 후속 검증 범위
+
+1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
+2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
