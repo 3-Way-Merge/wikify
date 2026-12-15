@@ -9,7 +9,7 @@ drf-spectacular>=0.27
 cryptography>=43.0
 
 # Search & RAG (김혜현)
-elasticsearch>=8.15,<9.0
+elasticsearch>=9.6.1,<10.0
 langchain>=0.3
 pydantic>=2.9,<3
 
