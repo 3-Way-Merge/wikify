@@ -340,9 +340,10 @@ onMounted(() => {
 .queue {
   padding: 0 8px 16px;
 }
-/* 제안이 바뀐 직후에는 잠깐 눌리지 않게 해, 더블클릭의 둘째 클릭이 다음 제안을 처리하지 않게 한다 */
+/* 제안이 바뀐 직후에는 잠깐 눌리지 않게 해, 더블클릭의 둘째 클릭이 다음 제안을 처리하지 않게 한다.
+   보이는 움직임이 아니라서 '동작 줄이기'의 전역 animation: none보다 앞서게 !important를 붙인다 */
 [data-action] {
-  animation: arm 400ms step-end;
+  animation: arm 400ms step-end !important;
 }
 @keyframes arm {
   from {
