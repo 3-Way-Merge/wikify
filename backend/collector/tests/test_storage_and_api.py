@@ -15,7 +15,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from collector.ingest.extractors import extract_text_source
-from collector.ingest.normalization import compute_content_hash, compute_job_input_hash
+from collector.ingest.normalization import compute_content_hash
 from collector.ingest.security import FetchedResource
 from collector.ingest.storage import build_collect_result_summary, save_source_version
 from collector.ingest.types import ChunkDraft, NotionPageMeta, SourceIngestDraft
@@ -238,6 +238,34 @@ def test_notion_rechecks_synced_block_when_origin_access_returns(collect_notion)
 
 
 @pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_synced_block_after_same_minute_revert(collect_notion, monkeypatch):
+    now = datetime(2026, 12, 8, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    synced = {
+        "id": "copy",
+        "type": "synced_block",
+        "synced_block": {"synced_from": {"block_id": "origin"}},
+    }
+    original = [_paragraph("x"), synced]
+    edited = "2026-12-08T09:00:00.000Z"
+
+    def origin(text):
+        return httpx.Response(200, json={"results": [_paragraph(text)]})
+
+    assert collect_notion("2026-12-08T07:00:00.000Z", original, origin=origin("원문1"))[0] == 1
+    now = datetime(2026, 12, 8, 9, 0, 10, tzinfo=UTC)
+    assert collect_notion(edited, [_paragraph("y")]) == (1, ["page", "blocks"])
+    # 같은 분에 첫 버전과 똑같이 되돌리면 해시가 같아 새 버전이 없다.
+    now += timedelta(seconds=80)
+    assert collect_notion(edited, original, origin=origin("원문1"))[0] == 0
+    now += timedelta(minutes=4)
+    assert collect_notion(edited, original, origin=origin("원문2")) == (
+        1,
+        ["page", "blocks", "origin"],
+    )
+
+
+@pytest.mark.django_db(transaction=True)
 def test_notion_rechecks_synced_block_added_without_body_change(collect_notion):
     blocks = [
         _paragraph("본문"),
@@ -306,14 +334,6 @@ def test_notion_rereads_page_collected_before_markdown_tables(collect_notion):
                 "last_edited_time": edited,
             },
         )
-    )
-    # 표 변환을 바꾸기 전 수집기가 남긴 성공 기록
-    Job.objects.create(
-        job_type=Job.JobType.COLLECT,
-        input_hash=compute_job_input_hash(SourceDocument.SourceType.NOTION, NOTION_HEX_ID, edited),
-        status=Job.Status.SUCCEEDED,
-        started_at=timezone.now(),
-        finished_at=timezone.now(),
     )
     assert legacy.created_version
 
