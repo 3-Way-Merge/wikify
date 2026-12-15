@@ -52,6 +52,23 @@
 
 - `hybrid` 1차 보류 관문([`chatbot.py`](../backend/search_rag/chatbot.py))은 항상 `0.016~0.033` 범위인 RRF 순위 점수가 아니라 각 hit에 함께 실은 raw `vector_score`·`keyword_score`로 판정합니다.
 
+### 3.3 로컬 임베딩 비교: `ES+GMS` vs `ES+Qwen3-0.6B` (M3, 2026-12-15)
+
+브랜치 `feat/T23-local-qwen3-embedding`에서 같은 날 같은 색인 데이터(재색인 6건 · 19개 섹션, 전부 `embedding` 보유 확인)로 두 조합을 차례로 `reindex_wiki` → `eval_search` 했습니다. 로컬 모델은 `onnx-community/Qwen3-Embedding-0.6B-ONNX`(Hugging Face 변환본, 커밋 `c25a394d` 고정)의 `model_int8.onnx`(613,527,539바이트, SHA-256 `6d0ea863…f679c7`)이고 `onnxruntime 1.32.0` CPU(Apple Silicon)에서 돌렸습니다.
+
+| 조합 | 모드 | Hit@3 (`Q01~Q08`) | Refusal (`Q09~Q10`) | 평균 지연 | 정답 `vec` 범위 / 무관 최대 | `RAG_SCORE_THRESHOLD_VECTOR` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ES+GMS` (`gemini-embedding-2`) | `vector` | **8 / 8** | **2 / 2** | `623~650 ms` (3회) | `0.806~0.882` / `0.756` | `0.77` |
+| `ES+GMS` (`gemini-embedding-2`) | `hybrid` | **8 / 8** | **2 / 2** | `585~629 ms` (3회) | `0.806~0.882` / `0.756` | `0.77` |
+| `ES+Qwen3-0.6B` (ONNX INT8) | `vector` | **8 / 8** | **2 / 2** | `125~141 ms` (3회, 첫 질의의 모델 로드 `773~940 ms` 포함. 로드를 빼면 약 `52~62 ms`) | `0.710~0.824` / `0.662` | **`0.69`** |
+| `ES+Qwen3-0.6B` (ONNX INT8) | `hybrid` | **8 / 8** | **2 / 2** | `57~70 ms` (3회) | `0.681~0.822` / `0.662` | **`0.69`** |
+
+- **임계값 재보정 (`0.77 → 0.69`, `local` 전용)**: `0.77`을 그대로 두면 `vector` 모드에서 정답 4문항(`Q02=0.7222`, `Q03=0.7103`, `Q04=0.7442`, `Q07=0.7473`)이 1차 관문에서 보류됩니다. §3.1과 같은 방식으로 무관 최대(`0.662`)와 정답 최소(`0.710`)의 중간값 **`0.69`**를 채택했고, 이 값에서 `vector`·`hybrid` 정답 8문항이 모두 관문을 통과하면서 Refusal `2/2`를 유지했습니다. 간격은 `0.048`로 GMS(`0.050`)와 비슷하게 좁습니다. `.env.example`·CI 기본값은 `api` 기준 `0.77` 그대로입니다.
+- **전환 감지**: `api` 색인 상태에서 `EMBEDDING_BACKEND=local`로 `eval_search`를 돌리면 세 모드 모두 `503`("`python manage.py reindex_wiki` 를 실행하세요")으로 건너뛰고, `reindex_wiki` 뒤 `_meta.embedding_model`이 `qwen3-embedding-0.6b-onnx-int8`로 바뀐 것을 확인했습니다. 색인 시간은 19개 섹션에 약 9초입니다.
+- **다운로드**: `python manage.py download_embedding_model`이 두 파일을 약 28초에 받고 SHA-256이 일치했습니다.
+- **구현 중 실측으로 정한 것**: 토크나이저가 EOS를 이미 붙이므로 직접 추가하지 않습니다(중복 시 한국어 관련 쌍 유사도 `0.47 → 0.37`). INT8 동적 양자화는 패딩 길이에 따라 벡터가 달라져(같은 문장 배치 vs 단건 코사인 `0.906`) 한 건씩 추론합니다.
+- **미검증**: Windows·Linux x64에서의 실행과 점수 재현, 10문항 밖 질의에서의 `0.69` 여유, 긴 섹션(2,048토큰 초과분은 잘림)의 품질.
+
 ---
 
 ## 4. 실제 RAG 챗봇 E2E 검증 (`POST /api/chat/`, `gpt-6-sol` + ES)
