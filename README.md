@@ -89,6 +89,9 @@ cd frontend && npm install && npm run dev
 - 테스트·린트:
   - 백엔드: `cd backend && .venv/bin/ruff check . && POSTGRES_HOST=localhost SEARCH_BACKEND=db .venv/bin/pytest -q`
   - 프론트엔드: `cd frontend && npm run lint && npm run build`
+- CI/CD (GitHub Actions):
+  - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` PR·push 시 커밋 컨벤션, Ruff, Django/마이그레이션/`pytest`, ESLint/Prettier/`vite build`, Compose·ES Nori 이미지를 자동 검증합니다.
+  - **CD** ([`.github/workflows/cd-release.yml`](.github/workflows/cd-release.yml)): `v*` 태그 push 또는 수동 실행 시 CI 통과 후 GHCR ES Nori 이미지 게시 및 릴리즈 번들·GitHub Release를 자동 생성합니다.
 
 ---
 
