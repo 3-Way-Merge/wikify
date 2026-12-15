@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import include, path
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from collector.exceptions import NotionAuthError, NotionUpstreamError
 from collector.ingest.extractors import extract_text_source
 from collector.ingest.normalization import compute_content_hash
 from collector.ingest.security import FetchedResource
@@ -127,25 +129,258 @@ def test_notion_collect_endpoint_succeeds_and_never_leaks_token(monkeypatch, cap
     assert SENTINEL_TOKEN not in caplog.text
 
 
+def _paragraph(text):
+    return {"id": "blk1", "type": "paragraph", "paragraph": {"rich_text": [{"plain_text": text}]}}
+
+
+@pytest.fixture
+def collect_notion(monkeypatch, settings, tmp_path):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    settings.LOCAL_MEDIA_ROOT = tmp_path
+    client = APIClient()
+
+    def collect(edited, blocks, *, origin=None):
+        calls = []
+
+        def get(_client, url, **_kwargs):
+            if url == f"https://api.notion.com/v1/pages/{NOTION_UUID}":
+                calls.append("page")
+                return httpx.Response(200, json={"url": NOTION_URL, "last_edited_time": edited})
+            if url == "https://api.notion.com/v1/blocks/origin/children":
+                calls.append("origin")
+                return origin
+            assert url == f"https://api.notion.com/v1/blocks/{NOTION_UUID}/children"
+            calls.append("blocks")
+            return httpx.Response(200, json={"results": blocks, "has_more": False})
+
+        monkeypatch.setattr(httpx.Client, "get", get)
+        res = client.post(
+            "/api/sources/notion/",
+            {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+            format="json",
+        )
+        assert res.status_code == 202
+        job = _wait_job(res.json()["job_id"])
+        assert job.status == Job.Status.SUCCEEDED
+        assert job.result_summary["documents_collected"] == 1
+        assert job.result_summary["source_document_ids"] == [str(SourceDocument.objects.get().pk)]
+        return job.result_summary["versions_created"], calls
+
+    return collect
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_recollection_checks_access_then_skips_unchanged_blocks(collect_notion):
+    first_edit = "2024-12-08T09:00:00.000Z"
+    second_edit = "2024-12-08T09:10:00.000Z"
+    metadata_edit = "2024-12-08T09:20:00.000Z"
+    draft = [_paragraph("초안")]
+    revised = [_paragraph("수정본")]
+
+    assert collect_notion(first_edit, draft) == (1, ["page", "blocks"])
+    assert collect_notion(first_edit, draft) == (0, ["page"])
+    assert collect_notion(second_edit, revised) == (1, ["page", "blocks"])
+    assert collect_notion(second_edit, revised) == (0, ["page"])
+    # 본문이 같으면 새 버전이 없어 블록 정보가 옛 시각에 머문다. 건너뛰지 않고 다시 읽는다.
+    assert collect_notion(metadata_edit, revised) == (0, ["page", "blocks"])
+    assert collect_notion(metadata_edit, revised) == (0, ["page", "blocks"])
+
+    versions = SourceVersion.objects.order_by("version_no")
+    assert [(v.version_no, v.metadata_json["last_edited_time"]) for v in versions] == [
+        (1, first_edit),
+        (2, second_edit),
+    ]
+    assert list(
+        SourceChunk.objects.order_by("source_version__version_no").values_list(
+            "body_text", flat=True
+        )
+    ) == ["초안", "수정본"]
+
+    # 수정 시각이 없으면 매번 내용을 비교한다.
+    assert collect_notion(None, [_paragraph("시각 없는 초안")]) == (1, ["page", "blocks"])
+    assert collect_notion(None, [_paragraph("시각 없는 수정본")]) == (1, ["page", "blocks"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_until_the_edit_minute_has_passed(collect_notion, monkeypatch):
+    now = datetime(2026, 12, 8, 9, 0, 10, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    edited = "2026-12-08T09:00:00.000Z"
+
+    assert collect_notion(edited, [_paragraph("초안")]) == (1, ["page", "blocks"])
+    now += timedelta(seconds=15)
+    assert collect_notion(edited, [_paragraph("두 번째")]) == (1, ["page", "blocks"])
+    assert collect_notion(edited, [_paragraph("두 번째")]) == (0, ["page", "blocks"])
+    # 09:00:59에 한 번 더 고쳤다면 09:01에 처음으로 그 결과를 확인할 수 있다.
+    now += timedelta(minutes=1)
+    assert collect_notion(edited, [_paragraph("최종")]) == (1, ["page", "blocks"])
+    assert collect_notion(edited, [_paragraph("최종")]) == (0, ["page"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_synced_block_when_origin_access_returns(collect_notion):
+    edited = "2024-12-08T09:00:00.000Z"
+    blocks = [
+        _paragraph("본문"),
+        {
+            "id": "copy",
+            "type": "synced_block",
+            "synced_block": {"synced_from": {"block_id": "origin"}},
+        },
+    ]
+    denied = httpx.Response(403)
+    shared = httpx.Response(200, json={"results": [_paragraph("복구된 원문")]})
+
+    assert collect_notion(edited, blocks, origin=denied) == (1, ["page", "blocks", "origin"])
+    assert collect_notion(edited, blocks, origin=shared) == (1, ["page", "blocks", "origin"])
+    assert "복구된 원문" in SourceVersion.objects.get(version_no=2).body_md
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_synced_block_after_same_minute_revert(collect_notion, monkeypatch):
+    now = datetime(2026, 12, 8, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    synced = {
+        "id": "copy",
+        "type": "synced_block",
+        "synced_block": {"synced_from": {"block_id": "origin"}},
+    }
+    original = [_paragraph("x"), synced]
+    edited = "2026-12-08T09:00:00.000Z"
+
+    def origin(text):
+        return httpx.Response(200, json={"results": [_paragraph(text)]})
+
+    assert collect_notion("2026-12-08T07:00:00.000Z", original, origin=origin("원문1"))[0] == 1
+    now = datetime(2026, 12, 8, 9, 0, 10, tzinfo=UTC)
+    assert collect_notion(edited, [_paragraph("y")]) == (1, ["page", "blocks"])
+    # 같은 분에 첫 버전과 똑같이 되돌리면 해시가 같아 새 버전이 없다.
+    now += timedelta(seconds=80)
+    assert collect_notion(edited, original, origin=origin("원문1"))[0] == 0
+    now += timedelta(minutes=4)
+    assert collect_notion(edited, original, origin=origin("원문2")) == (
+        1,
+        ["page", "blocks", "origin"],
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_synced_block_added_without_body_change(collect_notion):
+    blocks = [
+        _paragraph("본문"),
+        {
+            "id": "copy",
+            "type": "synced_block",
+            "synced_block": {"synced_from": {"block_id": "origin"}},
+        },
+    ]
+    added = "2024-12-08T09:10:00.000Z"
+    denied = httpx.Response(403)
+    shared = httpx.Response(200, json={"results": [_paragraph("복구된 원문")]})
+
+    assert collect_notion("2024-12-08T09:00:00.000Z", blocks[:1]) == (1, ["page", "blocks"])
+    assert collect_notion(added, blocks, origin=denied) == (0, ["page", "blocks", "origin"])
+    assert collect_notion(added, blocks, origin=shared) == (1, ["page", "blocks", "origin"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rechecks_image_switched_to_external_with_same_bytes(collect_notion, monkeypatch):
+    url = "https://example.com/image.png"
+    data = b"first"
+
+    def blocks(image_type):
+        return [
+            {"id": "img", "type": "image", "image": {"type": image_type, image_type: {"url": url}}}
+        ]
+
+    def fetch(url, **_kwargs):
+        return FetchedResource(url=url, content=data, content_type="image/png")
+
+    monkeypatch.setattr("collector.ingest.notion.safe_fetch_bytes", fetch)
+    switched = "2024-12-08T09:10:00.000Z"
+    assert collect_notion("2024-12-08T09:00:00.000Z", blocks("file")) == (1, ["page", "blocks"])
+    assert collect_notion(switched, blocks("external")) == (0, ["page", "blocks"])
+    data = b"replaced"
+    assert collect_notion(switched, blocks("external")) == (1, ["page", "blocks"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_rereads_page_collected_before_markdown_tables(collect_notion):
+    edited = "2024-12-08T09:00:00.000Z"
+    row = {
+        "type": "table_row",
+        "table_row": {"cells": [[{"plain_text": "A"}], [{"plain_text": "B"}]]},
+    }
+    table = {
+        "id": "origin",
+        "type": "table",
+        "has_children": True,
+        "table": {"has_column_header": True},
+    }
+    rows = httpx.Response(200, json={"results": [row], "has_more": False})
+    legacy = save_source_version(
+        SourceIngestDraft(
+            source_type=SourceDocument.SourceType.NOTION,
+            external_id=NOTION_HEX_ID,
+            title="Untitled Notion Page",
+            original_url=NOTION_URL,
+            body_md="A | B",
+            content_hash=compute_content_hash("A | B"),
+            chunks=(ChunkDraft(locator="tbl", body_text="A | B", ordinal=1),),
+            metadata_json={
+                "block_types": {"table": 1},
+                "local_images": [],
+                "last_edited_time": edited,
+            },
+        )
+    )
+    assert legacy.created_version
+
+    assert collect_notion(edited, [table], origin=rows)[0] == 1
+    assert "| --- | --- |" in SourceVersion.objects.get(version_no=2).body_md
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("image_type", ["external", "file"])
+def test_notion_rechecks_only_external_images(collect_notion, image_type, monkeypatch):
+    edited = "2024-12-08T09:00:00.000Z"
+    url = "https://example.com/image.png"
+    image = {"type": image_type, image_type: {"url": url}}
+    blocks = [{"id": "img", "type": "image", "image": image}]
+    data = b"first"
+
+    def fetch(url, **_kwargs):
+        return FetchedResource(url=url, content=data, content_type="image/png")
+
+    monkeypatch.setattr("collector.ingest.notion.safe_fetch_bytes", fetch)
+    assert collect_notion(edited, blocks) == (1, ["page", "blocks"])
+    if image_type == "external":
+        data = b"replaced"
+        assert collect_notion(edited, blocks) == (1, ["page", "blocks"])
+    else:
+        assert collect_notion(edited, blocks) == (0, ["page"])
+
+
 @override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("exc", "expected_status", "expected_code"),
+    ("notion_status", "expected_status", "expected_code"),
     [
-        (NotionAuthError(), 400, "NOTION_AUTH_ERROR"),
-        (NotionUpstreamError(), 502, "NOTION_UPSTREAM_ERROR"),
+        (401, 400, "NOTION_AUTH_ERROR"),
+        (403, 400, "NOTION_AUTH_ERROR"),
+        (404, 400, "NOTION_AUTH_ERROR"),
+        (502, 502, "NOTION_UPSTREAM_ERROR"),
     ],
 )
 def test_notion_collect_preflight_failure_creates_no_job(
     monkeypatch,
-    exc,
+    notion_status,
     expected_status,
     expected_code,
 ):
-    def boom(**_kw):
-        raise exc
-
-    monkeypatch.setattr("collector.services.preflight_notion_page", boom)
+    denied = httpx.Response(notion_status, json={"message": f"denied {SENTINEL_TOKEN}"})
+    monkeypatch.setattr(httpx.Client, "get", lambda *_args, **_kwargs: denied)
 
     res = APIClient().post(
         "/api/sources/notion/",

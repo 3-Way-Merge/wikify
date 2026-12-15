@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.db import IntegrityError, transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from collector.exceptions import (
     DuplicateSourceError,
@@ -22,9 +26,39 @@ from collector.ingest.storage import (
     find_duplicate_document,
     save_source_version,
 )
-from collector.models import SourceDocument, Topic
+from collector.ingest.types import NotionPageMeta, SaveSourceResult
+from collector.models import SourceDocument, SourceVersion, Topic
 from wiki.jobs import start_job, start_job_once
 from wiki.models import Job
+
+
+def _edit_minute_passed(page: NotionPageMeta) -> bool:
+    # Notion의 last_edited_time은 분 단위라, 그 분이 끝나기 전에 읽은 본문은 또 바뀔 수 있다.
+    edited = parse_datetime(page.last_edited_time or "")
+    if edited is None or timezone.is_naive(edited):
+        return False
+    return timezone.now() >= edited.replace(second=0, microsecond=0) + timedelta(minutes=1)
+
+
+def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
+    latest = (
+        SourceVersion.objects.filter(
+            document__source_type=SourceDocument.SourceType.NOTION,
+            document__external_id=page.external_id,
+        )
+        .select_related("document")
+        .order_by("-version_no")
+        .first()
+    )
+    meta = (latest.metadata_json if latest else None) or {}
+    # 수집 당시 그 버전에 남긴 기록만 믿는다. 본문이 같아 새 버전이 없으면 다시 읽는다.
+    if (
+        page.last_edited_time
+        and meta.get("last_edited_time") == page.last_edited_time
+        and meta.get("skip_until_edited") is True
+    ):
+        return latest
+    return None
 
 
 def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
@@ -38,9 +72,22 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
     )
 
     def _collect() -> dict[str, object]:
+        latest = _unchanged_notion_version(page_meta)
+        if latest:
+            result = SaveSourceResult(latest.document, latest, created_version=False)
+            return build_collect_result_summary([result])
+
+        settled = _edit_minute_passed(page_meta)
         draft = build_notion_ingest_draft(
             notion_token=notion_token,
             page_meta=page_meta,
+        )
+        meta = draft.metadata_json
+        # 동기화 원본과 외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
+        meta["skip_until_edited"] = (
+            settled
+            and not meta.get("block_types", {}).get("synced_block")
+            and not meta.get("has_external_images")
         )
         result = save_source_version(draft)
         return build_collect_result_summary([result])

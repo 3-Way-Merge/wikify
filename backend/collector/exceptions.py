@@ -12,7 +12,14 @@ class DuplicateSourceError(ApiError):
 class NotionAuthError(ApiError):
     status_code = 400
     default_code = "notion_auth_error"
-    default_detail = "Notion 토큰 인증에 실패했거나 페이지 접근 권한이 없습니다."
+    default_detail = "Notion 인증에 실패했습니다. Integration 토큰을 확인하고 다시 입력하세요."
+
+
+class NotionPageAccessError(NotionAuthError):
+    default_detail = (
+        "Notion 페이지 URL과 접근 권한을 확인하세요. "
+        "페이지의 '⋯ → 연결'에서 Integration을 추가할 수 있습니다."
+    )
 
 
 class NotionUpstreamError(ApiError):
