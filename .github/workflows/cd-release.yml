@@ -79,7 +79,9 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -127,18 +129,98 @@ jobs:
           path: dist-release/
           retention-days: 30
 
+  desktop-build:
+    needs: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: dmg
+            installers: dmg/*.dmg
+          - os: windows-latest
+            bundles: msi,nsis
+            installers: msi/*.msi nsis/*.exe
+          - os: ubuntu-latest
+            bundles: appimage,deb
+            installers: appimage/*.AppImage deb/*.deb
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Build Django sidecar
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt
+          python -m PyInstaller wikify-backend.spec --noconfirm --distpath ../src-tauri/binaries
+
+      - name: Build desktop installers
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run tauri -- build --bundles ${{ matrix.bundles }}
+
+      - name: Collect installers and SHA-256 checksums
+        shell: python
+        working-directory: src-tauri/target/release/bundle
+        run: |
+          import hashlib
+          from pathlib import Path
+
+          out = Path("installers")
+          out.mkdir()
+          with (out / "SHA256SUMS-${{ runner.os }}.txt").open("w", newline="\n") as sums:
+              for pattern in "${{ matrix.installers }}".split():
+                  installer, = Path().glob(pattern)
+                  with installer.open("rb") as file:
+                      digest = hashlib.file_digest(file, "sha256").hexdigest()
+                  print(digest, installer.name, sep="  ", file=sums)
+                  installer.rename(out / installer.name)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wikify-desktop-${{ runner.os }}
+          path: src-tauri/target/release/bundle/installers/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    needs: [package-release, desktop-build]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wikify-*
+          merge-multiple: true
+          path: dist-release
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.pkg.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package-release.outputs.version }}
         run: |
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release upload "$VERSION" dist-release/* --clobber
           else
-            gh release create "$VERSION" dist-release/* --title "Wikify $VERSION" --generate-notes
+            gh release create "$VERSION" dist-release/* --target "$GITHUB_SHA" --title "Wikify $VERSION" --generate-notes
           fi
-
-  # Future M5 (Option A Desktop Packaging): add a parallel `desktop-build` job
-  # (`needs: ci`, matrix: macos-latest / windows-latest / ubuntu-latest) here to
-  # package Tauri v2 + Django sidecar installers (.dmg, .msi, .AppImage).
