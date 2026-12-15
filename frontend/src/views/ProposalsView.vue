@@ -5,7 +5,7 @@ import { createTwoFilesPatch } from "diff";
 import { html as diffHtml } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
 import { ListChecks } from "lucide-vue-next";
-import { api, ApiError, errorText } from "@/api/client";
+import { api, apiAll, ApiError, errorText } from "@/api/client";
 import { formatDate } from "@/lib/format";
 import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
@@ -88,7 +88,7 @@ const groups = computed(() => {
 
 async function load() {
   try {
-    proposals.value = (await api("/proposals/")).results;
+    proposals.value = await apiAll("/proposals/");
     loadError.value = "";
     loadSources();
   } catch (e) {
