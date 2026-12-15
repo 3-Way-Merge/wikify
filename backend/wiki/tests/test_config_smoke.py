@@ -77,7 +77,7 @@ def test_local_media_root_resolves_against_repo_root(monkeypatch):
 
 
 KEY_VARS = ["LLM_API_KEY", "LLM_MODEL", "EMBEDDING_MODEL", "EMBEDDING_DIM"]
-KEY_VARS += ["DEV_BYPASS_AUTH"]
+KEY_VARS += ["EMBEDDING_BACKEND", "DEV_BYPASS_AUTH"]
 
 
 def _fresh_settings(monkeypatch, **env):
@@ -108,3 +108,10 @@ def test_server_llm_config_is_one_key(monkeypatch):
     removed = ["LLM_PROVIDER", "LLM_BASE_URL", "EMBEDDING_PROVIDER"]
     removed += ["EMBEDDING_API_KEY", "EMBEDDING_BASE_URL"]
     assert [name for name in removed if hasattr(s, name)] == []
+
+
+def test_embedding_backend_defaults_and_validation(monkeypatch):
+    assert _fresh_settings(monkeypatch).EMBEDDING_BACKEND == "api"
+    assert _fresh_settings(monkeypatch, EMBEDDING_BACKEND="local").EMBEDDING_BACKEND == "local"
+    with pytest.raises(ImproperlyConfigured):
+        _fresh_settings(monkeypatch, EMBEDDING_BACKEND="bogus")

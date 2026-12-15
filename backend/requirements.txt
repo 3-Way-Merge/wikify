@@ -12,6 +12,9 @@ cryptography>=43.0
 elasticsearch>=8.15,<9.0
 langchain>=0.3
 pydantic>=2.9,<3
+onnxruntime>=1.20
+tokenizers>=0.20
+numpy>=2.0
 
 # LLM 공급자 (홍석진, init_chat_model이 LLM_PROVIDER에 맞춰 불러온다)
 langchain-openai>=1.0

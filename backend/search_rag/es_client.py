@@ -10,6 +10,7 @@ from elasticsearch import Elasticsearch, helpers
 from langchain.embeddings import init_embeddings
 
 from config.exceptions import ServiceUnavailable
+from search_rag import local_embedding
 from wiki import credentials
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,15 @@ RRF_K = 60
 
 def get_client() -> Elasticsearch:
     return Elasticsearch(settings.ES_URL, request_timeout=10)
+
+
+def _embedding_model() -> str | None:
+    if settings.EMBEDDING_BACKEND == "local":
+        # 벡터 없이 만든 색인(모델 미다운로드·Mock)은 식별자를 남기지 않아,
+        # 나중에 _meta 불일치로 재색인을 요구한다
+        ready = local_embedding.is_ready() and not settings.USE_MOCK_LLM
+        return local_embedding.MODEL_ID if ready else None
+    return credentials.embedding_model()
 
 
 def index_body() -> dict[str, Any]:
@@ -43,7 +53,7 @@ def index_body() -> dict[str, Any]:
         },
         "mappings": {
             "_meta": {
-                "embedding_model": credentials.embedding_model(),
+                "embedding_model": _embedding_model(),
                 "embedding_dim": settings.EMBEDDING_DIM,
             },
             "properties": {
@@ -87,25 +97,33 @@ def reset_index(client: Elasticsearch | None = None, index_name: str | None = No
     es.indices.create(index=name, body=index_body())
 
 
-def embed_documents(texts: list[str]) -> list[list[float]] | None:
-    """설정된 임베딩 모델로 벡터 생성. Mock·임베딩 미설정이면 None, 호출 실패는 그대로 올린다."""
-    if not texts:
-        return []
+def _embed(texts: list[str], *, is_query: bool = False) -> list[list[float]] | None:
     if settings.USE_MOCK_LLM:
         return None
-    config = credentials.embedding_config()
-    if config is None:
+    if settings.EMBEDDING_BACKEND == "local":
+        vectors = local_embedding.embed(texts, is_query=is_query)
+    else:
+        config = credentials.embedding_config()
+        if config is None:
+            return None
+        vectors = init_embeddings(**config.embedding_kwargs()).embed_documents(texts)
+    if vectors is None:
         return None
-    vectors = init_embeddings(**config.embedding_kwargs()).embed_documents(texts)
     if len(vectors) != len(texts) or any(len(v) != settings.EMBEDDING_DIM for v in vectors):
         raise ServiceUnavailable("임베딩 차원이 EMBEDDING_DIM 설정과 다릅니다.")
     return [[float(x) for x in vec] for vec in vectors]
 
 
+def embed_documents(texts: list[str]) -> list[list[float]] | None:
+    """설정된 임베딩 모델로 벡터 생성. Mock·임베딩 미설정·로컬 모델 미다운로드면 None."""
+    return _embed(texts) if texts else []
+
+
 def embed_query(text: str) -> list[float] | None:
-    # shortcut: 질의도 문서용 임베딩 호출을 쓴다(임계값 0.77이 이 기준으로 보정됨),
-    # Run 3에서 질의 전용 방식으로 바꾸고 재보정한다
-    vectors = embed_documents([text])
+    # 로컬 Qwen3는 질의에만 instruction prefix를 붙인다.
+    # shortcut: api 질의는 문서용 임베딩 호출을 쓴다(임계값 0.77이 이 기준으로 보정됨),
+    # 질의 전용 호출로 바꾸면 RAG_SCORE_THRESHOLD_VECTOR를 다시 보정한다
+    vectors = _embed([text], is_query=settings.EMBEDDING_BACKEND == "local")
     return vectors[0] if vectors is not None else None
 
 

@@ -185,6 +185,10 @@ LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")  # 컴파일·Dreaming·RAG 답변
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "")  # ES 색인·질의 임베딩
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
+# api: LLM_API_KEY 공급자 임베딩, local: 내장 Qwen3-Embedding-0.6B(ONNX)
+EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "api")
+if EMBEDDING_BACKEND not in ("api", "local"):
+    raise ImproperlyConfigured("EMBEDDING_BACKEND must be 'api' or 'local'.")
 
 SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
 ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
