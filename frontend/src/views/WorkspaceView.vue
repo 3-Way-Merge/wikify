@@ -75,6 +75,10 @@ async function open(slug) {
     }
     const data = await api(`/wiki/pages/${meta.id}/`);
     if (currentSlug() !== slug) return; // 기다리는 사이 다른 문서로 옮겼다
+    if (editing.value) {
+      pendingReloadAfterEdit = true;
+      return;
+    }
     show(data);
     const first = data.version.sentences[0];
     selected.value = first ? Number(first.sentence_id.slice(1)) : null;
@@ -92,6 +96,7 @@ function show(data) {
   page.value = data;
   bodies[data.slug] = data.version.body_md;
   problem.value = "";
+  pendingReloadAfterEdit = false;
 }
 
 function scrollToSection() {
@@ -125,6 +130,8 @@ function onChatCitation({ wiki_page_id, section_title }) {
 
 // FR-11 직접 편집
 const editing = ref(false);
+const editBaseVersion = ref(null);
+const editBaseBody = ref("");
 const draft = ref("");
 const editorKey = ref(0);
 const saving = ref(false);
@@ -137,7 +144,8 @@ const dreaming = ref(false);
 const briefingKey = ref(0);
 let compactTimer = null;
 let dreamController = null;
-const dirty = computed(() => editing.value && draft.value !== page.value?.version.body_md);
+let pendingReloadAfterEdit = false;
+const dirty = computed(() => editing.value && draft.value !== editBaseBody.value);
 
 function stopCompactPoll() {
   if (compactTimer) {
@@ -165,7 +173,11 @@ async function runDreamingNow() {
       noticeProposalLink.value = proposals > 0;
       await pages.load();
       briefingKey.value += 1;
-      if (currentSlug()) await open(currentSlug());
+      if (editing.value) {
+        pendingReloadAfterEdit = true;
+      } else if (currentSlug()) {
+        await open(currentSlug());
+      }
     } else {
       saveError.value = job.error_message || "Dreaming 실행에 실패했습니다.";
     }
@@ -225,7 +237,9 @@ const pageReady = computed(() => !!page.value && page.value.slug === currentSlug
 
 function startEdit() {
   if (!pageReady.value) return;
-  draft.value = page.value.version.body_md;
+  editBaseVersion.value = page.value.current_version_no;
+  editBaseBody.value = page.value.version.body_md;
+  draft.value = editBaseBody.value;
   conflict.value = null;
   saveError.value = notice.value = "";
   editing.value = true;
@@ -233,10 +247,14 @@ function startEdit() {
 
 function cancelEdit() {
   if (dirty.value && !window.confirm("저장하지 않은 변경 사항을 버릴까요?")) return;
+  const shouldReload = Boolean(conflict.value || pendingReloadAfterEdit);
   editing.value = false;
-  // 409 뒤라면 화면의 버전은 이미 다른 저장에 밀린 옛 버전이다
-  if (conflict.value) {
-    conflict.value = null;
+  editBaseVersion.value = null;
+  editBaseBody.value = "";
+  conflict.value = null;
+  pendingReloadAfterEdit = false;
+  // 409 또는 편집 중 Dreaming 완료 뒤라면 화면의 버전은 이미 다른 저장에 밀린 옛 버전이다
+  if (shouldReload && currentSlug()) {
     open(currentSlug());
   }
 }
@@ -249,7 +267,7 @@ async function save() {
     const data = await api(`/wiki/pages/${page.value.id}/`, {
       method: "PUT",
       body: {
-        base_version_no: page.value.current_version_no,
+        base_version_no: editBaseVersion.value,
         body_md: draft.value,
         change_summary: "직접 편집",
       },
@@ -257,6 +275,8 @@ async function save() {
     pages.load().catch(() => {});
     if (data.slug !== currentSlug()) return; // 저장하는 사이 다른 문서로 옮겼다
     show(data);
+    editBaseVersion.value = null;
+    editBaseBody.value = "";
     editing.value = false;
     conflict.value = null;
     notice.value = `저장했습니다 (버전 ${data.current_version_no}).`;
@@ -276,7 +296,9 @@ async function loadLatest() {
     const data = await api(`/wiki/pages/${page.value.id}/`);
     if (data.slug !== currentSlug()) return;
     show(data);
-    draft.value = page.value.version.body_md;
+    editBaseVersion.value = data.current_version_no;
+    editBaseBody.value = data.version.body_md;
+    draft.value = data.version.body_md;
     conflict.value = null;
     editorKey.value += 1;
   } catch (e) {
@@ -292,6 +314,10 @@ onBeforeRouteUpdate((to, from) => {
   if (to.params.slug === from.params.slug) return;
   if (!confirmLeave()) return false;
   editing.value = false;
+  editBaseVersion.value = null;
+  editBaseBody.value = "";
+  conflict.value = null;
+  pendingReloadAfterEdit = false;
   notice.value = "";
   noticeProposalLink.value = false;
   saveError.value = "";
