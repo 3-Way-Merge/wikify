@@ -1,7 +1,7 @@
 # Core Web & API (Django / DRF)
 Django>=5.2,<5.3
 djangorestframework>=3.15
-django-cors-headers>=4.4
+django-cors-headers>=4.9.0
 psycopg[binary]>=3.2
 python-dotenv>=1.0
 gunicorn>=23.0
