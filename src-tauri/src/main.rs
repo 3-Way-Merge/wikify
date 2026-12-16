@@ -277,7 +277,7 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         .map_err(|_| "SIDECAR_FAILED".to_string())?
         .port();
     let mut cmd = sidecar_command(&exe, &env, &data_dir, &log)?;
-    // stdin 쓰기 끝을 Child에 묶어 두면 셸이 비정상 종료될 때 EOF를 받은 sidecar가 스스로 종료한다.
+    // stdin 쓰기 끝을 Child에 묶어 두면 셸이 비정상 종료될 때 EOF를 받은 sidecar가 스스로 종료한다(Windows는 셸 프로세스를 기다린다).
     cmd.args(["runserver", "--noreload", &format!("127.0.0.1:{port}")])
         .stdin(Stdio::piped());
     #[cfg(unix)]
