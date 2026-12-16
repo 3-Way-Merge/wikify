@@ -8,6 +8,8 @@ hiddenimports = [
     "config.settings",
     "config.urls",
     "config.wsgi",
+    # management/commands is a namespace package, skipped by collect_submodules.
+    "search_rag.management.commands.download_embedding_model",
 ]
 # Django 훅이 INSTALLED_APPS·마이그레이션을 모으고, 동적 import가 잦은 패키지는 여기서 보충한다.
 for package in [
@@ -54,7 +56,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    [("X utf8", None, "OPTION")],  # Windows pipes and logs must preserve Korean output.
     exclude_binaries=True,
     name="wikify-backend",
     debug=False,

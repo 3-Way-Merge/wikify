@@ -53,6 +53,11 @@ export async function api(path, { method = "GET", body, form } = {}) {
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
+  } else if (form && window.__TAURI_INTERNALS__) {
+    // Windows WebView2는 커스텀 프로토콜로 가는 multipart에서 파일 바이트를 빼고 보낸다. 미리 바이트로 직렬화한다.
+    const encoded = new Response(form);
+    headers["Content-Type"] = encoded.headers.get("Content-Type");
+    payload = await encoded.arrayBuffer();
   }
   const res = await fetch(`${API_BASE}${path}`, { method, headers, body: payload });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
