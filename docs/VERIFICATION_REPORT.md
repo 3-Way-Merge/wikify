@@ -166,7 +166,7 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
-4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치(`DOCKER_MISSING`) 안내, ES 이미지가 없는 첫 실행, 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows·Linux 설치 실행이다. 3-OS 빌드와 macOS 설치본의 검증 결과는 §8에 기록했다.
+4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치(`DOCKER_MISSING`) 안내, 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
 
 ---
 
@@ -226,4 +226,28 @@ curl localhost:8000/api/jobs/<job_id>/
 
 **최종 Actions DMG 재검증** — 위 스모크 이후 변경은 Python UTF-8 옵션 한 줄이다. `f57788e` DMG를 마운트하고 복사한 앱에서 ad-hoc 서명, 한국어 도움말, UTF-8 모드, `download_embedding_model`의 기존 파일 검증, Django `check`를 확인했다. API 키와 외부 연결 없이 복원된 데모에 질의해 `vector`·`hybrid` 각각 3건을 받았다.
 
-**미확인·대체 범위** — 창 자동화가 `cgWindowNotFound`를 반환했다. 키 입력은 전용 Keychain, 수집부터 챗봇까지는 설치본이 띄운 인증된 로컬 API로 검증했다. 설정 화면·폴더 선택기·창 닫기 조작, Windows·Linux 설치 실행, 실제 배포는 확인하지 않았다.
+**미확인·대체 범위** — 창 자동화가 `cgWindowNotFound`를 반환했다. 키 입력은 전용 Keychain, 수집부터 챗봇까지는 설치본이 띄운 인증된 로컬 API로 검증했다. 설정 화면·폴더 선택기·창 닫기 조작, Linux 설치 실행, 실제 배포는 확인하지 않았다. Windows 설치 실행은 §8.3에 기록했다.
+
+### 8.3 Windows 11 Pro x64 설치·실행 (2026-12-17 KST)
+
+OS 빌드 10.0.26300, Docker Desktop 29.10.1. Actions 설치 파일과 같은 단계로 만든 로컬 빌드를 모두 설치했다. 실제 키 검증 전에 `infra` 볼륨을 비웠다. 화면 조작은 접근성 트리 자동화로 했다. WebView2가 띄운 파일 열기 대화상자에는 Win32 메시지로 경로를 넣었다.
+
+| 단계 | 실측 확인 |
+| --- | --- |
+| Actions 설치 파일 | `f57788e` artifact를 `sha256sum -c`로 대조해 2/2 일치했다. NSIS 설치 후 8초 안에 첫 화면이 떴다. MSI를 관리 설치(`msiexec /a`)로 풀어 NSIS 설치본과 비교하니 4,725개 파일 중 번들 종류 표식 2바이트가 다른 `wikify-desktop.exe`만 달랐다. |
+| 로컬 빌드 | Python 3.13 venv, `npm ci`, PyInstaller, `tauri build --bundles msi,nsis`가 4분 21초에 끝났다. MSI 91.37 MiB, NSIS 70.70 MiB. 패키징한 사이드카에서 UTF-8 모드, 한국어 도움말, `check`, onnxruntime 1.32.0과 tokenizers 0.23.3 로드를 확인했다. `cargo test` 4/4. |
+| 첫 실행 | ES 이미지가 없는 상태에서 Nori 이미지를 빌드하고 두 컨테이너가 `healthy`가 됐다. 빈 볼륨에서 첫 화면까지 24초. 사이드카는 `127.0.0.1`에만 바인드했고 토큰이 없거나 틀리면 401을 반환했다. |
+| 설정·모델 | 설정 화면에서 키와 모델을 저장하자 Credential Manager에 `settings.Wikify`가 생기고 사이드카가 한 번 재시작했다. 사이드카 명령으로 받은 Qwen3 INT8 613,527,539 B와 토크나이저 11,423,705 B의 SHA-256이 코드 상수와 2/2 일치했다. 768차원 추론은 1.09초였다. |
+| 수집 | 폴더 선택기로 한글과 공백이 든 경로를 골랐다. 3건 스캔, 2건 생성, `메모.txt` 1건 제외. `external_id`는 `/`로 이은 상대 경로의 해시와 같았다. 화면에서 텍스트(시드 03) 6청크, PDF(시드 04 인쇄본) 1청크, URL(`https://example.com/`) 1청크를 수집했다. |
+| 컴파일 | 실제 키, `gpt-6-luna`, API 임베딩으로 로컬 원문 2건에서 46초에 위키 6건을 만들었다. 실패 0건, ES 21섹션. |
+| Dreaming | 남은 원문 3건을 47.82초에 처리했다. RRF 문서 1건 생성, 청킹 문서 보강 1건, 충돌 제안 2건 `pending`, 실패 0건. URL 원문은 어떤 인용에도 쓰이지 않았다. 인용 47/47(현재 버전 41/41)이 원문 청크와 일치했고, ES 25섹션 모두 768차원 벡터였다. |
+| 제안·RAG | 질문 패널에서 청크 크기 권장값을 묻자 2.8초에 "500토큰"과 인용 1건을 답했다. 청킹 충돌 제안을 수락하니 3판(`proposal_accept`)이 생기고 ES 색인이 그 판으로 바뀌었다. 같은 질문에 `hybrid` 2,430ms로 "200토큰"을 답했다. |
+| 종료·보안 | 창 닫기 후 `wikify-desktop`과 `wikify-backend` 각 0건. 셸을 강제 종료하자 사이드카가 130ms 안에 스스로 끝났다. DB 덤프, ES, 앱 데이터 폴더, `sidecar.log`에서 API 키 0건. 검증 뒤 앱, 데이터, 자격 증명, 볼륨을 지웠다. |
+
+**Windows에서 고친 문제** — 세 가지 모두 Actions 설치 파일에서도 재현됐다.
+
+- **콘솔 창**: GUI 앱이 `docker`와 사이드카를 띄울 때 Windows 터미널 창이 함께 열렸다. 사이드카 창을 닫으면 화면은 그대로인데 백엔드만 죽었다. 자식 프로세스를 모두 `CREATE_NO_WINDOW`로 띄운다. 수정본으로 설치부터 종료까지 두 차례(40분, 18분) 창을 감시해 콘솔 창 0건을 확인했다.
+- **컴파일 멈춤**: M4에서 넣은 고아 방지 스레드가 stdin을 막힌 채로 읽으면, 다른 스레드의 첫 `numpy` import(DLL 로드)가 멈췄다. 위키는 저장됐지만 Job이 `running`에 머물고 ES 색인은 0건이었다. `py-spy` 스택과 최소 재현으로 원인을 확인했다. Windows에서는 stdin 대신 부모 프로세스 핸들을 기다린다.
+- **PDF 업로드**: WebView2가 커스텀 프로토콜로 보내는 multipart에서 파일 바이트를 빼서 서버가 `The submitted file is empty.`를 반환했다. 데스크톱에서는 FormData를 미리 바이트로 직렬화해 보낸다. macOS와 Linux 데스크톱도 이 경로를 쓰지만 수정 후 다시 확인하지 않았다.
+
+**미확인·대체 범위** — MSI 실제 설치는 관리자 권한이 필요해 관리 설치 추출로 대신했다. 설정의 `로컬 Qwen3` 전환은 선택 상자가 배경 입력을 받지 않아, 사이드카 명령으로 내려받기와 추론만 확인했다. 프리셋 스키마 3개는 임시 사이드카의 `POST /api/schemas/`로 등록했다. Notion 수집(토큰 없음), 코드 서명과 SmartScreen, Docker 미설치 안내, 수정본의 Actions 재빌드는 확인하지 않았다. NSIS 사용자 설치 경로가 앱 데이터 폴더(`%LOCALAPPDATA%\Wikify`)와 같아 제거 후에도 `models`·`media`가 남는다. Windows에서 `pytest`는 477건 통과, 5건 실패했다. 실패는 심볼릭 링크 권한, `core.autocrlf` 줄바꿈, 경로 구분자 차이에서 온 테스트 이식성 문제로, Ubuntu CI와는 관계없다.
