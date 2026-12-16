@@ -116,11 +116,19 @@ fn embedding_backend(settings: &StoredSettings) -> &str {
     }
 }
 
+// Windows에서 GUI 앱이 콘솔 프로그램을 띄우면 빈 터미널 창이 함께 열리고, 사용자가 그 창을 닫으면 sidecar가 죽는다.
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
 // Finder로 연 macOS 앱은 셸 PATH를 물려받지 않아 Homebrew/Docker Desktop 경로를 앞에 붙인다.
 fn docker() -> Command {
-    let mut cmd = Command::new("docker");
-    #[cfg(unix)]
-    {
+    let mut cmd = hidden_command("docker");
+    if cfg!(unix) {
         let path = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", format!("/usr/local/bin:/opt/homebrew/bin:{path}"));
     }
@@ -133,7 +141,7 @@ fn kill_tree(child: &mut Child) {
         .args(["-TERM", &format!("-{}", child.id())])
         .status();
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
+    let _ = hidden_command("taskkill")
         .args(["/PID", &child.id().to_string(), "/T", "/F"])
         .status();
     let _ = child.wait();
@@ -162,7 +170,7 @@ fn sidecar_command(
     log: &File,
 ) -> Result<Command, String> {
     let (out, err) = log_handles(log)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = hidden_command(exe);
     cmd.envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(data_dir)
         .stdin(Stdio::null())
