@@ -166,7 +166,7 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
-4. **M4 데스크톱 미확인 경로**: Docker 미설치(`DOCKER_MISSING`) 안내, 컨테이너·ES 이미지가 없는 첫 실행, 설정의 `로컬 Qwen3` 전환(전환 뒤 `reindex_wiki` 전까지 검색 `503`), WebView의 `/media/` 본문 이미지, Windows·Linux 빌드(M5).
+4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치(`DOCKER_MISSING`) 안내, ES 이미지가 없는 첫 실행, 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows·Linux 설치 실행이다. 3-OS 빌드와 macOS 설치본의 검증 결과는 §8에 기록했다.
 
 ---
 
@@ -186,3 +186,44 @@ curl localhost:8000/api/jobs/<job_id>/
 | 화면·폴더 선택기 | 실측(화면 조작): 부트 문구 → 위키 UI 진입, 네이티브 폴더 선택 → `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 재시작 → 폴더 목록 표시(수집 실행은 개발 DB 보호를 위해 하지 않음) |
 | `.dmg` (참고, 배포는 M5) | 실측: `tauri build --bundles dmg` `59s`, `Wikify_0.1.0_aarch64.dmg` `94.5MiB`, 마운트한 앱으로 UI 진입·종료 후 고아 0건 |
 | 웹 개발 모드 | 실측: `runserver` + Vite 프록시에서 `/api/health/`·`/api/wiki/pages/` `200`, 부트 관문 없이 `main.js` 로드 |
+
+## 8. M5 데스크톱 패키징과 클린 스모크 (2026-12-16 KST)
+
+[CD Release #49641513562](https://github.com/3-Way-Merge/wikify/actions/runs/49641513562)에서 `f57788e`의 세 OS 빌드가 통과했다. 첫 시도에서 GitHub 호스팅 러너가 배정되지 않은 macOS 잡만 같은 커밋으로 재실행했다. `publish_release=false`로 GitHub Release 게시와 GHCR 로그인을 건너뛰었다.
+
+| Actions artifact | 설치 파일 | 크기(B) | SHA-256 대조 |
+| --- | --- | ---: | --- |
+| [macOS](https://github.com/3-Way-Merge/wikify/actions/runs/49641513562/artifacts/16948190542) | `Wikify_0.1.0_aarch64.dmg` | 99,412,087 | 일치 |
+| [Windows](https://github.com/3-Way-Merge/wikify/actions/runs/49641513562/artifacts/16929821808) | `Wikify_0.1.0_x64_en-US.msi` | 95,633,568 | 일치 |
+| Windows | `Wikify_0.1.0_x64-setup.exe` | 73,977,723 | 일치 |
+| [Linux](https://github.com/3-Way-Merge/wikify/actions/runs/49641513562/artifacts/16928867359) | `Wikify_0.1.0_amd64.AppImage` | 201,628,152 | 일치 |
+| Linux | `Wikify_0.1.0_amd64.deb` | 135,122,046 | 일치 |
+
+각 artifact(보관 30일)를 내려받아 `shasum -a 256 -c SHA256SUMS-*.txt`로 검사했다. 소스 번들 `wikify-sha-f57788e.tar.gz`도 체크섬과 일치했다.
+
+### 8.1 빌드·실행에서 확인한 문제
+
+- [첫 실행](https://github.com/3-Way-Merge/wikify/actions/runs/49634246688)은 세 OS 모두 Django 훅에서 `DJANGO_SECRET_KEY environment variable must be set and non-empty`로 실패했다. 빌드 단계에만 임시 값을 넣었다. 실행 시 앱이 새 키를 만든다.
+- [두 번째 실행](https://github.com/3-Way-Merge/wikify/actions/runs/49635142113)은 세 OS 빌드를 마쳤지만 같은 커밋의 로컬 DMG에서 `Unknown command: 'download_embedding_model'`이 발생했다. PyInstaller에 누락된 명령을 명시하고 세 OS에서 패키징된 실행 파일의 도움말을 검사한다.
+- macOS 번들 검증과 Keychain 허용 앱 검사가 실패해 인증서 없는 ad-hoc 서명(`-`)을 적용했다. 수정본에서 `codesign --verify`와 전용 Keychain 설정 읽기를 확인했다.
+- 명령 복구 후에도 컴파일 6건이 성공한 시점의 ES 섹션은 0건이었다. `tokenizers 1.0.0`에서 `Tokenizer.encode`가 사라진 것을 설치본에서 재현해 버전을 `<1`로 제한했다. `0.23.3`으로 다시 빌드한 뒤 아래 과정을 처음부터 실행했다.
+- [Windows 잡](https://github.com/3-Way-Merge/wikify/actions/runs/49639870381/job/152884840646)은 한국어 도움말을 `cp1252`로 출력하다 `UnicodeEncodeError`로 실패했다. 패키징한 Python에 UTF-8 모드를 지정하고 [수정 후 로그](https://github.com/3-Way-Merge/wikify/actions/runs/49641513562/job/152898974863)에서 한국어 출력과 설치 파일 2개 생성을 확인했다.
+
+### 8.2 macOS 27.3 arm64 클린 스모크
+
+`4a1058e`의 로컬 DMG를 마운트해 별도 경로에 복사했다. 새 앱 데이터 폴더와 전용 Docker 엔진을 사용했다. 기존 사용자 DB와 ES는 정지 상태로 보존했다.
+
+| 단계 | 실측 확인 |
+| --- | --- |
+| 설치·실행 | 앱이 빈 볼륨에 PostgreSQL 16.16과 ES 8.15.3(Nori)을 기동했다. 둘 다 `healthy`, 원문·위키·스키마 각 0건, ES 색인 없음. `/api/health/`는 토큰 없이 401, 인증 후 200. |
+| 설정·모델 | 전용 Keychain에 실제 API 키와 로컬 폴더를 입력하고 재기동했다. 앱이 내려받은 Qwen3 INT8 613,527,539 B와 토크나이저 11,423,705 B의 SHA-256을 `local_embedding.py`와 독립 대조해 2/2 일치했다. |
+| 데모 초기화·수집 | `seeds/schemas.json`의 프리셋 3개를 `POST /api/schemas/`로 등록했다. 텍스트·URL·PDF·로컬 Markdown·실제 Notion 수집 모두 202 이후 성공했다. 각 1문서·1버전, 청크는 순서대로 7·1·1·7·3개였다. |
+| 컴파일 | 개인 원문의 외부 전송을 막기 위해 Notion 수집 직전의 DB 복사본에서 진행했다. 텍스트와 Markdown 2건으로 41.81초에 위키 6건 생성, 수리 0건, 실패 0건. 인용 31/31 원문 일치, ES 벡터 23/23. |
+| Dreaming | 남은 원문 2건을 15.73초에 처리했다. 위키 1건 생성, 충돌 제안 1건 `pending`, 실패 0건. 최종 인용 35/35 원문 일치, 768차원 Qwen3 벡터 27/27. |
+| 오프라인 검색 | 설치본의 사이드카에서 API 키 없이 로컬 ES 포트만 허용했다. BM25 질문으로 `vector` 3건(첫 호출 1,013ms), `hybrid` 3건(137ms), 최고 벡터 점수 0.8308을 확인했다. |
+| RAG | 실행 중인 앱의 `POST /api/chat/`이 200을 반환했다. `hybrid` 2,506ms, 희귀어 가중치와 문서 길이 보정에 대한 답변의 인용 1건을 원문 청크와 대조했다. |
+| 종료·복원 | 앱에 SIGTERM을 보낸 뒤 `wikify-desktop`과 `wikify-backend` 각 0건. 임시 키를 제거하고 격리 볼륨을 비운 뒤 `loaddata demo` 65개 객체, 재색인 5건·실패 0건, ES 14섹션을 확인했다. |
+
+**최종 Actions DMG 재검증** — 위 스모크 이후 변경은 Python UTF-8 옵션 한 줄이다. `f57788e` DMG를 마운트하고 복사한 앱에서 ad-hoc 서명, 한국어 도움말, UTF-8 모드, `download_embedding_model`의 기존 파일 검증, Django `check`를 확인했다. API 키와 외부 연결 없이 복원된 데모에 질의해 `vector`·`hybrid` 각각 3건을 받았다.
+
+**미확인·대체 범위** — 창 자동화가 `cgWindowNotFound`를 반환했다. 키 입력은 전용 Keychain, 수집부터 챗봇까지는 설치본이 띄운 인증된 로컬 API로 검증했다. 설정 화면·폴더 선택기·창 닫기 조작, Windows·Linux 설치 실행, 실제 배포는 확인하지 않았다.

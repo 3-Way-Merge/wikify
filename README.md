@@ -91,7 +91,16 @@ cd frontend && npm install && npm run dev
   - 프론트엔드: `cd frontend && npm run lint && npm run build`
 - CI/CD (GitHub Actions):
   - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` PR·push 시 커밋 컨벤션, Ruff, Django/마이그레이션/`pytest`, ESLint/Prettier/`vite build`, Compose·ES Nori 이미지를 자동 검증합니다.
-  - **CD** ([`.github/workflows/cd-release.yml`](.github/workflows/cd-release.yml)): `v*` 태그 push 또는 수동 실행 시 CI 통과 후 GHCR ES Nori 이미지 게시 및 릴리즈 번들·GitHub Release를 자동 생성합니다.
+  - [**CD**](.github/workflows/cd-release.yml)는 CI 통과 후 설치 파일과 체크섬을 Actions에 올립니다. GHCR와 GitHub Release에는 `v*` 태그 또는 수동 실행 시 `publish_release=true`인 경우에만 게시합니다.
+
+### 미서명 데스크톱 데모 실행 (M5)
+
+- Docker Desktop 또는 Docker Engine과 Compose v2를 준비합니다. 신뢰하는 빌드에서 받은 설치 파일의 SHA-256이 동봉된 `SHA256SUMS-*.txt`와 일치하는지 확인합니다.
+- **macOS**에서 `.dmg`를 열어 Wikify를 **응용 프로그램** 폴더로 복사한 뒤 실행합니다. Gatekeeper가 차단하면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택합니다.
+- **Windows**에서 `.msi` 또는 `.exe`를 엽니다. SmartScreen 경고가 뜨면 **추가 정보 → 실행**을 선택합니다.
+- **Linux**에서 실제 파일명으로 `chmod +x Wikify_0.1.0_amd64.AppImage` 후 `./Wikify_0.1.0_amd64.AppImage`를 실행하거나 `sudo apt install ./Wikify_0.1.0_amd64.deb`로 설치합니다.
+- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 위 3단계의 `loaddata demo`로 초기화하고 앱 설정에 API 키를 입력합니다.
+- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
 
 ---
 
