@@ -141,11 +141,11 @@ jobs:
             installers: dmg/*.dmg
             signing_identity: "-"  # Ad-hoc bundle identity for Keychain, no certificate.
           - os: windows-latest
-            bundles: msi,nsis
-            installers: msi/*.msi nsis/*.exe
+            bundles: nsis
+            installers: nsis/*.exe
           - os: ubuntu-latest
-            bundles: appimage,deb
-            installers: appimage/*.AppImage deb/*.deb
+            bundles: deb
+            installers: deb/*.deb
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -218,7 +218,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wikify-*
+          pattern: wikify-desktop-*
           merge-multiple: true
           path: dist-release
       - name: Publish GitHub Release
@@ -227,8 +227,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.package-release.outputs.version }}
         run: |
+          flags=(--target "$GITHUB_SHA" --title "Wikify $VERSION" --generate-notes)
+          case "$VERSION" in
+            v0.*|*-*) flags+=(--prerelease) ;;
+          esac
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release upload "$VERSION" dist-release/* --clobber
           else
-            gh release create "$VERSION" dist-release/* --target "$GITHUB_SHA" --title "Wikify $VERSION" --generate-notes
+            gh release create "$VERSION" dist-release/* "${flags[@]}"
           fi
