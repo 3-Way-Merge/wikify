@@ -35,7 +35,7 @@ flowchart LR
 2. **Dreaming & Compaction (증분 갱신 + 충돌 보호 + 재구성)** — [services.py](backend/wiki/services.py), [compaction.py](backend/wiki/compaction.py), [proposals.py](backend/wiki/proposals.py)
    - **일상 Dreaming**: 이전 버전에 이미 있던 동일 문단 청크를 건너뛰고, 관련 위키 상위 3건과 대조해 모순 없는 추가(`add`)만 자동 반영합니다. 기존 내용 교체(`replace`)·삭제(`delete`)·사용자 직접 편집(`user_edited=True`) 문서의 변경은 모두 `Proposal(status="pending")`으로 격리합니다.
    - **Compaction**: 패치가 누적(`>=5`회)되거나 문서가 길어지면(`>=4,000`자) 연결된 원문 청크만으로 문서를 재구성하고, 동일한 출처 검증을 통과한 뒤 `diff2html` 전체 Diff 검토·승인을 거쳐 새 버전으로 저장합니다.
-3. **ES 하이브리드 RAG 챗봇 (2단계 보류 관문)** — [es_client.py](backend/search_rag/es_client.py), [chatbot.py](backend/search_rag/chatbot.py)
+3. **하이브리드 RAG 챗봇 (2단계 보류 관문)** — [sqlite_index.py](backend/search_rag/sqlite_index.py)(기본), [es_client.py](backend/search_rag/es_client.py)(비교용), [chatbot.py](backend/search_rag/chatbot.py)
    - 승인된 위키 최신 버전의 H2/H3 섹션 단위만 색인합니다(노이즈 원문과 미승인 충돌 제외).
    - 1차 관문(모드별 원시 점수 임계값)과 2차 관문(답변 LLM의 `insufficient` 판정 및 인용 번호 검증)을 모두 통과하지 못하면 `"현재 위키에서 근거를 찾지 못했습니다."`로 보류합니다.
 
@@ -99,8 +99,8 @@ cd frontend && npm install && npm run dev
 - **macOS**에서 `.dmg`를 열어 Wikify를 **응용 프로그램** 폴더로 복사한 뒤 실행합니다. Gatekeeper가 차단하면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택합니다.
 - **Windows**에서 `.msi` 또는 `.exe`를 엽니다. SmartScreen 경고가 뜨면 **추가 정보 → 실행**을 선택합니다.
 - **Linux**에서 실제 파일명으로 `chmod +x Wikify_0.1.0_amd64.AppImage` 후 `./Wikify_0.1.0_amd64.AppImage`를 실행하거나 `sudo apt install ./Wikify_0.1.0_amd64.deb`로 설치합니다.
-- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 `SQLITE_PATH=<앱 데이터 폴더>/Wikify/wikify.sqlite3`로 위 3단계의 `loaddata demo`를 실행해 초기화하고 앱 설정에 API 키를 입력합니다.
-- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
+- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 `SQLITE_PATH=<앱 데이터 폴더>/Wikify/wikify.sqlite3`(Linux는 소문자 `wikify/`)로 위 3단계의 `loaddata demo`와 `reindex_wiki`를 둘 다 실행해 초기화하고(`loaddata`는 검색 색인을 만들지 않음) 앱 설정에 API 키를 입력합니다.
+- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 같은 `SQLITE_PATH`와 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
 
 ---
 

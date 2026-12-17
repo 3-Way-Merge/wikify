@@ -38,8 +38,8 @@ def start_job(job_type: str, input_hash: str, func: Callable[[], dict | None]) -
 def start_job_once(job_type: str, input_hash: str, func: Callable[[], dict | None]) -> Job:
     """같은 입력의 Job이 대기·실행 중이면 그 Job을, 아니면 새 Job을 돌려준다.
 
-    조회와 생성을 advisory lock으로 묶어 동시 요청도 Job 하나만 만든다. 버려진 활성 Job은
-    실패로 정리해 같은 입력을 다시 시작할 수 있게 한다.
+    조회와 생성을 한 쓰기 트랜잭션(PG advisory lock, SQLite IMMEDIATE)으로 묶어 동시 요청도
+    Job 하나만 만든다. 버려진 활성 Job은 실패로 정리해 같은 입력을 다시 시작할 수 있게 한다.
     """
     with transaction.atomic():
         advisory_xact_lock(f"job:{job_type}:{input_hash}")

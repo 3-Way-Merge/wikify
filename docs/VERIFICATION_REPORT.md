@@ -166,7 +166,7 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
-4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치(`DOCKER_MISSING`) 안내, 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
+4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치 PC에서의 기동(§9.6), 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
 
 ---
 
@@ -304,7 +304,7 @@ sidecar RSS 대부분은 Qwen3 ONNX 모델이다. `Wikify.app`은 Tauri 보고 �
 - **테스트**: 동시 저장 2건(`test_concurrent_puts_with_same_base_save_one_and_conflict_the_other`), 같은 입력 동시 Job 시작, 같은 이름 동시 스키마 생성을 20회 반복해 **20/20 통과, `database is locked` 0건**.
 - **판별력**: 설정에서 `transaction_mode="IMMEDIATE"`만 빼고 돌리면 동시 저장은 `[200, 500]`(쓰기 승격 실패), 스키마 생성은 개정 번호 중복으로 실패했다. Job 테스트는 잠금 없이도 통과한다. `start_job_once`의 첫 문장이 UPDATE라 그 시점에 쓰기 잠금을 잡기 때문이다. `IMMEDIATE`는 문장 순서와 상관없이 이를 보장한다.
 - **실번들**: 실행 중인 앱 API에 같은 `base_version_no=1`로 `PUT` 2건을 동시에 보내 `409` 1건·`200` 1건, `current_version_no=2`를 확인했다.
-- **전체 테스트**: SQLite 기본 `484 passed`, `DB=postgres` `484 passed`.
+- **전체 테스트**: 최종 커밋에서 SQLite 기본 `490 passed`, `DB=postgres` `490 passed`(CI 매트릭스).
 
 ### 9.6 실번들 · Docker 없는 실행 · 오프라인 검색 · 온라인 답변
 
@@ -319,7 +319,7 @@ Docker Desktop을 종료해 `docker info`가 실패하고 `PATH=/usr/bin:/bin`�
 | 오프라인 검색 | 앱 안의 sidecar를 `sandbox-exec '(deny network*)'`로 실행하자 외부 HTTP가 `ConnectError`로 막혔다. 그 상태에서 로컬 Qwen3 `hybrid`가 10문항을 모두 검색해 정답 8문항 중 7건이 관문을 통과하고 무관 2건은 보류됐다(§9.1과 같음). |
 | 온라인 답변 | 같은 sidecar를 Tauri와 같은 환경 변수(`EMBEDDING_BACKEND=local`, 임계값, LLM 키)로 띄워 `POST /api/chat/`. `"청킹 권장 크기와 겹침 크기는 얼마인가요?"` → `200`, 2,021 ms, "500토큰 … 50토큰" 답변과 `권장 설정` 출처 1건. `Q07`과 무관 질문은 보류. |
 
-**미확인·대체 범위** — Keychain에 임시 키를 쓰는 단계가 자동 승인 정책에 막혀, 앱 설정(Keychain) → sidecar 환경 변수로 키가 넘어가는 경로는 이번에 다시 확인하지 않았다(코드 변경 없음, M4·M5에서 확인). 온라인 답변은 같은 번들 sidecar에 키를 환경 변수로 넘겨 확인했다. Docker가 아예 설치되지 않은 PC, Windows·Linux 실기기 실행은 확인하지 않았다. 세 OS 번들의 SQLite·FTS5 동작은 CD 스모크 단계(`migrate` → `loaddata demo` → `reindex_wiki`)로 확인한다. 검증 중 앱 데이터 폴더의 기존 `sidecar.log`(812 B)는 앱이 실행될 때마다 비우고 새로 쓰므로 이번 실행 로그로 바뀌었다. 검증에 쓴 SQLite 파일은 지웠다.
+**미확인·대체 범위** — Keychain에 임시 키를 쓰는 단계가 자동 승인 정책에 막혀, 앱 설정(Keychain) → sidecar 환경 변수로 키가 넘어가는 경로는 이번에 다시 확인하지 않았다(코드 변경 없음, M4·M5에서 확인). 온라인 답변은 같은 번들 sidecar에 키를 환경 변수로 넘겨 확인했다. Docker가 아예 설치되지 않은 PC, Windows·Linux 실기기 실행은 확인하지 않았다. 대신 세 OS 번들의 SQLite·FTS5 동작은 CD 스모크 단계(`migrate` → `loaddata demo` → `reindex_wiki`)로 확인했다. [CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649)(`publish_release=false`)에서 macOS·Windows·Linux 모두 `Installed 65 object(s)`, `재색인 5건, 실패 0건`이었고 릴리스 게시는 건너뛰었다. 검증 중 앱 데이터 폴더의 기존 `sidecar.log`(812 B)는 앱이 실행될 때마다 비우고 새로 쓰므로 이번 실행 로그로 바뀌었다. 검증에 쓴 SQLite 파일은 지웠다.
 
 ### 9.7 ADR 0006 기준 판정
 
@@ -330,4 +330,4 @@ Docker Desktop을 종료해 `docker info`가 실패하고 `PATH=/usr/bin:/bin`�
 | 3. 벡터 점수 동등성 | 최대 차이 `0.0028` ≤ `0.005`, `Q07`·딕셔너리 질의 같은 쪽 **충족** |
 | 4. 지연 | `hybrid` ③ `48~67 ms` ≤ ② `62~116 ms` + 20 ms **충족** |
 | 5. 운영 | Docker 정지·PATH 제외 기동, 오프라인 검색, 온라인 답변 통과. 콜드 부팅 `3.9 s` ≤ `14.6 s`, RAM 41% ≤ 50%, Docker 불필요 **충족** |
-| 6. 무결성 | SQLite·PG 각 `484 passed`, 경합 20/20, `database is locked` 0건 **충족** |
+| 6. 무결성 | SQLite·PG 각 `490 passed`, 경합 20/20, `database is locked` 0건 **충족** |
