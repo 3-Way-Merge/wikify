@@ -1,12 +1,17 @@
+import os
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from search_rag import es_client
+from config.exceptions import ServiceUnavailable
+from search_rag import contracts, es_client, sqlite_index
 from search_rag.contracts import _sections, search_wiki, tokenize
 
 FIELDS = {"wiki_page_id", "version_id", "section_title", "content", "score", "citations"}
@@ -77,3 +82,98 @@ def test_reindex_wiki_resets_index_and_hides_embedding_error(db, settings, monke
     es.indices.create.assert_called_once()
     es.delete_by_query.assert_not_called()
     assert "RuntimeError" in str(failure.value) and "sk-secret-xyz" not in str(failure.value)
+
+
+@pytest.fixture
+def sqlite_search(db, settings, tmp_path):
+    """SEARCH_BACKEND=sqlite를 임시 색인 파일로 켠다. 임베딩은 꺼 둔다(테스트가 필요하면 바꾼다)."""
+    settings.SEARCH_BACKEND = "sqlite"
+    settings.SEARCH_SQLITE_PATH = tmp_path / "search.sqlite3"
+    settings.USE_MOCK_LLM = True
+    return settings
+
+
+def _section(page_id, title, content):
+    return {
+        "wiki_page_id": page_id,
+        "version_id": f"{page_id}-v1",
+        "page_title": title,
+        "section_title": title,
+        "content": content,
+        "citations": [{"source_chunk_id": "c1", "quote_text": content}],
+    }
+
+
+def test_sqlite_keyword_finds_two_char_korean_and_english_terms(sqlite_search):
+    call_command("loaddata", "demo", verbosity=0)
+    call_command("reindex_wiki")
+    sqlite_index.index_sections("ai", [_section("ai", "AI 개요", "AI는 사람의 일을 돕는다.")])
+
+    # trigram 단독이면 3글자 미만 질의는 0건이다. FTS5는 절반 넘는 섹션에 나오는 "검색"의 IDF를
+    # 바닥값(1e-6)으로 두므로 점수는 0에 가깝고, 찾는지만 본다
+    for query in ("검색", "AI"):
+        hits = search_wiki(query, top_k=3, mode="keyword")
+        assert hits, query
+        assert hits[0]["effective_mode"] == "keyword" and hits[0]["keyword_score"] is not None
+    assert search_wiki("AI", top_k=1, mode="keyword")[0]["wiki_page_id"] == "ai"
+
+
+def test_sqlite_vector_and_hybrid_scores_match_es_cosine_scale(sqlite_search, monkeypatch):
+    vectors = {"BM25": [3.0, 0.0, 0.0], "벡터": [0.0, 2.0, 0.0]}  # 정규화 전 벡터
+    monkeypatch.setattr(
+        es_client, "embed_documents", lambda texts: [vectors[t.split()[1]] for t in texts]
+    )
+    monkeypatch.setattr(es_client, "embed_query", lambda text: [1.0, 0.0, 0.0])
+    sqlite_index.index_sections("p1", [_section("p1", "BM25", "희귀어 가중치")])
+    sqlite_index.index_sections("p2", [_section("p2", "벡터", "의미 검색")])
+    # FTS5 IDF는 log((N - n + 0.5) / (n + 0.5))라 2문서 중 1문서에 나온 단어는 0이 된다
+    monkeypatch.setattr(sqlite_index.es_client, "embed_documents", lambda texts: None)
+    for n in (3, 4):
+        sqlite_index.index_sections(f"p{n}", [_section(f"p{n}", "기타", "무관한 내용")])
+
+    vector = search_wiki("가중치", top_k=2, mode="vector")
+    hybrid = search_wiki("가중치", top_k=2, mode="hybrid")
+
+    # ES cosine `_score`와 같은 (1 + cos) / 2: 같은 방향 1.0, 직교 0.5
+    assert [(h["wiki_page_id"], h["vector_score"]) for h in vector] == [("p1", 1.0), ("p2", 0.5)]
+    assert hybrid[0]["effective_mode"] == "hybrid" and hybrid[0]["wiki_page_id"] == "p1"
+    assert hybrid[0]["keyword_score"] > 0 and hybrid[0]["vector_score"] == 1.0
+
+
+def test_sqlite_reindex_replaces_page_sections(sqlite_search):
+    sqlite_index.index_sections("p1", [_section("p1", "옛 제목", "옛 내용")])
+    sqlite_index.index_sections("p1", [_section("p1", "새 제목", "새 내용")])
+
+    assert search_wiki("옛", mode="keyword") == []
+    assert [h["section_title"] for h in search_wiki("새", mode="keyword")] == ["새 제목"]
+
+
+def test_sqlite_index_built_with_other_embedding_settings_returns_503(sqlite_search):
+    sqlite_index.index_sections("p1", [_section("p1", "제목", "내용")])
+    sqlite_search.EMBEDDING_DIM = 1024
+
+    with pytest.raises(ServiceUnavailable):
+        search_wiki("내용", mode="keyword")
+    contracts.reset_index()
+    assert search_wiki("내용", mode="keyword") == []
+
+
+def test_sqlite_search_path_does_not_import_elasticsearch(tmp_path):
+    code = (
+        "import sys, django; django.setup();"
+        "from search_rag import contracts;"
+        "contracts.reset_index(); contracts.search_wiki('검색');"
+        "assert 'elasticsearch' not in sys.modules, 'elasticsearch imported'"
+    )
+    env = {
+        **os.environ,
+        "DJANGO_SETTINGS_MODULE": "config.settings",
+        "SEARCH_BACKEND": "sqlite",
+        "SQLITE_PATH": str(tmp_path / "wikify.sqlite3"),
+        "USE_MOCK_LLM": "true",
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=settings.BASE_DIR, env=env, capture_output=True
+    )
+
+    assert done.returncode == 0, done.stderr.decode()[-500:]

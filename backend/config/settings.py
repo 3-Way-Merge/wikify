@@ -216,7 +216,10 @@ EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "api")
 if EMBEDDING_BACKEND not in ("api", "local"):
     raise ImproperlyConfigured("EMBEDDING_BACKEND must be 'api' or 'local'.")
 
-SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
+# sqlite(기본, FTS5 + numpy) | elasticsearch(비교·개발용) | db(단위 테스트용 메모리 BM25)
+SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "sqlite")
+# SoT에서 언제든 다시 만드는 파생 색인이라 SoT와 다른 파일에 둔다
+SEARCH_SQLITE_PATH = SQLITE_PATH.with_name("search.sqlite3")
 ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
 ES_INDEX_NAME = os.environ.get("ES_INDEX_NAME", "wiki_sections")
 # 챗봇 1차 보류 관문 (docs/SPEC.md §7.3). 비어 있으면 None이고, 챗봇은 모든 질문을 보류한다

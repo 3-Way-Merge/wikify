@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from elasticsearch import Elasticsearch, helpers
 from langchain.embeddings import init_embeddings
 
 from config.exceptions import ServiceUnavailable
 from search_rag import local_embedding
 from wiki import credentials
+
+if TYPE_CHECKING:
+    from elasticsearch import Elasticsearch
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,9 @@ RRF_K = 60
 
 
 def get_client() -> Elasticsearch:
+    # SEARCH_BACKEND=sqlite도 이 모듈의 임베딩·RRF를 쓰므로 ES 패키지는 쓸 때만 불러온다
+    from elasticsearch import Elasticsearch
+
     return Elasticsearch(settings.ES_URL, request_timeout=10)
 
 
@@ -173,6 +178,8 @@ def index_sections(
                 "_source": doc,
             }
         )
+    from elasticsearch import helpers
+
     helpers.bulk(es, actions, refresh="wait_for")
     return len(actions)
 
