@@ -17,6 +17,13 @@ use tauri_plugin_dialog::DialogExt;
 const TOKEN_HEADER: &str = "X-Wikify-Local-Token";
 const KEYRING_SERVICE: &str = "Wikify";
 const KEYRING_USER: &str = "settings";
+// Docker 없이 앱 데이터 폴더의 SQLite 파일에 저장·검색한다. 키워드 임계값은 FTS5 BM25 척도 보정값이라
+// SEARCH_BACKEND와 함께 고정한다(docs/VERIFICATION_REPORT.md §9). .env.example 기본값과 같아야 한다.
+const DESKTOP_SEARCH_ENV: [(&str, &str); 3] = [
+    ("DB", "sqlite"),
+    ("SEARCH_BACKEND", "sqlite"),
+    ("RAG_SCORE_THRESHOLD_KEYWORD", "0.73"),
+];
 
 #[derive(Default)]
 struct Backend {
@@ -125,16 +132,6 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-// Finder로 연 macOS 앱은 셸 PATH를 물려받지 않아 Homebrew/Docker Desktop 경로를 앞에 붙인다.
-fn docker() -> Command {
-    let mut cmd = hidden_command("docker");
-    if cfg!(unix) {
-        let path = std::env::var("PATH").unwrap_or_default();
-        cmd.env("PATH", format!("/usr/local/bin:/opt/homebrew/bin:{path}"));
-    }
-    cmd
-}
-
 fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     let _ = Command::new("kill")
@@ -182,35 +179,10 @@ fn sidecar_command(
 fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
     stop_backend(app);
 
-    match docker()
-        .args(["info"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        Err(_) => return Err("DOCKER_MISSING".into()),
-        Ok(status) if !status.success() => return Err("DOCKER_STOPPED".into()),
-        Ok(_) => {}
-    }
-
     let resource_dir = app
         .path()
         .resource_dir()
         .map_err(|_| "SIDECAR_FAILED".to_string())?;
-    let compose = resource_dir.join("infra").join("docker-compose.yml");
-    // -p infra: 개발용 compose와 같은 프로젝트·볼륨을 쓰고, --no-recreate: 떠 있는 개발 컨테이너를 다시 만들지 않는다.
-    let infra_ok = docker()
-        .args(["compose", "-p", "infra", "-f"])
-        .arg(&compose)
-        .args(["up", "-d", "--wait", "--no-recreate"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !infra_ok {
-        return Err("INFRA_FAILED".into());
-    }
 
     // backend/search_rag/local_embedding.py의 model_dir() 기준 폴더와 같아야 로컬 임베딩 모델을 공유한다.
     let data_dir: PathBuf = app
@@ -241,6 +213,13 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         ("LLM_MODEL".into(), settings.llm_model.clone()),
         ("EMBEDDING_BACKEND".into(), backend.clone()),
         (
+            "SQLITE_PATH".into(),
+            data_dir
+                .join("wikify.sqlite3")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
             "LOCAL_MEDIA_ROOT".into(),
             data_dir.join("media").to_string_lossy().into_owned(),
         ),
@@ -249,8 +228,9 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
             local_source_roots(&settings.local_folder).unwrap_or_default(),
         ),
     ]);
+    env.extend(DESKTOP_SEARCH_ENV.map(|(key, value)| (key.into(), value.into())));
     if backend == "local" {
-        // 로컬 Qwen3 임베딩 cosine 분포 보정값 (docs/VERIFICATION_REPORT.md §3.3).
+        // 로컬 Qwen3 임베딩 cosine 분포 보정값 (docs/VERIFICATION_REPORT.md §3.3, SQLite에서도 같음 §9).
         env.push(("RAG_SCORE_THRESHOLD_VECTOR".into(), "0.735".into()));
     }
 
@@ -480,6 +460,17 @@ mod tests {
                 ("LLM_MODEL".to_string(), String::new()),
             ]
         );
+    }
+
+    #[test]
+    fn desktop_search_env_matches_env_example_defaults() {
+        let defaults = parse_env(include_str!("../../.env.example"));
+        for (key, value) in DESKTOP_SEARCH_ENV {
+            assert!(
+                defaults.contains(&(key.to_string(), value.to_string())),
+                "{key}={value} differs from .env.example"
+            );
+        }
     }
 
     #[test]
