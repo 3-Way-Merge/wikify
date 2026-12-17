@@ -2,6 +2,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -156,6 +158,30 @@ def test_sqlite_index_built_with_other_embedding_settings_returns_503(sqlite_sea
         search_wiki("내용", mode="keyword")
     contracts.reset_index()
     assert search_wiki("내용", mode="keyword") == []
+
+
+def test_sqlite_first_concurrent_connects_to_new_index_both_succeed(sqlite_search, tmp_path):
+    errors = []
+
+    def connect(barrier):
+        barrier.wait()
+        try:
+            sqlite_index._connect().close()
+        except Exception as exc:  # 어느 스레드가 실패했는지 모은다
+            errors.append(exc)
+
+    for trial in range(20):  # 고치기 전에는 새 파일 1개당 약 절반이 locked로 실패했다
+        sqlite_search.SEARCH_SQLITE_PATH = tmp_path / f"race{trial}.sqlite3"
+        barrier = threading.Barrier(2)
+        threads = [threading.Thread(target=connect, args=(barrier,)) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    assert errors == []
+    with closing(sqlite_index._connect()) as conn:  # PRAGMA를 지워 버리면 WAL이 아니게 된다
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
 def test_sqlite_search_path_does_not_import_elasticsearch(tmp_path):

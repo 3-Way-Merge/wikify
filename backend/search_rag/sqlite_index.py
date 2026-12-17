@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from typing import Any
 
 import numpy as np
@@ -34,7 +34,9 @@ def _connect() -> sqlite3.Connection:
     """색인이 없으면 만들고, 있으면 기록된 임베딩 설정이 현재 설정과 같은지 본다(ES `_meta`)."""
     conn = sqlite3.connect(settings.SEARCH_SQLITE_PATH, timeout=10)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
+        # 새 파일을 다른 연결이 이미 WAL로 바꾸는 중이면 timeout 없이 곧바로 locked가 난다
+        with suppress(sqlite3.OperationalError):
+            conn.execute("PRAGMA journal_mode=WAL")
         meta = json.dumps(es_client.index_body()["mappings"]["_meta"], sort_keys=True)
         with conn:
             conn.execute(SCHEMA)
