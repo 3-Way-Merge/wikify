@@ -120,6 +120,17 @@ def test_select_skips_cited_and_processed_sources(demo):
     assert select_sources() == []
 
 
+def test_select_picks_only_latest_version_of_each_document(demo):
+    """문서별 최신 버전만 고른다(PG 전용 DISTINCT ON을 대신한 공용 서브쿼리, SQLite 회귀)."""
+    v1 = _add_source("03-reinforce-hybrid-rrf.md")
+    v2 = SourceVersion.objects.create(
+        document=v1.document, version_no=2, content_hash="b" * 64, body_md=v1.body_md
+    )
+    other = _add_source("05-noise-cafe-review.md")
+
+    assert {v.id for v in select_sources()} == {v2.id, other.id}
+
+
 def test_add_is_applied_and_replace_becomes_conflict_proposal(
     demo, monkeypatch, settings, django_capture_on_commit_callbacks, reindex_calls
 ):
