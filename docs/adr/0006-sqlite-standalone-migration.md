@@ -1,8 +1,8 @@
 # ADR 0006: 데스크톱 기본 저장소·검색을 SQLite(WAL) + FTS5 + numpy로 바꾼다
 
-- **상태**: proposed (2026-12-18 채택/기각 선기준 확정, 실측 전)
+- **상태**: accepted (2026-12-18 선기준 확정 → 같은 날 실측 후 채택)
 - **관련 문서**: `docs/PLAN.md` §4 M6, `docs/VERIFICATION_REPORT.md` §3.3, `docs/adr/0001-wiki-retrieval-design.md`, `docs/adr/0004-local-first-execution.md`
-- **코드(예정)**: `backend/config/settings.py`, `backend/wiki/locks.py`, `backend/wiki/services.py`, `backend/search_rag/contracts.py`, `backend/search_rag/sqlite_index.py`, `src-tauri/src/main.rs`
+- **코드**: `backend/config/settings.py`, `backend/wiki/locks.py`, `backend/wiki/services.py`, `backend/search_rag/contracts.py`, `backend/search_rag/sqlite_index.py`, `src-tauri/src/main.rs`
 
 ---
 
@@ -10,7 +10,7 @@
 
 `v0.1.0` 데스크톱 앱은 실행할 때마다 Docker로 PostgreSQL 16과 Elasticsearch 8.15.3(Nori)을 띄운다. 사용자는 Docker Desktop을 먼저 설치하고 켜 두어야 하며, ES JVM이 상주 메모리를 차지한다. M6는 Docker 의존성을 없애되 검색 품질, 근거 부족 보류(AGENTS.md §6.6), 불변 이력과 `409` 동시 편집 보호(§6.2·§6.5)를 그대로 지키는 것이 목표다.
 
-이 문서는 **실험 전에 채택/기각 기준을 먼저 고정**한다(PLAN.md §4 공통 완료 원칙). 실측 결과와 최종 결정은 실험 후 §5 이후에 덧붙인다.
+이 문서는 **실험 전에 채택/기각 기준을 먼저 고정**했다(PLAN.md §4 공통 완료 원칙, 커밋 `dc11cf3`). §2~§7은 그때의 기준이고, 실측 결과와 결정은 §8~§9에 덧붙였다.
 
 ## 2. 비교 대상과 실험 조건
 
@@ -57,3 +57,35 @@
 - `sqlite-vec` 등 C 확장·ANN 색인: numpy 전수 코사인으로 충분한 규모에서 시작한다.
 - 별도 프로세스 락: sidecar는 프로세스 하나이고 SQLite 쓰기 잠금은 파일 단위라 다중 프로세스에도 걸린다. 사전 실측에서 `IMMEDIATE`만으로 같은 입력 동시 Job이 1건으로 직렬화됐다.
 - `v0.1.0` 사용자의 Docker PG 데이터 자동 이전: 트레이드오프로 기록하고 `dumpdata`/`loaddata` 안내만 둔다.
+
+---
+
+## 8. 실측 결과와 결정 (2026-12-18)
+
+수치와 측정 조건은 `docs/VERIFICATION_REPORT.md` §9에 있다.
+
+| 기준 | ② `PG+ES(Qwen3)` | ③ `SQLite(FTS5+numpy, Qwen3)` | 판정 |
+| --- | --- | --- | --- |
+| 1. `hybrid` Hit@3 / Gate / Refusal | `8/8` / `7/8` / `2/2` | `8/8` / `7/8` / `2/2` | 충족 |
+| 2. 2글자 토큰 `"검색"` · `"AI"` | (Nori) | `3`건 · `1`건 (`trigram`은 0 · 0) | 충족 |
+| 3. 1위 벡터 점수 차이 | 기준 | 최대 `0.0028`, `0.735` 양쪽 판정 같음 | 충족 |
+| 4. `hybrid` 평균 지연 (3회) | `62~116 ms` | `48~67 ms` | 충족 |
+| 5. 콜드 부팅 / 유휴 RAM / Docker | `14.6 s` / `~1,701 MiB` / 필요 | `3.9 s` / `~701 MiB` (41%) / 불필요 | 충족 |
+| 6. 테스트 / 경합 20회 | `484 passed` | `484 passed`, 20/20, `database is locked` 0건 | 충족 |
+
+참고로 ① `PG+ES(GMS)`는 `hybrid` Gate `8/8`로 가장 높지만 평균 `615~651 ms`이고 질의마다 외부 임베딩 API를 부른다. 오프라인 검색이 목표라 비교 기준선으로만 둔다.
+
+**결정**: 기각 기준에 해당하는 항목이 없어 ③을 채택한다. 데스크톱 기본값은 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`이다. `DB=postgres`와 `SEARCH_BACKEND=elasticsearch`는 비교·개발용으로 남기고 CI는 두 DB를 모두 돌린다.
+
+- **잠금**: SQLite는 `select_for_update()`를 무시한다. 그래서 `transaction_mode="IMMEDIATE"`로 트랜잭션 시작에 DB 쓰기 잠금을 잡아 `409` 동시 편집 보호와 Job 중복 방지를 대신했고, `advisory_xact_lock`은 SQLite에서 할 일이 없다. 잠금을 빼면 동시 저장 테스트가 `[200, 500]`으로 깨지는 것을 확인했다.
+- **토크나이저**: (B) `unicode61` 원문을 채택했다. (C) 조사 분리와 10문항 결과가 같아 사전 규칙(같으면 짧은 코드)을 따랐다.
+- **임계값**: 벡터는 ES와 같은 `(1+cos)/2` 척도라 `0.735`(local) · `0.77`(api)를 유지한다. 키워드는 FTS5 척도로 사전 절차에 따라 `0.73`을 새로 정했다.
+
+## 9. 트레이드오프
+
+- **조사 처리**: `unicode61`은 `"검색은"`과 `"검색"`을 다른 단어로 본다. `keyword` 단독 모드에서 조사가 붙은 질의를 놓칠 수 있고, 기본 `hybrid`에서는 벡터가 보완한다. 실제 질의에서 누락이 보이면 (C) 전처리로 바꾼다(M7 독립 질문 세트에서 재평가).
+- **FTS5 IDF 바닥값**: 섹션 절반 이상에 나오는 단어는 키워드 점수가 0에 가깝다. 흔한 단어만으로 된 질의가 1차 관문을 넘지 못하는 보수적인 방향이고, 문서가 아주 적은 초기에는 키워드 점수가 전반적으로 낮다.
+- **임계값 여유**: 키워드 `0.73`은 정답 최소 `1.47`과 무관 0건 사이, 벡터 `0.735`는 `Q07` `0.729`와 딕셔너리 질의 `0.723` 사이로 여유가 좁다. 둘 다 14문항 표본 안에서 정한 값이다.
+- **벡터 전수 계산**: 질의마다 모든 벡터를 읽어 numpy 내적을 계산한다. 14섹션에서 검색 40 ms(대부분 임베딩)이고, 섹션 수만 개에서 지연이 커지면 행렬 캐시나 ANN 색인을 검토한다.
+- **기존 데이터**: `v0.1.0`의 Docker PostgreSQL 데이터는 자동으로 옮기지 않는다. 필요하면 `DB=postgres`로 `dumpdata`한 뒤 `DB=sqlite`로 `loaddata`하고 `reindex_wiki`를 실행한다(이 이전 절차는 실행해 보지 않았다).
+- **Docker 경로 유지 비용**: `infra/`, ES 이미지 배포, PG CI 매트릭스는 비교 실험 재현을 위해 남긴다.

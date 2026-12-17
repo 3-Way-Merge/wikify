@@ -4,7 +4,7 @@
 
 ## 1. 목적과 우선순위
 
-- **서비스**: 흩어진 원문(Notion·URL·PDF·텍스트·로컬 Markdown)을 문장마다 원문 출처가 코드로 검증된 개념별 위키로 컴파일하고, 증분 갱신(Dreaming)·재구성(Compaction)을 거쳐 Elasticsearch(Nori + `dense_vector`) 하이브리드 RAG 챗봇을 제공합니다.
+- **서비스**: 흩어진 원문(Notion·URL·PDF·텍스트·로컬 Markdown)을 문장마다 원문 출처가 코드로 검증된 개념별 위키로 컴파일하고, 증분 갱신(Dreaming)·재구성(Compaction)을 거쳐 SQLite FTS5 + numpy 코사인(기본, 비교용 Elasticsearch Nori + `dense_vector`) 하이브리드 RAG 챗봇을 제공합니다.
 - 필드명·엔드포인트·상태값은 [docs/SPEC.md](docs/SPEC.md)와 [docs/DB_SPEC.md](docs/DB_SPEC.md)가 기준입니다.
 
 ## 2. 세션 작업 원칙
@@ -19,7 +19,7 @@
 
 ## 3. 스택과 경계
 
-- **스택**: Django 5.2 + DRF (로컬 `runserver`), Vue 3 (Vite·Pinia·Vue Router), PostgreSQL 16 (단일 진실 공급원, Docker), Elasticsearch 8.15.3 단일 노드 (Nori + 768차원 `dense_vector`, Docker), LangChain + Pydantic v2. Airflow와 Nginx는 로컬 단독 실행 단순화에서 제거했습니다.
+- **스택**: Django 5.2 + DRF (로컬 `runserver`), Vue 3 (Vite·Pinia·Vue Router), SQLite 3 WAL (기본 단일 진실 공급원, `DB=sqlite`) + SQLite FTS5 BM25·numpy 코사인 검색 색인(`SEARCH_BACKEND=sqlite`), 비교·개발용 PostgreSQL 16 · Elasticsearch 8.15.3 단일 노드 (Nori + 768차원 `dense_vector`, Docker), LangChain + Pydantic v2. 데스크톱은 Docker 없이 실행합니다([ADR 0006](docs/adr/0006-sqlite-standalone-migration.md)). Airflow와 Nginx는 로컬 단독 실행 단순화에서 제거했습니다.
 - **프론트엔드 라이브러리**: 마크다운 렌더는 markdown-it(`html: false`), 에디터는 CodeMirror 6, Diff는 diff2html을 씁니다.
 - **비동기 작업**: 장시간 작업(수집·컴파일·Dreaming·Compaction)은 DRF 프로세스의 `ThreadPoolExecutor`에서 돌리고 상태는 `Job` 테이블에 둡니다. Redis·Celery는 쓰지 않습니다.
 
@@ -33,7 +33,7 @@
 
 ## 5. 모듈 경계
 
-1. `wiki/`는 검색 엔진을 직접 부르지 않고 `backend/search_rag/contracts.py`의 `search_wiki`·`reindex_wiki_page`·`reset_index`만 호출합니다. ES나 SQLite3 FTS5·`pgvector`로 바꿔도 함수 내부만 바꿉니다.
+1. `wiki/`는 검색 엔진을 직접 부르지 않고 `backend/search_rag/contracts.py`의 `search_wiki`·`reindex_wiki_page`·`reset_index`만 호출합니다. SQLite FTS5·ES·`pgvector` 사이를 바꿔도 함수 내부만 바꿉니다.
 2. 프론트엔드는 `docs/SPEC.md`의 API 경로와 `snake_case` 응답을 따릅니다.
 
 ## 6. 도메인 불변식
@@ -56,10 +56,10 @@
 | --- | --- |
 | [README.md](README.md) | 프로젝트 전체 개요, 3축, 실측 평가, 로컬 실행 방법 |
 | [docs/SPEC.md](docs/SPEC.md) | 활성 REST API, ES 매핑, 컴파일·Dreaming·Compaction·RAG 계약 |
-| [docs/DB_SPEC.md](docs/DB_SPEC.md) | PostgreSQL 11개 테이블 스키마 및 불변 제약 |
+| [docs/DB_SPEC.md](docs/DB_SPEC.md) | 11개 테이블 스키마(SQLite 기본 · PostgreSQL) 및 불변 제약 |
 | [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, MVP 1(M1~M5 데스크톱·로컬 임베딩) 및 MVP 2 로드맵 |
 | [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 테스트·ES 검색 평가·실시간 RAG 챗봇 검증 결과 |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
-| [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005) |
+| [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005), SQLite 단독 실행(0006) |
 | [GLOSSARY.md](GLOSSARY.md) | 도메인 용어 정의 |
 | 디렉터리별 `README.md` | 앱별 파일 역할 및 실행 명령 (`collector/`, `wiki/`, `search_rag/`, `seeds/`, `infra/`) |
