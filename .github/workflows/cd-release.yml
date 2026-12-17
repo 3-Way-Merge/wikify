@@ -176,6 +176,12 @@ jobs:
           python -m pip install -r requirements.txt
           python -m PyInstaller wikify-backend.spec --noconfirm --distpath ../src-tauri/binaries
           ../src-tauri/binaries/wikify-backend/wikify-backend help download_embedding_model
+          # 데스크톱 기본 경로(SQLite WAL + FTS5)가 번들된 Python에서 OS마다 동작하는지 확인한다
+          export DB=sqlite SEARCH_BACKEND=sqlite USE_MOCK_LLM=true
+          export SQLITE_PATH="$RUNNER_TEMP/wikify-smoke.sqlite3"
+          ../src-tauri/binaries/wikify-backend/wikify-backend migrate --noinput
+          ../src-tauri/binaries/wikify-backend/wikify-backend loaddata demo
+          ../src-tauri/binaries/wikify-backend/wikify-backend reindex_wiki
 
       - name: Build desktop installers
         working-directory: frontend
