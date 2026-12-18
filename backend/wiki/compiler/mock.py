@@ -60,6 +60,7 @@ def _mechanical_pages(sources, rules: dict) -> list[LlmPage]:
                 body_md=f"## {section}\n{body}",
                 sentences=sentences,
                 category=None,
+                aliases=[],
             )
         )
     return pages
@@ -126,6 +127,7 @@ def compaction_result(page: WikiPage, current, sources, rules: dict) -> LlmCompi
                 body_md=body,
                 sentences=sentences,
                 category=category,
+                aliases=[],
             )
         ]
     )

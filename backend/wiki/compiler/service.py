@@ -194,6 +194,9 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
             locked[slug] = page
         for slug, page in locked.items():
             out = passed[slug]
+            metadata = {"category": out.category} if out.category in category_names else {}
+            if out.aliases:
+                metadata["aliases"] = out.aliases
             body = bodies[slug]
             sentences = build_sentences(body)
             cited = {s.sentence_id: s.citations for s in out.sentences}
@@ -207,7 +210,7 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
                     for s in sentences
                     for c in cited[s["sentence_id"]]
                 ],
-                metadata={"category": out.category} if out.category in category_names else {},
+                metadata=metadata,
                 change_summary=out.change_summary,
                 author_type=WikiVersion.AuthorType.LLM,
             )

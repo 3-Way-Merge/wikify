@@ -144,6 +144,7 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
+        aliases=[],
     )
     valid_page = LlmPage(
         title=page.title,
@@ -158,6 +159,7 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
+        aliases=[],
     )
 
     calls = []
@@ -202,6 +204,7 @@ def test_compact_rejects_link_flattening_that_creates_unverified_marker(
             )
         ],
         category=None,
+        aliases=[],
     )
     before_count = Proposal.objects.count()
     monkeypatch.setattr(llm, "invoke_structured", lambda m, s: LlmCompileResult(pages=[flattened]))
