@@ -86,7 +86,7 @@
 | `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]` |
 | `change_summary` | `TEXT` | YES | - | 변경 요약 |
 | `author_type` | `VARCHAR(16)` | NO | - | `llm`, `user`, `proposal_accept`, `rollback` |
-| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version` 저장 |
+| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version`, `aliases`(컴파일 LLM이 낸 별칭 최대 5개, 출처 검증 대상 아님, 키워드 색인 제목 칸에만 사용) 저장 |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 버전 생성 시각 (UTC) |
 
 ## 8. `wiki_citation` *(문장-원문 출처 매핑 · 불변)*
@@ -131,3 +131,4 @@
 | `retrieval_mode` | `VARCHAR(16)` | NO | - | `keyword`, `vector`, `hybrid` |
 | `latency_ms` | `INTEGER` | YES | - | 검색+응답 소요 시간(ms) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 질문 시각 (UTC) |
+| `session_id` | `UUID` | YES | - | 대화 세션 표시(요청의 `session_id`). 세션 테이블·FK 없음 |
