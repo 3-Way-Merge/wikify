@@ -478,7 +478,7 @@ USE_MOCK_LLM=true SEARCH_BACKEND=db .venv/bin/pytest -q
 
 ### 10.8 판정 요약
 
-판정 근거와 기준 대조는 [ADR 0007](adr/0007-rag-query-optimization-and-drilldown.md) §9에 있다. 단계 1 `+aliases/적응형 RRF`는 **기각**(B·C·D Hit@3 `+1`, 오보류 변화 `0`)이고, `별칭만`·`가중치만`도 각각 기각이다. 단계 2 `+history Rewrite`와 단계 3 `+2단 드릴다운`은 **채택**이다. 실험 ②는 §6 네 조건이 모두 참이라 "`Gold`를 답변 근거의 기본 계층으로 유지한다"는 결론을 쓴다. 기각된 기능의 코드는 이 Task에서 지우지 않았다.
+판정 근거와 기준 대조는 [ADR 0007](adr/0007-rag-query-optimization-and-drilldown.md) §9에 있다. 단계 1 `+aliases/적응형 RRF`는 **기각**(B·C·D Hit@3 `+1`, 오보류 변화 `0`)이고, `별칭만`·`가중치만`도 각각 기각이다. 단계 2 `+history Rewrite`와 단계 3 `+2단 드릴다운`은 **채택**이다. 실험 ②는 §6 네 조건이 모두 참이라 "`Gold`를 답변 근거의 기본 계층으로 유지한다"는 결론을 쓴다. 기각된 기능의 코드는 이 Task에서 지우지 않았다. 단계 1과 검색 전용 분해는 커밋 `e242469`의 코드로 쟀고, 그 뒤 Task 12에서 별칭 색인·`rrf_weights`의 코드·테스트·명세 문장을 지웠다.
 
 ### 10.9 한계
 

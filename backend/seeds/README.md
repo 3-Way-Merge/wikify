@@ -94,7 +94,7 @@ PY
   wiki.WikiSchema wiki.WikiPage wiki.WikiVersion wiki.WikiCitation wiki.Proposal --indent 1 -o seeds/eval/gold.json
 ```
 
-고정 결과: 위키 54문서(모두 `metadata_json.aliases` 있음). 노이즈 2건은 위키에 들어가지 않았습니다. 충돌 2건은 `Proposal`을 만들지 않고 `add`로 자동 반영돼, 승인된 값 옆에 "미승인 조정안" 문장으로 들어갔습니다(`public-api-rate-limiting`, `api-rate-limit-blocking`, `staged-deployment`, `deployment-queue`). `Proposal`은 0건입니다.
+고정 결과: 위키 54문서(모두 `metadata_json.aliases` 있음. 별칭 색인은 ADR 0007 §9.2에서 기각돼 지금 코드는 이 값을 읽지 않습니다). 노이즈 2건은 위키에 들어가지 않았습니다. 충돌 2건은 `Proposal`을 만들지 않고 `add`로 자동 반영돼, 승인된 값 옆에 "미승인 조정안" 문장으로 들어갔습니다(`public-api-rate-limiting`, `api-rate-limit-blocking`, `staged-deployment`, `deployment-queue`). `Proposal`은 0건입니다.
 
 ### 정답 표시 확인 (문자열 검사)
 

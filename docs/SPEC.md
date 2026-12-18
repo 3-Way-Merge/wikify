@@ -55,9 +55,6 @@
 
 두 백엔드는 같은 섹션 단위·hit 필드(`wiki_page_id`, `version_id`, `section_title`, `content`, `score`, `citations`, `keyword_score`, `vector_score`, `effective_mode`)·임베딩 입력·`_meta` 503 규칙·RRF를 공유합니다. 아래 §3.1은 ES, §3.2는 SQLite 고유 부분입니다.
 
-- **별칭 색인**: 색인할 섹션 dict에는 `wiki_version.metadata_json.aliases`(없으면 `[]`)가 `aliases` 키로 실립니다. 별칭은 키워드 색인의 제목 칸(`page_title` 열에 `"{page_title} {별칭…}"`)에만 들어가고, 임베딩 입력·`content`·hit에는 들어가지 않습니다(`SEARCH_BACKEND=db`도 키워드 제목에만 더함). 이미 만든 색인은 `reindex_wiki`나 문서별 재색인(`reindex_wiki_page`) 전까지 별칭이 없습니다.
-- **`rrf_weights`**: `search_wiki(query, top_k=5, mode="hybrid", rrf_weights=(1.0, 1.0))`의 `(키워드, 벡터)` 가중치로, `hybrid` RRF 점수 `w_kw / (60 + rank_kw) + w_vec / (60 + rank_vec)`에만 쓰입니다. `keyword`·`vector`·`SEARCH_BACKEND=db`와 보류 관문 점수(`keyword_score`, `vector_score`)에는 영향이 없습니다. 챗봇은 질의마다 가중치를 고르고(§4.3), Dreaming 후보 검색은 기본값 `(1.0, 1.0)`을 씁니다.
-
 ### 3.1 Elasticsearch `wiki_sections` (`SEARCH_BACKEND=elasticsearch`)
 
 
@@ -65,15 +62,15 @@
 - **분석기 (`es_client.py`)**: `wiki_nori_tokenizer` (`type: nori_tokenizer`, `decompound_mode: mixed`) + 필터 `["nori_part_of_speech", "nori_readingform", "lowercase"]`.
 - **주요 매핑 필드**:
   - `wiki_page_id` (`keyword`), `version_id` (`keyword`)
-  - `page_title`, `section_title`, `content` (`text`, `analyzer: "wiki_nori"`). `page_title`에는 문서 제목 뒤에 별칭을 공백으로 이어 넣습니다(§3)
-  - `embedding` (`dense_vector`, `dims: 768`, `index: true`, `similarity: "cosine"`) — 입력 형식 `"title: {page_title} > {section_title} | text: {content}"`(`page_title`은 별칭 없는 문서 제목)
+  - `page_title`, `section_title`, `content` (`text`, `analyzer: "wiki_nori"`)
+  - `embedding` (`dense_vector`, `dims: 768`, `index: true`, `similarity: "cosine"`) — 입력 형식 `"title: {page_title} > {section_title} | text: {content}"`
   - `citations` (`object`, `enabled: false`)
   - `_meta`: `{"embedding_model", "embedding_dim"}` — 색인을 만들 때의 임베딩 설정. 색인에 `_meta`가 없거나 현재 설정과 다르면 검색·색인이 `503 SERVICE_UNAVAILABLE`("`python manage.py reindex_wiki` 를 실행하세요")로 끝납니다.
 - **재색인**: `reindex_wiki`는 `contracts.reset_index()`로 색인을 지우고 현재 설정의 `_meta`로 새로 만든 뒤 모든 문서를 다시 넣습니다. 문서 색인은 임베딩을 먼저 만들고 성공한 뒤에 기존 섹션을 교체하므로, 임베딩 호출이 실패하거나 차원이 `EMBEDDING_DIM`과 다르면 오류로 끝나고 기존 섹션은 남습니다.
-- **검색 3모드 (`search_wiki(query, top_k=5, mode="hybrid", rrf_weights=(1.0, 1.0))`)**:
+- **검색 3모드 (`search_wiki(query, top_k=5, mode="hybrid")`)**:
   - `keyword`: `multi_match` (`page_title^2`, `section_title^2`, `content`).
   - `vector`: kNN cosine 검색 (임베딩 키가 없으면 `503 SERVICE_UNAVAILABLE`).
-  - `hybrid`: BM25 상위 풀 + kNN 상위 풀을 Python **RRF(`k=60`, `rrf_weights` 가중)**로 결합 (ES 8.15 Basic 라이선스 호환). 임베딩 설정이 없으면(Mock·Anthropic 키·`local` 모델 미다운로드) `keyword`로 폴백하며(색인 `_meta`가 현재 설정과 같을 때만. 다르면 폴백보다 위의 `503`이 먼저입니다), 결과에 `keyword_score`, `vector_score`, `effective_mode`를 함께 실어 `chatbot.py`가 원시 점수로 보류 관문을 판정합니다.
+  - `hybrid`: BM25 상위 풀 + kNN 상위 풀을 Python **RRF(`k=60`)**로 결합 (ES 8.15 Basic 라이선스 호환). 임베딩 설정이 없으면(Mock·Anthropic 키·`local` 모델 미다운로드) `keyword`로 폴백하며(색인 `_meta`가 현재 설정과 같을 때만. 다르면 폴백보다 위의 `503`이 먼저입니다), 결과에 `keyword_score`, `vector_score`, `effective_mode`를 함께 실어 `chatbot.py`가 원시 점수로 보류 관문을 판정합니다.
 
 ### 3.2 SQLite FTS5 + numpy (`SEARCH_BACKEND=sqlite`, `sqlite_index.py`)
 
@@ -90,7 +87,6 @@
 1. 서술 줄(제목·빈 줄·코드블록·표 구분선 제외)은 모두 `[n]` 마커로 끝나야 하며, `sentences_json`의 `s{n}`과 1:1 일치해야 합니다.
 2. `source_chunk_id`는 이번 입력 원문 청크에 실존해야 하고, `quote_text`는 공백·마크다운 강조(`**`, `` ` ``)·따옴표·Unicode NFC 정규화 후 청크 본문의 10자 이상 부분문자열이어야 합니다. 통과 시 실제 원문 슬라이스로 치환해 저장합니다.
 3. 검증 실패한 문서만 오류 사유를 담아 **1회 수리 재프롬프트**합니다. 통과한 문서만 행 잠금(PG `select_for_update()`, SQLite는 `BEGIN IMMEDIATE` DB 쓰기 잠금) + 호출 전 버전 스냅샷 대조 후 저장하며, 통과 문서가 0건이면 `422 CITATION_VERIFICATION_FAILED`로 반영을 막습니다.
-4. **별칭(`aliases`)**: 컴파일 출력은 문서마다 한영 약어·다른 표기 `aliases`(3~5개 요청)를 냅니다. 앞뒤 공백을 떼고 빈 값·40자 초과·중복을 버린 뒤 최대 5개를 `wiki_version.metadata_json.aliases`에 저장합니다(비면 키를 두지 않음). 본문 문장이 아니므로 출처 검증 대상이 아니고, 검증 실패로 문서를 막지 않습니다. 검색에서는 키워드 제목 칸에만 쓰입니다(§3). Compaction 제안은 앞 버전의 별칭을 그대로 잇습니다.
 
 ### 4.2 Dreaming & Compaction (`wiki/services.py` · `wiki/compaction.py` · `wiki/proposals.py`)
 1. **증분 원문 선택**: 이미 위키에 인용되었거나 Proposal을 만들었거나 성공한 Dreaming 요약에 포함된 `SourceVersion`은 건너뜁니다(`local_file`은 명시적 컴파일 전용이라 제외). v2 원문이 들어오면 이전 버전에 있던 동일 문단 청크는 대조에서 제외합니다.
@@ -102,6 +98,5 @@
 ### 4.3 RAG 챗봇 보류 관문 (`search_rag/chatbot.py`)
 1. **1차 관문(`_passes_score_gate`)**: `keyword` 또는 폴백 시 `keyword_score >= RAG_SCORE_THRESHOLD_KEYWORD`; `vector`/`hybrid` 시 상위 3건의 최대 `vector_score >= RAG_SCORE_THRESHOLD_VECTOR`(또는 `hybrid`에서 `keyword_score >= 1.5 * RAG_SCORE_THRESHOLD_KEYWORD`).
 2. **2차 관문**: 답변 LLM(`LlmChatAnswer`)이 본문에 유효한 `[n]` 인용 번호를 하나도 달지 않으면 보류 문구(`"현재 위키에서 근거를 찾지 못했습니다."`)와 빈 `citations`를 저장·반환합니다. `insufficient=true`이면 아래 원문 드릴다운을 한 번 거치고, 드릴다운도 통과하지 못하면 같은 보류입니다.
-3. **질의 재작성(`_rewrite`)**: `history`는 검색 전 질의 재작성에만 씁니다. 턴마다 질문·답을 500자까지 잘라 앞 대화로 넣고 LLM(`LlmRewrite`)이 대명사·생략을 채운 검색 질의 하나를 만듭니다(빈 결과면 원 질문). `history`가 비었거나 `USE_MOCK_LLM=true`이면 재작성 호출 없이 질문 그대로입니다. 재작성한 질의가 검색·가중치 선택·답변·드릴다운 프롬프트의 질문이 되고, `history` 자체는 답변 LLM과 출처 검증에 넘기지 않습니다. `chat_log.question`에는 원 질문을 저장합니다.
-4. **질의별 RRF 가중치(`_rrf_weights`)**: 숫자·백틱·`_`·`.`·`-`로 이어진 영문·숫자 식별자·camelCase가 있으면 `(2.0, 1.0)`, 아니고 한글이 없거나 공백 단위 낱말이 5개 이상이면 `(1.0, 2.0)`, 그 밖은 `(1.0, 1.0)`을 `search_wiki`의 `rrf_weights`로 넘깁니다(`hybrid`에서만 효과).
-5. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름).
+3. **질의 재작성(`_rewrite`)**: `history`는 검색 전 질의 재작성에만 씁니다. 턴마다 질문·답을 500자까지 잘라 앞 대화로 넣고 LLM(`LlmRewrite`)이 대명사·생략을 채운 검색 질의 하나를 만듭니다(빈 결과면 원 질문). `history`가 비었거나 `USE_MOCK_LLM=true`이면 재작성 호출 없이 질문 그대로입니다. 재작성한 질의가 검색·답변·드릴다운 프롬프트의 질문이 되고, `history` 자체는 답변 LLM과 출처 검증에 넘기지 않습니다. `chat_log.question`에는 원 질문을 저장합니다.
+4. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름).
