@@ -2,7 +2,7 @@
 
 - **상태**: accepted (2026-12-18 선기준 확정 → 2026-12-18 실측 후 판정)
 - **관련 문서**: `docs/PLAN.md` §4 M7, `docs/adr/0001-wiki-retrieval-design.md` §5.1·§6.1·§7, `docs/adr/0006-sqlite-standalone-migration.md`, `docs/VERIFICATION_REPORT.md`
-- **코드**: `backend/wiki/compiler/`, `backend/search_rag/contracts.py`, `backend/search_rag/sqlite_index.py`, `backend/search_rag/es_client.py`, `backend/search_rag/chatbot.py`, `backend/search_rag/management/commands/eval_rag.py`, `frontend/src/components/ChatPanel.vue`
+- **코드**: `backend/search_rag/chatbot.py`, `backend/search_rag/management/commands/eval_rag.py`, `frontend/src/components/ChatPanel.vue`
 
 ---
 
