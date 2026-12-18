@@ -166,7 +166,7 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
-4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치 PC에서의 기동(§9.6), 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
+4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치 PC에서의 기동(§9.6), WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
 
 ---
 
@@ -319,7 +319,20 @@ Docker Desktop을 종료해 `docker info`가 실패하고 `PATH=/usr/bin:/bin`�
 | 오프라인 검색 | 앱 안의 sidecar를 `sandbox-exec '(deny network*)'`로 실행하자 외부 HTTP가 `ConnectError`로 막혔다. 그 상태에서 로컬 Qwen3 `hybrid`가 10문항을 모두 검색해 정답 8문항 중 7건이 관문을 통과하고 무관 2건은 보류됐다(§9.1과 같음). |
 | 온라인 답변 | 같은 sidecar를 Tauri와 같은 환경 변수(`EMBEDDING_BACKEND=local`, 임계값, LLM 키)로 띄워 `POST /api/chat/`. `"청킹 권장 크기와 겹침 크기는 얼마인가요?"` → `200`, 2,021 ms, "500토큰 … 50토큰" 답변과 `권장 설정` 출처 1건. `Q07`과 무관 질문은 보류. |
 
-**미확인·대체 범위** — Keychain에 임시 키를 쓰는 단계가 자동 승인 정책에 막혀, 앱 설정(Keychain) → sidecar 환경 변수로 키가 넘어가는 경로는 이번에 다시 확인하지 않았다(코드 변경 없음, M4·M5에서 확인). 온라인 답변은 같은 번들 sidecar에 키를 환경 변수로 넘겨 확인했다. Docker가 아예 설치되지 않은 PC, Windows·Linux 실기기 실행은 확인하지 않았다. 대신 세 OS 번들의 SQLite·FTS5 동작은 CD 스모크 단계(`migrate` → `loaddata demo` → `reindex_wiki`)로 확인했다. [CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649)(`publish_release=false`)에서 macOS·Windows·Linux 모두 `Installed 65 object(s)`, `재색인 5건, 실패 0건`이었고 릴리스 게시는 건너뛰었다. 검증 중 앱 데이터 폴더의 기존 `sidecar.log`(812 B)는 앱이 실행될 때마다 비우고 새로 쓰므로 이번 실행 로그로 바뀌었다. 검증에 쓴 SQLite 파일은 지웠다.
+**Windows 11 실기기** — Windows 11 Pro 10.0.26300에서 설치본을 화면 조작으로 검증했다. Docker Desktop은 설치돼 있었지만 꺼진 상태였다. `5bec879` 빌드([CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649))의 `Wikify_0.1.0_x64-setup.exe`로 아래 항목을 확인한 뒤 `06a0023` 빌드([CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50226621518), `publish_release=false`)로 덮어 설치했다. 두 설치 파일 모두 SHA-256이 `SHA256SUMS-Windows.txt`와 일치했다.
+
+| 단계 | 실측 확인 |
+| --- | --- |
+| 기동 · DB 파일 | 첫 실행 안내 화면까지 약 7초. `wikify.sqlite3`와 `search.sqlite3`는 모두 WAL 모드. 사이드카는 `127.0.0.1`에만 열렸고 Docker·PostgreSQL·Elasticsearch 프로세스 0건. |
+| `로컬 Qwen3` 전환 | 설정 화면의 `임베딩 방식` 선택 상자를 화면 조작으로 바꿨다(§8.3에서는 확인하지 못한 항목). 모델(613,527,539 B)과 토크나이저(11,423,705 B)를 약 22초에 내려받았고 재시작 뒤에도 설정이 유지됐다. |
+| 시드 · 로컬 검색 | `loaddata demo` 65개 객체, `reindex_wiki` 5건·실패 0건, 종료 코드 0. 키 없이 무관한 질문 2개는 보류됐고 청킹 질문은 보류되지 않았다. |
+| 키 전달 · 온라인 답변 | 설정 화면에 키를 입력한 뒤 `500토큰`·`50토큰`이 든 답변과 출처 1건이 4.7초에 나왔다. `sidecar.log`의 키 패턴 0건. |
+| 쓰기 · 동시 쓰기 | 텍스트 원문 2건의 수집과 컴파일 성공. 48초 걸린 컴파일 중에 보낸 질문 2건과 `BM25` 문서 편집 저장이 모두 성공했고 `database is locked` 0건. |
+| 종료 · 재기동 | 창을 닫으면 0.6초, 강제 종료하면 38 ms 안에 사이드카가 끝났다. 재기동 뒤 문서 13개와 설정이 유지됐다. |
+| 새 색인 첫 동시 연결 | 번들 sidecar의 `shell`로 새 색인 파일에 두 연결을 동시에 여는 시도 200회. `5bec879` 빌드는 181회 `database is locked`, `e96fd66` 수정이 든 `06a0023` 빌드는 0회(같은 PC, 같은 스크립트). |
+| 덮어 설치 | 데이터를 지우지 않고 `06a0023`으로 덮어 설치한 뒤 두 DB 파일의 크기와 해시가 그대로였고, 앱은 문서 13개를 그대로 보여 주며 떴다. |
+
+**미확인·대체 범위** — macOS에서는 Keychain에 임시 키를 쓰는 단계가 자동 승인 정책에 막혀, 앱 설정(Keychain) → sidecar 환경 변수로 키가 넘어가는 경로를 다시 확인하지 않았다(코드 변경 없음, M4·M5에서 확인). 온라인 답변은 같은 번들 sidecar에 키를 환경 변수로 넘겨 확인했다. Windows에서는 설정 화면에 넣은 키로 답변이 나오는 것을 확인했다(위 표). Docker가 아예 설치되지 않은 PC와 Linux 실기기 실행은 확인하지 않았다. 대신 세 OS 번들의 SQLite·FTS5 동작은 CD 스모크 단계(`migrate` → `loaddata demo` → `reindex_wiki`)로 확인했다. [CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649)(`publish_release=false`)에서 macOS·Windows·Linux 모두 `Installed 65 object(s)`, `재색인 5건, 실패 0건`이었고 릴리스 게시는 건너뛰었다. 검증 중 앱 데이터 폴더의 기존 `sidecar.log`(812 B)는 앱이 실행될 때마다 비우고 새로 쓰므로 이번 실행 로그로 바뀌었다. 검증에 쓴 SQLite 파일은 지웠다.
 
 ### 9.7 ADR 0006 기준 판정
 
