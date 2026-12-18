@@ -1,9 +1,7 @@
 import re
 
 import pytest
-from django.core.management import call_command
 from django.urls import resolve
-from rest_framework.test import APIClient
 
 from config.exceptions import ServiceUnavailable
 from search_rag import chatbot
@@ -46,35 +44,6 @@ CHAT_LOG_LIST_KEYS = {
         }
     ],
 }
-
-
-@pytest.fixture
-def api(db, settings):
-    settings.DEV_BYPASS_AUTH = True
-    settings.USE_MOCK_LLM = True
-    settings.SEARCH_BACKEND = "db"
-    settings.RAG_SCORE_THRESHOLD_KEYWORD = 1.0
-    call_command("loaddata", "demo", verbosity=0)
-    return APIClient()
-
-
-@pytest.fixture
-def llm_answer(settings, monkeypatch):
-    """모의 대신 실제 LLM 경로를 타되, 공급자 호출만 정해 둔 출력으로 바꾼다."""
-    settings.USE_MOCK_LLM = False
-    calls = []
-
-    def answer(output):
-        def invoke(messages, schema):
-            calls.append(messages)
-            if isinstance(output, Exception):
-                raise output
-            return schema.model_validate(output)
-
-        monkeypatch.setattr(chatbot.llm, "invoke_structured", invoke)
-        return calls
-
-    return answer
 
 
 def _keys(value):
@@ -140,7 +109,7 @@ def test_score_below_threshold_is_held_without_llm(api, settings, llm_answer):
 @pytest.mark.parametrize(
     "output",
     [
-        {"insufficient": True, "answer": ""},
+        {"insufficient": True, "answer": "", "citations": []},
         {"insufficient": False, "answer": "근거 없이 답합니다."},
         {"insufficient": False, "answer": "없는 근거를 댑니다.[9]"},
     ],
