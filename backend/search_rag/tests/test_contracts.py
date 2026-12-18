@@ -32,7 +32,7 @@ def test_sections_keep_code_in_titles_and_content():
         "## `LEFT JOIN` 개념\n왼쪽 행을 남긴다.[1]\n\n```py\nx = arr[0]\n```\n"
         "## `GROUP BY`\n묶는다.[2]\n##`HAVING` 조건\n거른다.[3]"
     )
-    version = SimpleNamespace(id=2, body_md=body)
+    version = SimpleNamespace(id=2, body_md=body, metadata_json={})
 
     sections = _sections(page, version, {})
 
@@ -100,6 +100,7 @@ def _section(page_id, title, content):
         "wiki_page_id": page_id,
         "version_id": f"{page_id}-v1",
         "page_title": title,
+        "aliases": [],
         "section_title": title,
         "content": content,
         "citations": [{"source_chunk_id": "c1", "quote_text": content}],
@@ -203,3 +204,26 @@ def test_sqlite_search_path_does_not_import_elasticsearch(tmp_path):
     )
 
     assert done.returncode == 0, done.stderr.decode()[-500:]
+
+
+@pytest.mark.parametrize("backend", ["db", "sqlite"])
+def test_alias_finds_page_without_leaking_into_hits(sqlite_search, backend):
+    from wiki.models import WikiPage, WikiSchema, WikiVersion
+
+    sqlite_search.SEARCH_BACKEND = backend
+    schema = WikiSchema.objects.create(name="s", mode="preset", revision=1, rules_json={})
+    page = WikiPage.objects.create(slug="rrf", title="순위 결합", current_version_no=1)
+    WikiVersion.objects.create(
+        wiki_page=page, schema=schema, version_no=1, body_md="## 개요\n두 순위를 합친다.",
+        sentences_json=[], author_type="llm", metadata_json={"aliases": ["역순위융합"]},
+    )  # fmt: skip
+    call_command("reindex_wiki")
+
+    hits = search_wiki("역순위융합", top_k=3, mode="keyword")
+
+    assert [h["wiki_page_id"] for h in hits] == [str(page.id)]
+    assert "aliases" not in hits[0] and "역순위융합" not in hits[0]["content"]
+    section = contracts._page_sections(str(page.id))[0]
+    assert es_client._embedding_input(section) == es_client._embedding_input(
+        {**section, "aliases": []}
+    )

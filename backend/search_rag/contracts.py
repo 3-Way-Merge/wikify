@@ -104,6 +104,7 @@ def _sections(page, version, citations_by_sentence: dict) -> list[dict[str, Any]
                 "wiki_page_id": str(page.id),
                 "version_id": str(version.id),
                 "page_title": page.title,
+                "aliases": version.metadata_json.get("aliases", []),
                 "section_title": title,
                 "content": content,
                 "citations": [c for n in markers for c in citations_by_sentence.get(f"s{n}", [])],
@@ -167,7 +168,9 @@ def _db_search(query: str, top_k: int) -> list[dict[str, Any]]:
         return []
     docs = []
     for s in sections:
-        title = tokenize(f"{s['page_title']} {s['section_title']}") * TITLE_WEIGHT
+        title = (
+            tokenize(" ".join([s["page_title"], *s["aliases"], s["section_title"]])) * TITLE_WEIGHT
+        )
         docs.append(Counter(title + tokenize(s["content"])))
     avg_len = sum(sum(d.values()) for d in docs) / len(docs)
     df = {t: sum(1 for d in docs if t in d) for t in terms}
@@ -181,7 +184,7 @@ def _db_search(query: str, top_k: int) -> list[dict[str, Any]]:
             idf = math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
             score += idf * d[t] * (K1 + 1) / (d[t] + K1 * (1 - B + B * length / avg_len))
         if score > 0:
-            item = {k: v for k, v in s.items() if k != "page_title"}
+            item = {k: v for k, v in s.items() if k not in ("page_title", "aliases")}
             scored.append({**item, "score": round(score, 4)})
     scored.sort(key=lambda x: -x["score"])
     return scored[:top_k]
@@ -191,15 +194,19 @@ def search_wiki(
     query: str,
     top_k: int = 5,
     mode: RetrievalMode = "hybrid",
+    rrf_weights: tuple[float, float] = (1.0, 1.0),
 ) -> list[dict[str, Any]]:
-    """위키 소제목(H2/H3) 단위 검색. 점수 내림차순 최대 `top_k`건, 없으면 빈 리스트."""
+    """위키 소제목(H2/H3) 단위 검색. 점수 내림차순 최대 `top_k`건, 없으면 빈 리스트.
+
+    `rrf_weights`는 `(키워드, 벡터)` 가중치로 `hybrid`의 RRF 결합에만 쓰인다.
+    """
     if settings.SEARCH_BACKEND == "db":
         return _db_search(query, top_k)
     from search_rag import es_client, sqlite_index
 
     backend = sqlite_index if settings.SEARCH_BACKEND == "sqlite" else es_client
     try:
-        return backend.search_sections(query, top_k=top_k, mode=mode)
+        return backend.search_sections(query, top_k=top_k, mode=mode, rrf_weights=rrf_weights)
     except ServiceUnavailable:
         raise
     except Exception as exc:
