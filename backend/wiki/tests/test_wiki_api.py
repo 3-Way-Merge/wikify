@@ -1,10 +1,13 @@
+import threading
 import time
 
 import pytest
 from django.core.management import call_command
+from django.db import connection
 from rest_framework.test import APIClient
 
 from collector.models import SourceDocument, SourceVersion
+from wiki import services
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.versions import citations_of, create_version
 
@@ -207,6 +210,46 @@ def test_put_with_stale_base_returns_409_with_latest_version(
     }
     assert reindex_calls == []
     assert WikiPage.objects.get(pk=RAG_ID).current_version_no == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_puts_with_same_base_save_one_and_conflict_the_other(settings, monkeypatch):
+    """같은 기준 버전의 동시 저장 2건은 200 1건·409 1건이다(SQLite는 BEGIN IMMEDIATE가 직렬화)."""
+    settings.DEV_BYPASS_AUTH = True
+    call_command("loaddata", "demo", verbosity=0)
+    body = _rag_body()
+    real_carry = services.carry_sentences
+
+    def slow_carry(*args):
+        # 기준 버전 확인을 통과한 뒤 쓰기 전에 머물러, 잠금이 없으면 두 요청 모두 확인을 통과한다
+        time.sleep(0.3)
+        return real_carry(*args)
+
+    monkeypatch.setattr(services, "carry_sentences", slow_carry)
+    barrier = threading.Barrier(2)
+    statuses = []
+
+    def put(suffix):
+        barrier.wait()
+        try:
+            response = APIClient().put(
+                f"/api/wiki/pages/{RAG_ID}/",
+                {"base_version_no": 1, "body_md": f"{body}\n{suffix}"},
+                format="json",
+            )
+            statuses.append(response.status_code)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=put, args=(f"동시 저장 {n}.",)) for n in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert sorted(statuses) == [200, 409]
+    assert WikiPage.objects.get(pk=RAG_ID).current_version_no == 2
+    assert WikiVersion.objects.filter(wiki_page_id=RAG_ID).count() == 2
 
 
 @pytest.mark.django_db(transaction=True)

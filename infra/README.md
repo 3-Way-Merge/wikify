@@ -1,11 +1,11 @@
 # 로컬 인프라 운영 가이드 (`infra/`)
 
-로컬 단독 실행 기준입니다. **PostgreSQL 16**(단일 진실 공급원)과 **Elasticsearch 8.15.3 + analysis-nori**(파생 검색 색인) 두 컨테이너만 Docker로 띄우고, Django 백엔드와 Vue 프론트엔드는 호스트(`localhost`)에서 직접 실행합니다.
+비교·개발용 실행 기준입니다. 기본 실행(`DB=sqlite`, `SEARCH_BACKEND=sqlite`)은 Docker가 필요 없습니다([ADR 0006](../docs/adr/0006-sqlite-standalone-migration.md)). 여기서는 **PostgreSQL 16**과 **Elasticsearch 8.15.3 + analysis-nori**(파생 검색 색인) 두 컨테이너만 Docker로 띄우고, Django 백엔드와 Vue 프론트엔드는 호스트(`localhost`)에서 직접 실행합니다.
 
 ## 1. 실행 및 초기화
 
 ```bash
-# 1) 환경변수 준비 (최초 1회)
+# 1) 환경변수 준비 (최초 1회) — .env에서 DB=postgres, SEARCH_BACKEND=elasticsearch, RAG_SCORE_THRESHOLD_KEYWORD=3.5로 바꾼다
 cp .env.example .env
 
 # 2) PostgreSQL + Elasticsearch(Nori) 기동

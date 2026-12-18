@@ -6,13 +6,6 @@ export const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args
 // 첫 실행 안내를 마쳤거나 건너뛰었으면 "1". 원문이 이미 있는 설치본도 처음 확인할 때 "1"로 남긴다
 export const ONBOARDED_KEY = "wikify-onboarded";
 
-const BOOT_ERRORS = {
-  DOCKER_MISSING: "Docker가 설치되어 있지 않습니다. Docker Desktop을 설치한 뒤 다시 시도하세요.",
-  DOCKER_STOPPED: "Docker가 실행 중이 아닙니다. Docker Desktop을 켠 뒤 다시 시도하세요.",
-  INFRA_FAILED:
-    "PostgreSQL·Elasticsearch 컨테이너를 시작하지 못했습니다. Docker 상태를 확인한 뒤 다시 시도하세요.",
-};
-
 const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 
 // #app 안에 부트 상태를 그리고 start_backend가 성공할 때까지 기다린다. 실패하면 다시 시도 버튼을 그린다.
@@ -32,12 +25,12 @@ export function bootDesktop() {
       status.setAttribute("role", "status");
       const slow = el("p", {
         className: "slow",
-        textContent: "처음 실행하거나 Docker 컨테이너를 켜는 중이면 1분 넘게 걸릴 수 있습니다.",
+        textContent: "처음 실행하면 임베딩 모델을 내려받느라 1분 넘게 걸릴 수 있습니다.",
       });
       gate.replaceChildren(mark, wordmark, progress, status, slow);
-      invoke("start_backend").then(resolve, (code) => {
+      invoke("start_backend").then(resolve, () => {
         const alert = el("p", {
-          textContent: BOOT_ERRORS[code] || "로컬 엔진을 시작하지 못했습니다. 다시 시도하세요.",
+          textContent: "로컬 엔진을 시작하지 못했습니다. 다시 시도하세요.",
         });
         alert.setAttribute("role", "alert");
         const retry = el("button", {

@@ -61,3 +61,7 @@ src-tauri/binaries/
 src-tauri/gen/
 backend/build/
 backend/dist/
+
+# SQLite WAL 부속 파일 (DB=sqlite)
+*.sqlite3-wal
+*.sqlite3-shm

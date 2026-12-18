@@ -104,6 +104,7 @@ class Command(BaseCommand):
 
         for mode in modes:
             ans_hits = 0
+            ans_gate = 0
             ans_total = 0
             refusal_ok = 0
             refusal_total = 0
@@ -144,6 +145,8 @@ class Command(BaseCommand):
                     ok = _is_hit(hits, item["gold_terms"], slugs)
                     if ok:
                         ans_hits += 1
+                    # 보류 관문이 전부 막아도 Refusal은 만점이므로 정답 문항의 관문 통과도 센다
+                    ans_gate += gate
                     if kw_s is not None:
                         ans_kw_scores.append(kw_s)
                     if vec_s is not None:
@@ -164,6 +167,7 @@ class Command(BaseCommand):
                 summary[mode] = {
                     "skipped": False,
                     "hit3": f"{ans_hits}/{ans_total}",
+                    "gate": f"{ans_gate}/{ans_total}",
                     "refusal": f"{refusal_ok}/{refusal_total}",
                     "avg_ms": round(avg_ms, 1),
                     "ans_kw": (round(min(ans_kw_scores), 3), round(max(ans_kw_scores), 3))
@@ -182,7 +186,8 @@ class Command(BaseCommand):
                 self.stdout.write(f"  {mode:8s}: SKIPPED (no embedding key)")
             else:
                 self.stdout.write(
-                    f"  {mode:8s}: Hit@3={stats['hit3']} | Refusal={stats['refusal']}"
+                    f"  {mode:8s}: Hit@3={stats['hit3']} | Gate={stats['gate']}"
+                    f" | Refusal={stats['refusal']}"
                     f" | avg={stats['avg_ms']}ms | ans_kw={stats['ans_kw']}"
                     f" | ans_vec={stats['ans_vec']}"
                     f" | unrel_max(kw={stats['unrel_kw']}, vec={stats['unrel_vec']})"

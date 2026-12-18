@@ -115,16 +115,38 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("POSTGRES_DB", "llm_wiki"),
-        "USER": os.environ.get("POSTGRES_USER", "llm_wiki"),
-        "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
-        "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
-        "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+# SoT: sqlite(기본, 데스크톱 단독 실행) | postgres(비교·개발용, docs/adr/0006)
+DB = os.environ.get("DB", "sqlite")
+if DB not in ("sqlite", "postgres"):
+    raise ImproperlyConfigured("DB must be 'sqlite' or 'postgres'.")
+# 상대 경로는 저장소 루트 기준이다(LOCAL_MEDIA_ROOT와 같음). 데스크톱은 앱 데이터 폴더 절대 경로
+SQLITE_PATH = BASE_DIR.parent / os.environ.get("SQLITE_PATH", "./backend/wikify.sqlite3")
+if DB == "sqlite":
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": SQLITE_PATH,
+            "OPTIONS": {
+                # 트랜잭션 시작에 쓰기 잠금을 잡아 쓰기를 직렬화한다. SQLite는 select_for_update를
+                # 무시하므로 이것이 409 동시 편집 보호와 Job 중복 방지를 대신한다
+                "transaction_mode": "IMMEDIATE",
+                "init_command": "PRAGMA journal_mode=WAL",
+            },
+            # 메모리 테스트 DB(공유 캐시)는 스레드 경합에서 기다리지 않고 'table is locked'로 끝난다
+            "TEST": {"NAME": SQLITE_PATH.with_name(f"test_{SQLITE_PATH.name}")},
+        }
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("POSTGRES_DB", "llm_wiki"),
+            "USER": os.environ.get("POSTGRES_USER", "llm_wiki"),
+            "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
+            "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
+            "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+        }
+    }
 
 TIME_ZONE = "UTC"
 USE_TZ = True
@@ -194,7 +216,10 @@ EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "api")
 if EMBEDDING_BACKEND not in ("api", "local"):
     raise ImproperlyConfigured("EMBEDDING_BACKEND must be 'api' or 'local'.")
 
-SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "elasticsearch")
+# sqlite(기본, FTS5 + numpy) | elasticsearch(비교·개발용) | db(단위 테스트용 메모리 BM25)
+SEARCH_BACKEND = os.environ.get("SEARCH_BACKEND", "sqlite")
+# SoT에서 언제든 다시 만드는 파생 색인이라 SoT와 다른 파일에 둔다
+SEARCH_SQLITE_PATH = SQLITE_PATH.with_name("search.sqlite3")
 ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
 ES_INDEX_NAME = os.environ.get("ES_INDEX_NAME", "wiki_sections")
 # 챗봇 1차 보류 관문 (docs/SPEC.md §7.3). 비어 있으면 None이고, 챗봇은 모든 질문을 보류한다

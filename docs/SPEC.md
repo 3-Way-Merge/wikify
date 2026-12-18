@@ -1,16 +1,16 @@
 # 기술 명세서 (`docs/SPEC.md`)
 
-현재 코드베이스 기준의 활성 아키텍처, API 엔드포인트, ES 색인 스키마, 핵심 3축 계약을 정의합니다.
+현재 코드베이스 기준의 활성 아키텍처, API 엔드포인트, 검색 색인(SQLite FTS5 · ES) 스키마, 핵심 3축 계약을 정의합니다.
 
 ---
 
 ## 1. 실행 구조 및 환경변수
 
-- **로컬 단독 실행**: Docker Compose(`infra/docker-compose.yml`)로 PostgreSQL 16 + Elasticsearch 8.15.3(Nori)만 띄우고, Django(`runserver`)와 Vue 3(`npm run dev`)를 호스트 `localhost`에서 실행합니다.
-- **데스크톱 실행 (`src-tauri/`, 방식 A)**: Tauri v2 셸이 `docker compose -p infra up -d --wait --no-recreate`로 위 2컨테이너를 확인·기동한 뒤, PyInstaller `--onedir` Django sidecar(`backend/wikify-backend.spec`, 진입점 `manage.py`)를 `migrate` → `runserver --noreload 127.0.0.1:<임의 포트>`로 실행하고 `/api/health/` 통과 후 Vue 화면을 올립니다. 종료 시 sidecar 프로세스 그룹을 끝내고, 셸이 비정상 종료되면 sidecar가 stdin EOF를 보고 스스로 끝납니다.
+- **로컬 단독 실행**: 기본값(`DB=sqlite`, `SEARCH_BACKEND=sqlite`)은 Docker 없이 SQLite 파일(`SQLITE_PATH`)과 같은 폴더의 검색 색인 `search.sqlite3`만 쓰고, Django(`runserver`)와 Vue 3(`npm run dev`)를 호스트 `localhost`에서 실행합니다. 비교·개발용 `DB=postgres` · `SEARCH_BACKEND=elasticsearch`는 Docker Compose(`infra/docker-compose.yml`)로 PostgreSQL 16 + Elasticsearch 8.15.3(Nori)를 띄웁니다([ADR 0006](adr/0006-sqlite-standalone-migration.md)).
+- **데스크톱 실행 (`src-tauri/`)**: Tauri v2 셸이 Docker 없이 PyInstaller `--onedir` Django sidecar(`backend/wikify-backend.spec`, 진입점 `manage.py`)를 `migrate` → `runserver --noreload 127.0.0.1:<임의 포트>`로 실행하고 `/api/health/` 통과 후 Vue 화면을 올립니다. 종료 시 sidecar 프로세스 그룹을 끝내고, 셸이 비정상 종료되면 sidecar가 stdin EOF를 보고 스스로 끝납니다.
   - **로컬 토큰**: 셸이 실행 회차마다 랜덤 `WIKIFY_LOCAL_TOKEN`을 sidecar env로 주입합니다. 값이 있으면 모든 요청에 `X-Wikify-Local-Token` 헤더가 필요하고(`401 UNAUTHORIZED`), 이때에 한해 `DJANGO_DEBUG=false`에서도 `DEV_BYPASS_AUTH=true`를 허용합니다. WebView의 JS는 토큰·포트를 모르고 `wikify://localhost/api/…`(Rust 프록시)로 요청합니다. `window.__TAURI_INTERNALS__`가 없는 웹 개발 모드는 `/api` 상대 경로 그대로입니다.
-  - **설정·경로**: `LLM_API_KEY`·`LLM_MODEL`·`EMBEDDING_BACKEND`·수집 폴더는 OS Keychain(`Wikify`/`settings`)에 저장하고 sidecar env로만 주입합니다(나머지 기본값은 번들된 `.env.example`). `EMBEDDING_BACKEND=local`이면 `RAG_SCORE_THRESHOLD_VECTOR=0.735`를 함께 주입하고 기동 때 `download_embedding_model`을 실행합니다. `LOCAL_MEDIA_ROOT`는 로컬 임베딩 모델과 같은 OS 앱 데이터 폴더(`Wikify/media`)이고, 네이티브 폴더 선택기로 고른 폴더는 `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 주입합니다.
-  - **IPC 커맨드 4개**: `start_backend`(실패 코드 `DOCKER_MISSING`·`DOCKER_STOPPED`·`INFRA_FAILED`·`SIDECAR_FAILED`), `get_settings`(키는 `has_llm_api_key`만), `save_settings`, `pick_local_folder`.
+  - **설정·경로**: `LLM_API_KEY`·`LLM_MODEL`·`EMBEDDING_BACKEND`·수집 폴더는 OS Keychain(`Wikify`/`settings`)에 저장하고 sidecar env로만 주입합니다(나머지 기본값은 번들된 `.env.example`). 저장·검색 설정 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`은 셸 상수(`DESKTOP_SEARCH_ENV`)로 고정해 주입하고 `.env.example` 기본값과 같은지 `cargo test`(CI에서는 돌지 않아 수동 실행)로 확인하며, `SQLITE_PATH`는 OS 앱 데이터 폴더의 `Wikify/wikify.sqlite3`입니다. `EMBEDDING_BACKEND=local`이면 `RAG_SCORE_THRESHOLD_VECTOR=0.735`를 함께 주입하고 기동 때 `download_embedding_model`을 실행합니다. `LOCAL_MEDIA_ROOT`는 로컬 임베딩 모델과 같은 OS 앱 데이터 폴더(`Wikify/media`)이고, 네이티브 폴더 선택기로 고른 폴더는 `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 주입합니다.
+  - **IPC 커맨드 4개**: `start_backend`(실패 코드 `SIDECAR_FAILED`), `get_settings`(키는 `has_llm_api_key`만), `save_settings`, `pick_local_folder`.
 - **LLM·임베딩 해석 (`backend/wiki/credentials.py`)**: `.env`의 `LLM_API_KEY` 접두사로 공급자와 주소를 결정합니다.
   - `S16`: SSAFY GMS (`https://gms.ssafy.io/gmsapi/{api.openai.com/v1 | api.anthropic.com | generativelanguage.googleapis.com}`)
   - `sk-ant-`: Anthropic (임베딩 없음 → 키워드 폴백)
@@ -18,9 +18,10 @@
   - `sk-proj-` / `sk-svcacct-`: OpenAI (`text-embedding-3-small`, 768차원)
 - **주요 스위치 (`.env.example`)**:
   - `USE_MOCK_LLM`: `true`면 테스트용 모의 LLM 사용, `false`면 실제 LLM·임베딩 호출.
-  - `SEARCH_BACKEND`: `elasticsearch`(기본) 또는 `db`(단위 테스트·초경량 폴백). `contracts.py` 경계를 통해 추후 SQLite3 FTS5+BLOB·`pgvector`로 교체 가능.
+  - `DB`: `sqlite`(기본, WAL · `BEGIN IMMEDIATE`) 또는 `postgres`(비교·개발용). `SQLITE_PATH`는 SoT 파일 경로(상대 경로는 저장소 루트 기준, 기본 `./backend/wikify.sqlite3`).
+  - `SEARCH_BACKEND`: `sqlite`(기본, §3.2 FTS5 + numpy), `elasticsearch`(비교·개발용, §3.1) 또는 `db`(단위 테스트용 메모리 BM25). `wiki/`는 `contracts.py`만 부릅니다.
   - `EMBEDDING_BACKEND`: `api`(기본, 위 `LLM_API_KEY` 공급자 임베딩) 또는 `local`(내장 `Qwen3-Embedding-0.6B` ONNX INT8, `onnxruntime` CPU). `local`은 `python manage.py download_embedding_model`로 모델(613MB)과 토크나이저를 OS 앱 데이터 폴더(`Wikify/models/qwen3-embedding-0.6b-onnx-int8`)에 받아 SHA-256을 검증한 뒤에 동작합니다. 질의에만 instruction prefix를 붙이고, last-token pooling → 1024→`EMBEDDING_DIM` 슬라이스 → L2 정규화를 거칩니다. 색인 `_meta.embedding_model`에는 모델을 받은 뒤(Mock이 아닐 때) `qwen3-embedding-0.6b-onnx-int8`이 기록되므로 `api ↔ local`을 바꾸면 `reindex_wiki` 전까지 검색이 `503`입니다.
-  - `RAG_SCORE_THRESHOLD_KEYWORD` (`3.5` 기본), `RAG_SCORE_THRESHOLD_VECTOR` (`0.77` 기본, ES cosine `(1+cos)/2` 기준): RAG 1차 보류 관문 임계값. 기본값 `0.77`은 `gemini-embedding-2` 기준입니다. 임계값은 `EMBEDDING_BACKEND`에 따라 자동으로 바뀌지 않으므로, `local`로 쓸 때는 `.env`에서 실측 보정값 `0.735`로 직접 바꿉니다([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §3.3).
+  - `RAG_SCORE_THRESHOLD_KEYWORD` (`0.73` 기본, SQLite FTS5 `-bm25` 척도. ES Nori BM25는 `3.5`), `RAG_SCORE_THRESHOLD_VECTOR` (`0.77` 기본, 두 검색 백엔드 모두 cosine `(1+cos)/2` 척도): RAG 1차 보류 관문 임계값. 키워드 척도는 검색 백엔드마다 달라 `SEARCH_BACKEND`를 바꾸면 함께 바꿉니다([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §9.2). 기본값 `0.77`은 `gemini-embedding-2` 기준입니다. 임계값은 `EMBEDDING_BACKEND`에 따라 자동으로 바뀌지 않으므로, `local`로 쓸 때는 `.env`에서 실측 보정값 `0.735`로 직접 바꿉니다([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §3.3).
   - `DEV_BYPASS_AUTH`: `true`면 로컬 개발용 `demo@local` 자동 인증.
 
 ---
@@ -50,7 +51,12 @@
 
 ---
 
-## 3. Elasticsearch `wiki_sections` 색인 & 검색 계약 (`search_rag/`)
+## 3. 검색 색인 & 검색 계약 (`search_rag/`)
+
+두 백엔드는 같은 섹션 단위·hit 필드(`wiki_page_id`, `version_id`, `section_title`, `content`, `score`, `citations`, `keyword_score`, `vector_score`, `effective_mode`)·임베딩 입력·`_meta` 503 규칙·RRF를 공유합니다. 아래 §3.1은 ES, §3.2는 SQLite 고유 부분입니다.
+
+### 3.1 Elasticsearch `wiki_sections` (`SEARCH_BACKEND=elasticsearch`)
+
 
 - **문서 단위**: 최신 `WikiVersion` 본문을 H2/H3 소제목 단위로 분할한 섹션 1개 = ES 문서 1건 (`_id = "{wiki_page_id}::{idx}"`). 본문의 `[n]` 마커는 제거하고 `[[slug|표시제목]]`은 표시제목만 남겨 색인합니다.
 - **분석기 (`es_client.py`)**: `wiki_nori_tokenizer` (`type: nori_tokenizer`, `decompound_mode: mixed`) + 필터 `["nori_part_of_speech", "nori_readingform", "lowercase"]`.
@@ -66,6 +72,13 @@
   - `vector`: kNN cosine 검색 (임베딩 키가 없으면 `503 SERVICE_UNAVAILABLE`).
   - `hybrid`: BM25 상위 풀 + kNN 상위 풀을 Python **RRF(`k=60`)**로 결합 (ES 8.15 Basic 라이선스 호환). 임베딩 설정이 없으면(Mock·Anthropic 키·`local` 모델 미다운로드) `keyword`로 폴백하며(색인 `_meta`가 현재 설정과 같을 때만. 다르면 폴백보다 위의 `503`이 먼저입니다), 결과에 `keyword_score`, `vector_score`, `effective_mode`를 함께 실어 `chatbot.py`가 원시 점수로 보류 관문을 판정합니다.
 
+### 3.2 SQLite FTS5 + numpy (`SEARCH_BACKEND=sqlite`, `sqlite_index.py`)
+
+- **파일**: SoT와 같은 폴더의 `search.sqlite3`(WAL). SoT에서 언제든 다시 만드는 파생 색인이라 SoT 파일과 나눕니다. 표준 `sqlite3`만 쓰고 C 확장과 `elasticsearch` 패키지를 불러오지 않습니다.
+- **테이블**: FTS5 가상 테이블 `sections` 1개. `wiki_page_id`, `version_id`, `citations`(JSON), `embedding`(L2 정규화한 float32 BLOB)은 `UNINDEXED`, 검색 열은 `page_title`, `section_title`, `content`(`tokenize='unicode61'`). `meta` 테이블에 ES `_meta`와 같은 `{"embedding_dim", "embedding_model"}`을 저장해 현재 설정과 다르면 `503`입니다.
+- **점수**: `keyword_score = -bm25(sections, …, 2, 2, 1)`(FTS5 BM25는 낮을수록 좋아 부호를 뒤집고, 열 가중치는 ES `^2`와 같음). 질의는 `\w+` 낱말을 따옴표로 감싸 `OR`로 잇습니다. `vector_score = (1 + cos) / 2`(numpy 전수 내적, ES cosine `_score`와 같은 척도). `hybrid`는 §3.1과 같은 RRF(`k=60`)와 임베딩 불가 시 `keyword` 폴백입니다.
+- **한계**: FTS5 IDF는 섹션 절반 이상에 나오는 단어를 `1e-6`으로 둬 키워드 점수가 0에 가깝고, `unicode61`은 조사를 떼지 않습니다([ADR 0006](adr/0006-sqlite-standalone-migration.md) §9).
+
 ---
 
 ## 4. 핵심 3축 세부 규칙 (`wiki/` · `search_rag/`)
@@ -73,7 +86,7 @@
 ### 4.1 LLM Compile (`wiki/compiler/` · `wiki/validator/citations.py`)
 1. 서술 줄(제목·빈 줄·코드블록·표 구분선 제외)은 모두 `[n]` 마커로 끝나야 하며, `sentences_json`의 `s{n}`과 1:1 일치해야 합니다.
 2. `source_chunk_id`는 이번 입력 원문 청크에 실존해야 하고, `quote_text`는 공백·마크다운 강조(`**`, `` ` ``)·따옴표·Unicode NFC 정규화 후 청크 본문의 10자 이상 부분문자열이어야 합니다. 통과 시 실제 원문 슬라이스로 치환해 저장합니다.
-3. 검증 실패한 문서만 오류 사유를 담아 **1회 수리 재프롬프트**합니다. 통과한 문서만 `select_for_update()` + 호출 전 버전 스냅샷 대조 후 저장하며, 통과 문서가 0건이면 `422 CITATION_VERIFICATION_FAILED`로 반영을 막습니다.
+3. 검증 실패한 문서만 오류 사유를 담아 **1회 수리 재프롬프트**합니다. 통과한 문서만 행 잠금(PG `select_for_update()`, SQLite는 `BEGIN IMMEDIATE` DB 쓰기 잠금) + 호출 전 버전 스냅샷 대조 후 저장하며, 통과 문서가 0건이면 `422 CITATION_VERIFICATION_FAILED`로 반영을 막습니다.
 
 ### 4.2 Dreaming & Compaction (`wiki/services.py` · `wiki/compaction.py` · `wiki/proposals.py`)
 1. **증분 원문 선택**: 이미 위키에 인용되었거나 Proposal을 만들었거나 성공한 Dreaming 요약에 포함된 `SourceVersion`은 건너뜁니다(`local_file`은 명시적 컴파일 전용이라 제외). v2 원문이 들어오면 이전 버전에 있던 동일 문단 청크는 대조에서 제외합니다.

@@ -39,7 +39,13 @@ jobs:
           done
 
   backend:
+    name: backend (${{ matrix.db }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # sqlite는 데스크톱 기본 SoT, postgres는 비교·개발용 (docs/adr/0006)
+        db: [sqlite, postgres]
     services:
       postgres:
         image: postgres:16-alpine
@@ -66,6 +72,7 @@ jobs:
       DJANGO_SECRET_KEY: ci-ephemeral-django-secret-key
       INTERNAL_API_TOKEN: ci-ephemeral-internal-token
       DEV_BYPASS_AUTH: "true"
+      DB: ${{ matrix.db }}
       POSTGRES_DB: llm_wiki
       POSTGRES_USER: llm_wiki
       POSTGRES_PASSWORD: ${{ secrets.CI_DB_PASSWORD || 'ci-ephemeral-pg-pass' }}

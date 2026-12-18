@@ -1,6 +1,6 @@
-# Wikify — 출처 검증 LLM 위키 · Dreaming · ES 하이브리드 RAG
+# Wikify — 출처 검증 LLM 위키 · Dreaming · 하이브리드 RAG
 
-흩어진 개인 노트(Notion·로컬 Markdown·URL·PDF)를 **불변 원문 버전(Bronze)**으로 적재한 뒤, LLM이 스키마에 맞춰 **문장 단위 원문 출처가 코드로 검증된 개념별 위키(Gold)**로 컴파일하고, 새 원문 유입 시 **증분 갱신·문서 재구성(Dreaming & Compaction)**을 거쳐 **Elasticsearch(Nori + `dense_vector`) 하이브리드 RAG**로 답하는 로컬 단독 실행 AI·데이터 파이프라인입니다.
+흩어진 개인 노트(Notion·로컬 Markdown·URL·PDF)를 **불변 원문 버전(Bronze)**으로 적재한 뒤, LLM이 스키마에 맞춰 **문장 단위 원문 출처가 코드로 검증된 개념별 위키(Gold)**로 컴파일하고, 새 원문 유입 시 **증분 갱신·문서 재구성(Dreaming & Compaction)**을 거쳐 **SQLite FTS5 + numpy 코사인 하이브리드 RAG**(비교용 Elasticsearch Nori + `dense_vector`)로 답하는 로컬 단독 실행 AI·데이터 파이프라인입니다.
 
 > **한 줄 차별점**: LLM 요약의 비결정성을 **코드 기반 출처 검증(`citations.py`) + 결정론적 `Proposal` 격리(`services.py`) + 타입 안전 후보 스키마(`proposals.py`)**로 통제하고, 패치 누적 시 연결 원문 청크 기반 **Compaction Diff 승인**으로 문서 일관성을 복원합니다.
 
@@ -8,22 +8,22 @@
 
 ## 1. 아키텍처 및 데이터 흐름 (Bronze → Gold)
 
-로컬 PC에서 Django/DRF + Vue 3를 직접 실행하고, Docker에는 영속 저장소 2개(**PostgreSQL 16 + Elasticsearch 8.15.3 with Nori**)만 둡니다. Airflow 3컨테이너와 서버 전용 배포 설정은 로컬 단독 구조에 맞지 않아 제거했습니다.
+로컬 PC에서 Django/DRF + Vue 3를 직접 실행하고, 기본 저장소는 Docker 없이 **SQLite 파일 2개**(SoT `wikify.sqlite3` + 파생 검색 색인 `search.sqlite3`)입니다. **PostgreSQL 16 + Elasticsearch 8.15.3 with Nori**(Docker)는 비교·개발용 스위치(`DB=postgres`, `SEARCH_BACKEND=elasticsearch`)로 남겼습니다([ADR 0006](docs/adr/0006-sqlite-standalone-migration.md)). Airflow 3컨테이너와 서버 전용 배포 설정은 로컬 단독 구조에 맞지 않아 제거했습니다.
 
 ```mermaid
 flowchart LR
-    S["원문 입력 (Notion / URL / PDF / 로컬 .md)"] --> PG_RAW["PostgreSQL · Bronze<br/>source_document / version / chunk (불변)"]
+    S["원문 입력 (Notion / URL / PDF / 로컬 .md)"] --> PG_RAW["SQLite(WAL) · Bronze<br/>source_document / version / chunk (불변)"]
     PG_RAW --> COMPILE["1. LLM Compile<br/>스키마 기반 위키 생성 + 4단 출처 코드 검증"]
     PG_RAW --> DREAM["2. Dreaming & Compaction<br/>add 자동 반영 / 충돌·삭제·편집 → Proposal"]
-    COMPILE --> PG_WIKI["PostgreSQL · Gold<br/>wiki_page / wiki_version (불변) / wiki_citation"]
+    COMPILE --> PG_WIKI["SQLite(WAL) · Gold<br/>wiki_page / wiki_version (불변) / wiki_citation"]
     DREAM -->|자동 add · 사람 수락| PG_WIKI
-    PG_WIKI -->|transaction.on_commit| ES["Elasticsearch 8.15 (파생 색인)<br/>Nori BM25 + 768d dense_vector"]
-    ES -->|Python RRF k=60| RAG["3. ES 하이브리드 RAG 챗봇<br/>1차 점수 임계값 + 2차 LLM 근거/인용 관문"]
+    PG_WIKI -->|transaction.on_commit| ES["SQLite FTS5 (파생 색인)<br/>BM25 + 768d float32 BLOB 코사인"]
+    ES -->|Python RRF k=60| RAG["3. 하이브리드 RAG 챗봇<br/>1차 점수 임계값 + 2차 LLM 근거/인용 관문"]
     PG_WIKI <-->|편집 409 · Diff 검수| UI["Vue 3 워크스페이스 (localhost:5173)"]
 ```
 
-- **PostgreSQL 16 (SoT)**: `source_version`·`wiki_version` 불변 이력(DB·ORM 이중 차단), 문장↔청크 출처 FK, 동시 편집 `409 Conflict`, `advisory_xact_lock` 기반 `Job` 상태를 단일 진실 공급원으로 관리합니다.
-- **Elasticsearch 8.15.3 (`contracts.py` 경계 분리)**: 한국어 형태소 분석(`analysis-nori`, `decompound_mode: mixed`) BM25와 768차원 cosine `dense_vector` kNN을 Python-side RRF(`k=60`)로 결합합니다. `wiki/`는 [contracts.py](backend/search_rag/contracts.py)의 `search_wiki`·`reindex_wiki_page`만 호출하므로, 초경량 배포가 필요하면 내부 구현만 SQLite3 FTS5+BLOB이나 `pgvector`로 교체할 수 있습니다.
+- **SQLite 3 WAL (SoT, 비교용 PostgreSQL 16)**: `source_version`·`wiki_version` 불변 이력(DB·ORM 이중 차단), 문장↔청크 출처 FK, 동시 편집 `409 Conflict`, 중복 없는 `Job` 상태를 단일 진실 공급원으로 관리합니다. SQLite는 `BEGIN IMMEDIATE`로 쓰기 트랜잭션을 직렬화해 PostgreSQL의 행 잠금·advisory lock을 대신합니다.
+- **검색 (`contracts.py` 경계 분리)**: 기본은 SQLite FTS5 `unicode61` BM25와 float32 BLOB numpy 코사인을, 비교용 Elasticsearch는 Nori 형태소 BM25와 768차원 `dense_vector` kNN을 같은 Python-side RRF(`k=60`)로 결합합니다. `wiki/`는 [contracts.py](backend/search_rag/contracts.py)의 함수만 호출하므로 `SEARCH_BACKEND`만 바꿔 같은 10문항으로 비교할 수 있습니다(SQLite `hybrid` Hit@3 `8/8` · 평균 `48~67 ms`, [VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) §9).
 
 ---
 
@@ -35,7 +35,7 @@ flowchart LR
 2. **Dreaming & Compaction (증분 갱신 + 충돌 보호 + 재구성)** — [services.py](backend/wiki/services.py), [compaction.py](backend/wiki/compaction.py), [proposals.py](backend/wiki/proposals.py)
    - **일상 Dreaming**: 이전 버전에 이미 있던 동일 문단 청크를 건너뛰고, 관련 위키 상위 3건과 대조해 모순 없는 추가(`add`)만 자동 반영합니다. 기존 내용 교체(`replace`)·삭제(`delete`)·사용자 직접 편집(`user_edited=True`) 문서의 변경은 모두 `Proposal(status="pending")`으로 격리합니다.
    - **Compaction**: 패치가 누적(`>=5`회)되거나 문서가 길어지면(`>=4,000`자) 연결된 원문 청크만으로 문서를 재구성하고, 동일한 출처 검증을 통과한 뒤 `diff2html` 전체 Diff 검토·승인을 거쳐 새 버전으로 저장합니다.
-3. **ES 하이브리드 RAG 챗봇 (2단계 보류 관문)** — [es_client.py](backend/search_rag/es_client.py), [chatbot.py](backend/search_rag/chatbot.py)
+3. **하이브리드 RAG 챗봇 (2단계 보류 관문)** — [sqlite_index.py](backend/search_rag/sqlite_index.py)(기본), [es_client.py](backend/search_rag/es_client.py)(비교용), [chatbot.py](backend/search_rag/chatbot.py)
    - 승인된 위키 최신 버전의 H2/H3 섹션 단위만 색인합니다(노이즈 원문과 미승인 충돌 제외).
    - 1차 관문(모드별 원시 점수 임계값)과 2차 관문(답변 LLM의 `insufficient` 판정 및 인용 번호 검증)을 모두 통과하지 못하면 `"현재 위키에서 근거를 찾지 못했습니다."`로 보류합니다.
 
@@ -71,8 +71,8 @@ flowchart LR
 # 1) 환경변수 준비 (.env에 LLM_API_KEY 입력: S16=GMS / sk-ant- / AIza / sk-proj-)
 cp .env.example .env
 
-# 2) PostgreSQL + Elasticsearch(Nori) 기동
-docker compose -f infra/docker-compose.yml up -d --build
+# 2) (비교용만) PostgreSQL + Elasticsearch(Nori) 기동 — 기본 DB=sqlite·SEARCH_BACKEND=sqlite는 Docker가 필요 없다
+# docker compose -f infra/docker-compose.yml up -d --build   # .env에 DB=postgres, SEARCH_BACKEND=elasticsearch, RAG_SCORE_THRESHOLD_KEYWORD=3.5
 
 # 3) 백엔드 초기화 · 재색인 · 실행
 cd backend
@@ -87,7 +87,7 @@ cd frontend && npm install && npm run dev
 
 - 기본 접속: `http://localhost:5173` (위키 화면 우측 상단 **"Dreaming 실행"** 버튼으로 즉시 Dreaming 시연 가능)
 - 테스트·린트:
-  - 백엔드: `cd backend && .venv/bin/ruff check . && POSTGRES_HOST=localhost SEARCH_BACKEND=db .venv/bin/pytest -q`
+  - 백엔드: `cd backend && .venv/bin/ruff check . && SEARCH_BACKEND=db .venv/bin/pytest -q` (기본 SQLite, PostgreSQL은 `DB=postgres`)
   - 프론트엔드: `cd frontend && npm run lint && npm run build`
 - CI/CD (GitHub Actions):
   - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` PR·push 시 커밋 컨벤션, Ruff, Django/마이그레이션/`pytest`, ESLint/Prettier/`vite build`, Compose·ES Nori 이미지를 자동 검증합니다.
@@ -95,12 +95,12 @@ cd frontend && npm install && npm run dev
 
 ### 미서명 데스크톱 데모 실행 (M5)
 
-- Docker Desktop 또는 Docker Engine과 Compose v2를 준비합니다. 신뢰하는 빌드에서 받은 설치 파일의 SHA-256이 동봉된 `SHA256SUMS-*.txt`와 일치하는지 확인합니다.
+- M6부터 Docker가 필요 없습니다. 데이터는 OS 앱 데이터 폴더의 `Wikify/wikify.sqlite3`·`search.sqlite3`에 저장합니다. `v0.1.0`의 Docker PostgreSQL 데이터는 자동으로 옮기지 않습니다. 신뢰하는 빌드에서 받은 설치 파일의 SHA-256이 동봉된 `SHA256SUMS-*.txt`와 일치하는지 확인합니다.
 - **macOS**에서 `.dmg`를 열어 Wikify를 **응용 프로그램** 폴더로 복사한 뒤 실행합니다. Gatekeeper가 차단하면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택합니다.
 - **Windows**에서 `.msi` 또는 `.exe`를 엽니다. SmartScreen 경고가 뜨면 **추가 정보 → 실행**을 선택합니다.
 - **Linux**에서 실제 파일명으로 `chmod +x Wikify_0.1.0_amd64.AppImage` 후 `./Wikify_0.1.0_amd64.AppImage`를 실행하거나 `sudo apt install ./Wikify_0.1.0_amd64.deb`로 설치합니다.
-- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 위 3단계의 `loaddata demo`로 초기화하고 앱 설정에 API 키를 입력합니다.
-- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
+- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 `SQLITE_PATH=<앱 데이터 폴더>/Wikify/wikify.sqlite3`(Linux는 소문자 `wikify/`)로 위 3단계의 `loaddata demo`와 `reindex_wiki`를 둘 다 실행해 초기화하고(`loaddata`는 검색 색인을 만들지 않음) 앱 설정에 API 키를 입력합니다.
+- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 같은 `SQLITE_PATH`와 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
 
 ---
 
@@ -110,19 +110,19 @@ cd frontend && npm install && npm run dev
 ├── backend/
 │   ├── collector/    # Notion·URL·PDF·텍스트·로컬 Markdown 수집, 불변 SourceVersion/Chunk (11 테이블 중 4)
 │   ├── wiki/         # Compile·출처 4단 검증·Dreaming·Compaction·Proposal·불변 버전 이력 (6)
-│   ├── search_rag/   # contracts.py 경계 · ES(Nori + dense_vector + RRF) · RAG 챗봇 · eval_search (1)
+│   ├── search_rag/   # contracts.py 경계 · SQLite FTS5+numpy / ES(Nori + dense_vector) + RRF · RAG 챗봇 · eval_search (1)
 │   ├── seeds/        # 시드 원문 5건 · 위키 5건 · 프리셋 스키마 3종
 │   └── config/       # Django 설정 · 인증 · 공통 에러 형식
 ├── frontend/         # Vue 3 + Vite + Pinia (워크스페이스·원문 등록·제안 검수·버전 Diff·챗봇)
-├── infra/            # docker-compose.yml (PostgreSQL 16 + ES 8.15 Nori)
+├── infra/            # docker-compose.yml (비교·개발용 PostgreSQL 16 + ES 8.15 Nori)
 └── docs/             # SPEC.md · DB_SPEC.md · CONVENTIONS.md · PLAN.md · VERIFICATION_REPORT.md · adr/
 ```
 
 | 문서 | 용도 |
 | --- | --- |
 | [docs/SPEC.md](docs/SPEC.md) | 활성 API 엔드포인트, ES 색인 매핑, Compile·Dreaming/Compaction·RAG 계약 |
-| [docs/DB_SPEC.md](docs/DB_SPEC.md) | PostgreSQL 11개 테이블 스키마 및 불변 규칙 |
+| [docs/DB_SPEC.md](docs/DB_SPEC.md) | 11개 테이블 스키마(SQLite 기본 · PostgreSQL) 및 불변 규칙 |
 | [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, 실키 검증 및 Phase 2 토픽 자동 수집 계획 |
 | [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 백엔드 테스트 · ES 10문항 검색 평가 · 실시간 RAG 챗봇 검증 결과 |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Git 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
-| [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005) |
+| [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005), SQLite 단독 실행(0006) |

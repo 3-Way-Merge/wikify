@@ -107,12 +107,13 @@ def test_failed_job_records_domain_error_code_and_fixed_text():
 @pytest.mark.django_db(transaction=True)
 def test_job_whose_result_cannot_be_saved_fails_with_fixed_text():
     """완료 기준 21: 성공 결과 저장이 예외면 running으로 남지 않고 고정 문구로 실패한다."""
-    job = start_job("collect", "9" * 64, lambda: {"x": "\udcff"})
+    # JSON으로 못 바꾸는 값은 두 DB 모두 저장 전에 실패한다(SQLite는 짝 없는 서로게이트도 저장함)
+    job = start_job("collect", "9" * 64, lambda: {"x": {"secret-value"}})
     finished = _wait_until_finished(job.pk)
 
     assert finished.status == Job.Status.FAILED
     assert finished.error_message == "INTERNAL_ERROR: 작업 중 오류가 발생했습니다."
-    assert "\udcff" not in finished.error_message
+    assert "secret-value" not in finished.error_message
     assert finished.finished_at is not None
 
 
@@ -131,6 +132,8 @@ def test_orphaned_queued_job_is_failed_and_a_new_one_starts():
 def test_concurrent_requests_for_same_input_start_one_job(monkeypatch):
     real_filter = Job.objects.filter
     barrier = threading.Barrier(2)
+    # 첫 Job이 끝나면 두 번째 요청이 새 Job을 만드는 게 맞으므로 경합 동안 실행 중으로 붙잡는다
+    release = threading.Event()
 
     def slow_start(job_type, input_hash, func):
         # 락이 없으면 두 요청이 모두 활성 Job을 못 찾은 채 여기까지 온다
@@ -144,7 +147,7 @@ def test_concurrent_requests_for_same_input_start_one_job(monkeypatch):
     def request():
         barrier.wait()
         try:
-            results.append(start_job_once("compile", "e" * 64, lambda: None).pk)
+            results.append(start_job_once("compile", "e" * 64, release.wait).pk)
         finally:
             connection.close()
 
@@ -153,6 +156,9 @@ def test_concurrent_requests_for_same_input_start_one_job(monkeypatch):
         t.start()
     for t in threads:
         t.join()
+    release.set()
 
+    # 두 요청 모두 같은 Job을 받는다(잠금 없이 SQLite가 한쪽을 'database is locked'로 끝내면 1건)
+    assert len(results) == 2
     assert len(set(results)) == 1
     assert real_filter(input_hash="e" * 64).count() == 1

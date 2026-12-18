@@ -9,6 +9,7 @@ import re
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceVersion
@@ -188,11 +189,14 @@ def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     (docs/SPEC.md §8.2).
     """
     done = processed_source_versions() if done is None else done
+    # DISTINCT ON은 PostgreSQL 전용이라 SQLite·PG 공용 상관 서브쿼리로 문서별 최신 버전을 고른다
+    newest = SourceVersion.objects.filter(document_id=OuterRef("document_id")).order_by(
+        "-version_no"
+    )
     latest = (
         SourceVersion.objects.select_related("document")
         .exclude(document__source_type="local_file")
-        .order_by("document_id", "-version_no")
-        .distinct("document_id")
+        .filter(version_no=Subquery(newest.values("version_no")[:1]))
     )
     return sorted((v for v in latest if str(v.id) not in done), key=lambda v: v.created_at)
 

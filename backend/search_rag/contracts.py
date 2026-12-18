@@ -3,8 +3,9 @@
 규칙:
 - `wiki/`는 Elasticsearch 클라이언트에 직접 접근하지 않고 이 모듈의 함수만 호출한다.
 - ES, `pgvector`, SQLite3 FTS5 등으로 바꿔도 세 함수의 시그니처와 핵심 반환 필드는 유지한다.
-- `SEARCH_BACKEND=elasticsearch`(기본): Nori BM25 + dense_vector kNN + RRF 하이브리드.
-- `SEARCH_BACKEND=db`: 단위 테스트·초경량 실행용 PostgreSQL 메모리 BM25 폴백.
+- `SEARCH_BACKEND=sqlite`(기본): FTS5 BM25 + float32 BLOB numpy 코사인 + RRF (`sqlite_index.py`).
+- `SEARCH_BACKEND=elasticsearch`(비교·개발용): Nori BM25 + dense_vector kNN + RRF 하이브리드.
+- `SEARCH_BACKEND=db`: 단위 테스트용 SoT 메모리 BM25 폴백.
 """
 
 import math
@@ -194,10 +195,11 @@ def search_wiki(
     """위키 소제목(H2/H3) 단위 검색. 점수 내림차순 최대 `top_k`건, 없으면 빈 리스트."""
     if settings.SEARCH_BACKEND == "db":
         return _db_search(query, top_k)
-    from search_rag import es_client
+    from search_rag import es_client, sqlite_index
 
+    backend = sqlite_index if settings.SEARCH_BACKEND == "sqlite" else es_client
     try:
-        return es_client.search_sections(query, top_k=top_k, mode=mode)
+        return backend.search_sections(query, top_k=top_k, mode=mode)
     except ServiceUnavailable:
         raise
     except Exception as exc:
@@ -208,16 +210,16 @@ def reindex_wiki_page(wiki_page_id: str) -> None:
     """저장·수락·롤백·Dreaming 커밋 뒤 해당 위키 문서를 검색 색인에 다시 반영한다."""
     if settings.SEARCH_BACKEND == "db":
         return
-    from search_rag import es_client
+    from search_rag import es_client, sqlite_index
 
-    sections = _page_sections(str(wiki_page_id))
-    es_client.index_sections(str(wiki_page_id), sections)
+    backend = sqlite_index if settings.SEARCH_BACKEND == "sqlite" else es_client
+    backend.index_sections(str(wiki_page_id), _page_sections(str(wiki_page_id)))
 
 
 def reset_index() -> None:
     """검색 색인을 비우고 현재 임베딩 설정으로 새로 만든다(`reindex_wiki` 첫 단계)."""
     if settings.SEARCH_BACKEND == "db":
         return
-    from search_rag import es_client
+    from search_rag import es_client, sqlite_index
 
-    es_client.reset_index()
+    (sqlite_index if settings.SEARCH_BACKEND == "sqlite" else es_client).reset_index()

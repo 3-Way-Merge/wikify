@@ -12,10 +12,10 @@
 | `services.py` | 직접 편집 `409` 보호(`save_user_edit`) 및 Dreaming 증분 갱신(`run_dreaming`: `add` 자동 / `replace·delete·user_edited` Proposal 분기) |
 | `compaction.py` | 패치 누적·장문 문서 재구성(Compaction) 후 검증된 `Proposal(reason="compaction")` 생성 |
 | `proposals.py` | `Proposal.candidate_json` Pydantic v2 discriminated union (`SentencePatchCandidate` \| `CompactionCandidate`) |
-| `versions.py` | 위키 새 버전 단일 쓰기 경로(`create_version`), 행 잠금 + `transaction.on_commit` ES 재색인 |
+| `versions.py` | 위키 새 버전 단일 쓰기 경로(`create_version`), 행 잠금 + `transaction.on_commit` 검색 색인 갱신(`contracts.reindex_wiki_page`) |
 | `review/` | 제안 수락·거절(문장 단위 재검증/`409`), 버전 롤백, 모닝 브리핑, 이슈 타임라인 |
 | `credentials.py` | `.env` 키 접두사(`S16`=GMS, `sk-ant-`, `AIza`, `sk-proj-`) 기반 공급자·URL·모델 해석 |
-| `jobs.py` · `locks.py` | `ThreadPoolExecutor` + `Job` 영속화, PostgreSQL advisory lock 중복 실행 차단, 고아 Job 정리 |
+| `jobs.py` · `locks.py` | `ThreadPoolExecutor` + `Job` 영속화, 중복 실행 차단(PG는 advisory lock, SQLite는 `transaction_mode="IMMEDIATE"` 쓰기 잠금), 고아 Job 정리 |
 
 ## 2. 실행 · 테스트
 

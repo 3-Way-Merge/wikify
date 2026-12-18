@@ -166,7 +166,7 @@ curl localhost:8000/api/jobs/<job_id>/
 1. **실키 쓰기 파이프라인의 남은 분기**: §5.4의 삭제 Proposal과 1회 수리 경로.
 2. **Phase 2 관심 토픽 자동 수집**: arXiv/RSS 수집기 + 신규성 필터 및 수집 실행 엔드포인트 연동 검증. 경량 모델 경로(`light=True`)는 지웠으므로 필터도 `LLM_MODEL` 하나로 돌립니다.
 3. **원문 청크 RAG 대비 정량 비교(선택 확장)**: 동일 질의 세트 기준 컴파일된 Gold 위키 색인 vs 원문 Bronze 청크 직접 색인의 노이즈 혼입률·상충 응답률·토큰 소모 비교.
-4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치(`DOCKER_MISSING`) 안내, 설정 화면의 `로컬 Qwen3` 전환, WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
+4. **데스크톱에서 아직 확인하지 않은 항목**은 Docker 미설치 PC에서의 기동(§9.6), WebView의 `/media/` 본문 이미지, Windows MSI 실제 설치, Linux 설치 실행이다. 3-OS 빌드와 macOS·Windows 설치본의 검증 결과는 §8에 기록했다.
 
 ---
 
@@ -251,3 +251,96 @@ OS 빌드 10.0.26300, Docker Desktop 29.10.1. Actions 설치 파일과 같은 �
 - **PDF 업로드**: WebView2가 커스텀 프로토콜로 보내는 multipart에서 파일 바이트를 빼서 서버가 `The submitted file is empty.`를 반환했다. 데스크톱에서는 FormData를 미리 바이트로 직렬화해 보낸다. macOS와 Linux 데스크톱도 이 경로를 쓰지만 수정 후 다시 확인하지 않았다.
 
 **미확인·대체 범위** — MSI 실제 설치는 관리자 권한이 필요해 관리 설치 추출로 대신했다. 설정의 `로컬 Qwen3` 전환은 선택 상자가 배경 입력을 받지 않아, 사이드카 명령으로 내려받기와 추론만 확인했다. 프리셋 스키마 3개는 임시 사이드카의 `POST /api/schemas/`로 등록했다. Notion 수집(토큰 없음), 코드 서명과 SmartScreen, Docker 미설치 안내, 수정본의 Actions 재빌드는 확인하지 않았다. NSIS 사용자 설치 경로가 앱 데이터 폴더(`%LOCALAPPDATA%\Wikify`)와 같아 제거 후에도 `models`·`media`가 남는다. Windows에서 `pytest`는 477건 통과, 5건 실패했다. 실패는 심볼릭 링크 권한, `core.autocrlf` 줄바꿈, 경로 구분자 차이에서 온 테스트 이식성 문제로, Ubuntu CI와는 관계없다.
+
+---
+
+## 9. M6 Docker 제거 · SQLite 단독 실행과 검색 3조합 비교 (2026-12-18 KST)
+
+브랜치 `feat/T28-sqlite-standalone`. 채택/기각 기준은 실험 전에 [ADR 0006](adr/0006-sqlite-standalone-migration.md)으로 먼저 커밋했다(`dc11cf3`). macOS 27.3 arm64, Python 3.14.8, SQLite 3.53.1, numpy 2.5.5, onnxruntime 1.32.0. 세 조합 모두 같은 데모 시드(`loaddata demo`, 위키 5건 · 14섹션)를 넣고 `reindex_wiki`로 14섹션 모두 768차원 벡터를 확인했다. PG는 별도 DB `wikify_m6_eval`, ES는 `wiki_sections_m6_gms`·`wiki_sections_m6_qwen3`, SQLite는 임시 파일을 썼고 실험 뒤 모두 지웠다(기존 `llm_wiki` DB와 `wiki_sections` 19건은 그대로).
+
+### 9.1 `eval_search` 3조합 (조합마다 3회)
+
+`Gate`는 정답 8문항 중 1차 보류 관문을 통과한 수다(새 지표). 모두 막아도 Refusal은 `2/2`가 되므로 함께 본다. 임계값은 ①·② `keyword 3.5`, ③ `keyword 0.73`(§9.2), 벡터는 ① `0.77`, ②·③ `0.735`.
+
+| 조합 | 모드 | Hit@3 | Gate | Refusal | 평균 지연 (3회) |
+| --- | --- | --- | --- | --- | --- |
+| ① `PG+ES(GMS)` | `keyword` · `vector` · `hybrid` | `6/8` · `8/8` · **`8/8`** | `6/8` · `8/8` · **`8/8`** | `2/2` 모두 | `19~28` · `635~700` · **`615~651 ms`** |
+| ② `PG+ES(Qwen3)` | `keyword` · `vector` · `hybrid` | `6/8` · `8/8` · **`8/8`** | `6/8` · `6/8` · **`7/8`** | `2/2` 모두 | `20~35` · `196~347` · **`62~116 ms`** |
+| ③ `SQLite(FTS5+numpy, Qwen3)` | `keyword` · `vector` · `hybrid` | `6/8` · `8/8` · **`8/8`** | `6/8` · `6/8` · **`7/8`** | `2/2` 모두 | `3.8~5.6` · `154~185` · **`48~67 ms`** |
+
+- `vector` 평균에는 프로세스의 첫 벡터 질의(모델 로드)가 들어 있다. `hybrid`만 새 프로세스에서 따로 재면 첫 질의 / 나머지 9문항 평균이 ① `1,033~1,530` / `596~609 ms`, ② `786~1,296` / `57.9~60.0 ms`, ③ `704~776` / `40.2~40.4 ms`(각 3회)다.
+- ②·③에서 보류된 정답은 `Q07`(영어 교차 질의) 하나다. 이 14섹션 데모에서 `Q07` 벡터 점수가 ② `0.7306`, ③ `0.7292`로 `0.735`보다 낮다. §3.3(19섹션)에서는 `0.7473`으로 통과했다.
+
+### 9.2 벡터 점수 동등성과 키워드 임계값 재보정
+
+- **벡터**: 10문항과 평가 외 4문항 모두 ③ `(1+cos)/2`와 ② ES `_score`의 1위 점수 차이가 `0.0028` 이하였다(최대 `Q10`). `0.735` 기준으로 정답 `Q07`(② `0.7306` · ③ `0.7292`)과 무관 `"파이썬 딕셔너리 정렬 방법"`(② `0.7226` · ③ `0.7228`)이 두 조합에서 같은 쪽(보류)에 있어 `0.735`를 그대로 쓴다.
+- **키워드(FTS5 `-bm25`)**: 무관 질의 4건(`Q09`, `Q10`, `"오늘 서울 날씨는?"`, `"파이썬 딕셔너리 정렬 방법"`)은 키워드 결과가 0건이고, 정답 최소는 `Q06` `1.4696`이다. 사전 절차대로 중간값 `0.7348`을 내려 **`0.73`**으로 정했다. ES에서 `Q10`이 `"한국"` 형태소로 `2.2739`점을 받던 오매칭은 `unicode61`이 `"한국시리즈"`를 한 토큰으로 보므로 생기지 않는다.
+- **FTS5 IDF 바닥값**: FTS5는 IDF를 `log((N - n + 0.5) / (n + 0.5))`로 계산하고 0 이하는 `1e-6`으로 둔다. 데모처럼 섹션 절반 이상에 나오는 `"검색"`만으로 된 질의는 결과는 나오지만 키워드 점수가 0에 가깝다. 흔한 단어만으로는 관문을 넘지 못하게 하는 보수적인 방향이다(ES IDF는 `log(1 + …)`로 항상 양수).
+
+### 9.3 FTS5 토크나이저 비교 (③, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`)
+
+| 후보 | `"검색"` · `"청킹"` · `"AI"` 결과 수 | `keyword` Hit@3 / Gate | 정답 `keyword` 점수 범위 | `hybrid` Hit@3 / Gate |
+| --- | --- | --- | --- | --- |
+| (A) `trigram` | **`0` · `0` · `0`** (3글자 미만 질의 불가) | `5/8` / `6/8` | `1.48~6.56` | `8/8` / `7/8` |
+| (B) `unicode61` 원문 | `3` · `3` · `1` | **`6/8` / `6/8`** | `1.47~8.63` | `8/8` / `7/8` |
+| (C) `tokenize()` 조사 분리 + `unicode61` | `3` · `3` · `1` | **`6/8` / `6/8`** | `1.47~12.71` | `8/8` / `7/8` |
+
+데모에는 `"AI"`가 없어 `"AI 개요"` 섹션 1개를 임시로 넣고 쟀다. (A)는 기준 2(2글자 토큰)에서 탈락했다. (B)와 (C)는 10문항의 적중·관문 결과가 문항별로 같았고, (C)는 점수가 높고 `Q04`의 1위 섹션만 달랐다. 사전 규칙(같으면 코드가 짧은 쪽)에 따라 전처리와 중복 토큰 열이 필요 없는 **(B)를 채택**했다. 조사가 붙은 질의(`"검색은"`)는 `keyword` 단독 모드에서 놓칠 수 있고, 기본 `hybrid`에서는 벡터가 보완한다.
+
+### 9.4 콜드 부팅 · 유휴 RAM · 설치 의존성
+
+빌드한 PyInstaller sidecar(215 MB)로 쟀다. 콜드 부팅은 sidecar `migrate` + `runserver` → `/api/health/` `200`까지이고, ①·②는 컨테이너를 멈춘 상태에서 `docker compose up -d --wait`를 포함한다(Docker Desktop 자체 기동은 제외). 유휴 RAM은 `hybrid` 질의 1회 뒤 30초가 지난 시점의 sidecar RSS와 `docker stats` 합계다(Docker VM 오버헤드 제외).
+
+| 조합 | 콜드 부팅 (3회) | sidecar RSS (3회, 중앙값) | PG · ES 컨테이너 | 유휴 합계 | 설치 의존성 |
+| --- | --- | --- | --- | --- | --- |
+| ① `PG+ES(GMS)` | `14.6 · 14.6 · 14.8 s` (컨테이너 `10.9~11.0 s`) | `175~282` (`221`) MiB | `~21` · `~1,010` MiB | **`~1,252 MiB`** | Docker Desktop, `postgres:16-alpine` 426 MB, `llm-wiki-es-nori` 1.37 GB |
+| ② `PG+ES(Qwen3)` | `14.6 · 14.6 · 14.6 s` (컨테이너 `10.9 s`) | `631~829` (`671`) MiB | `~21` · `~1,009` MiB | **`~1,701 MiB`** | ① + Qwen3 모델 613 MB |
+| ③ `SQLite(FTS5+numpy, Qwen3)` | **`3.6 · 3.9 · 4.1 s`** | `684~753` (`701`) MiB | 없음 | **`~701 MiB` (② 대비 41%)** | 없음 (첫 실행에 Qwen3 모델 613 MB) |
+
+sidecar RSS 대부분은 Qwen3 ONNX 모델이다. `Wikify.app`은 Tauri 보고 기준 227.47 MiB이고 compose 파일이 번들에서 빠졌다.
+
+### 9.5 동시 쓰기 경합
+
+- **테스트**: 동시 저장 2건(`test_concurrent_puts_with_same_base_save_one_and_conflict_the_other`), 같은 입력 동시 Job 시작, 같은 이름 동시 스키마 생성을 20회 반복해 **20/20 통과, `database is locked` 0건**.
+- **판별력**: 설정에서 `transaction_mode="IMMEDIATE"`만 빼고 돌리면 동시 저장은 `[200, 500]`(쓰기 승격 실패), 스키마 생성은 개정 번호 중복으로 실패했다. Job 테스트는 잠금 없이도 통과한다. `start_job_once`의 첫 문장이 UPDATE라 그 시점에 쓰기 잠금을 잡기 때문이다. `IMMEDIATE`는 문장 순서와 상관없이 이를 보장한다.
+- **실번들**: 실행 중인 앱 API에 같은 `base_version_no=1`로 `PUT` 2건을 동시에 보내 `409` 1건·`200` 1건, `current_version_no=2`를 확인했다.
+- **전체 테스트**: 최종 커밋에서 SQLite 기본 `490 passed`, `DB=postgres` `490 passed`(CI 매트릭스).
+
+### 9.6 실번들 · Docker 없는 실행 · 오프라인 검색 · 온라인 답변
+
+Docker Desktop을 종료해 `docker info`가 실패하고 `PATH=/usr/bin:/bin`에 `docker`가 없는 상태에서 빌드한 `Wikify.app`을 실행했다.
+
+| 단계 | 실측 확인 |
+| --- | --- |
+| 번들 | 데스크톱 실행 파일에서 `docker` 문자열 0건. 리소스는 `.env.example`, `icon.icns`, `wikify-backend`만 있다. |
+| 기동 | 앱 실행부터 `/api/health/` `200`까지 4.7초(새 DB `migrate` 포함), 토큰 없으면 `401`. sidecar 환경은 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `SQLITE_PATH=<앱 데이터>/wikify.sqlite3`, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`, `RAG_SCORE_THRESHOLD_VECTOR=0.77`(`api`). |
+| 시드 · 경합 · 보류 | 번들 sidecar 명령으로 `loaddata demo` 65개 객체와 `reindex_wiki` 5건. §9.5 `PUT` 경합 확인. 무관 질문은 `200` 보류. |
+| 종료 | `SIGTERM` 뒤 `wikify-desktop` · `wikify-backend` 각 0건. |
+| 오프라인 검색 | 앱 안의 sidecar를 `sandbox-exec '(deny network*)'`로 실행하자 외부 HTTP가 `ConnectError`로 막혔다. 그 상태에서 로컬 Qwen3 `hybrid`가 10문항을 모두 검색해 정답 8문항 중 7건이 관문을 통과하고 무관 2건은 보류됐다(§9.1과 같음). |
+| 온라인 답변 | 같은 sidecar를 Tauri와 같은 환경 변수(`EMBEDDING_BACKEND=local`, 임계값, LLM 키)로 띄워 `POST /api/chat/`. `"청킹 권장 크기와 겹침 크기는 얼마인가요?"` → `200`, 2,021 ms, "500토큰 … 50토큰" 답변과 `권장 설정` 출처 1건. `Q07`과 무관 질문은 보류. |
+
+**Windows 11 실기기** — Windows 11 Pro 10.0.26300에서 설치본을 화면 조작으로 검증했다. Docker Desktop은 설치돼 있었지만 꺼진 상태였다. `5bec879` 빌드([CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649))의 `Wikify_0.1.0_x64-setup.exe`로 아래 항목을 확인한 뒤 `06a0023` 빌드([CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50226621518), `publish_release=false`)로 덮어 설치했다. 두 설치 파일 모두 SHA-256이 `SHA256SUMS-Windows.txt`와 일치했다.
+
+| 단계 | 실측 확인 |
+| --- | --- |
+| 기동 · DB 파일 | 첫 실행 안내 화면까지 약 7초. `wikify.sqlite3`와 `search.sqlite3`는 모두 WAL 모드. 사이드카는 `127.0.0.1`에만 열렸고 Docker·PostgreSQL·Elasticsearch 프로세스 0건. |
+| `로컬 Qwen3` 전환 | 설정 화면의 `임베딩 방식` 선택 상자를 화면 조작으로 바꿨다(§8.3에서는 확인하지 못한 항목). 모델(613,527,539 B)과 토크나이저(11,423,705 B)를 약 22초에 내려받았고 재시작 뒤에도 설정이 유지됐다. |
+| 시드 · 로컬 검색 | `loaddata demo` 65개 객체, `reindex_wiki` 5건·실패 0건, 종료 코드 0. 키 없이 무관한 질문 2개는 보류됐고 청킹 질문은 보류되지 않았다. |
+| 키 전달 · 온라인 답변 | 설정 화면에 키를 입력한 뒤 `500토큰`·`50토큰`이 든 답변과 출처 1건이 4.7초에 나왔다. `sidecar.log`의 키 패턴 0건. |
+| 쓰기 · 동시 쓰기 | 텍스트 원문 2건의 수집과 컴파일 성공. 48초 걸린 컴파일 중에 보낸 질문 2건과 `BM25` 문서 편집 저장이 모두 성공했고 `database is locked` 0건. |
+| 종료 · 재기동 | 창을 닫으면 0.6초, 강제 종료하면 38 ms 안에 사이드카가 끝났다. 재기동 뒤 문서 13개와 설정이 유지됐다. |
+| 새 색인 첫 동시 연결 | 번들 sidecar의 `shell`로 새 색인 파일에 두 연결을 동시에 여는 시도 200회. `5bec879` 빌드는 181회 `database is locked`, `e96fd66` 수정이 든 `06a0023` 빌드는 0회(같은 PC, 같은 스크립트). |
+| 덮어 설치 | 데이터를 지우지 않고 `06a0023`으로 덮어 설치한 뒤 두 DB 파일의 크기와 해시가 그대로였고, 앱은 문서 13개를 그대로 보여 주며 떴다. |
+
+**미확인·대체 범위** — macOS에서는 Keychain에 임시 키를 쓰는 단계가 자동 승인 정책에 막혀, 앱 설정(Keychain) → sidecar 환경 변수로 키가 넘어가는 경로를 다시 확인하지 않았다(코드 변경 없음, M4·M5에서 확인). 온라인 답변은 같은 번들 sidecar에 키를 환경 변수로 넘겨 확인했다. Windows에서는 설정 화면에 넣은 키로 답변이 나오는 것을 확인했다(위 표). Docker가 아예 설치되지 않은 PC와 Linux 실기기 실행은 확인하지 않았다. 대신 세 OS 번들의 SQLite·FTS5 동작은 CD 스모크 단계(`migrate` → `loaddata demo` → `reindex_wiki`)로 확인했다. [CD 실행](https://github.com/3-Way-Merge/wikify/actions/runs/50112488649)(`publish_release=false`)에서 macOS·Windows·Linux 모두 `Installed 65 object(s)`, `재색인 5건, 실패 0건`이었고 릴리스 게시는 건너뛰었다. 검증 중 앱 데이터 폴더의 기존 `sidecar.log`(812 B)는 앱이 실행될 때마다 비우고 새로 쓰므로 이번 실행 로그로 바뀌었다. 검증에 쓴 SQLite 파일은 지웠다.
+
+### 9.7 ADR 0006 기준 판정
+
+| 기준 | 결과 |
+| --- | --- |
+| 1. 품질 (`hybrid`) | Hit@3 ③ `8/8` = ②, Refusal `2/2`, Gate ③ `7/8` = ② **충족** |
+| 2. 2글자 토큰 | `"검색"` 3건, `"AI"` 1건 **충족** (`trigram` 0건) |
+| 3. 벡터 점수 동등성 | 최대 차이 `0.0028` ≤ `0.005`, `Q07`·딕셔너리 질의 같은 쪽 **충족** |
+| 4. 지연 | `hybrid` ③ `48~67 ms` ≤ ② `62~116 ms` + 20 ms **충족** |
+| 5. 운영 | Docker 정지·PATH 제외 기동, 오프라인 검색, 온라인 답변 통과. 콜드 부팅 `3.9 s` ≤ `14.6 s`, RAM 41% ≤ 50%, Docker 불필요 **충족** |
+| 6. 무결성 | SQLite·PG 각 `490 passed`, 경합 20/20, `database is locked` 0건 **충족** |

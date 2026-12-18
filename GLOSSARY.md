@@ -2,7 +2,7 @@
 
 개인 원문을 출처가 달린 개념별 위키로 컴파일하고 갱신하는 서비스의 도메인 용어입니다. 필드명·엔드포인트·상태값은 [docs/SPEC.md](docs/SPEC.md)와 [docs/DB_SPEC.md](docs/DB_SPEC.md)가 기준입니다.
 
-- **로컬 단독 실행 (Local-first)**: 개인 원문 수집·저장·컴파일·Dreaming·검색을 사용자 PC 한 대(PostgreSQL + Elasticsearch 2컨테이너, localhost Django/Vue)에서 실행합니다. Markdown 파일이 아니라 PostgreSQL이 단일 진실 공급원입니다.
+- **로컬 단독 실행 (Local-first)**: 개인 원문 수집·저장·컴파일·Dreaming·검색을 사용자 PC 한 대(SQLite 파일 + SQLite FTS5 검색 색인, localhost Django/Vue, Docker 불필요)에서 실행합니다. Markdown 파일이 아니라 SQLite DB가 단일 진실 공급원입니다(비교·개발용으로 Docker PostgreSQL·Elasticsearch도 지원).
 - **LLM Compile**: 수집된 `SourceVersion` 청크를 `WikiSchema` 규칙대로 개념별 위키로 컴파일하고, 문장별 인용을 코드로 검증하는 1차 정제 단계입니다.
 - **Dreaming**: 새로 유입된 미처리 `SourceVersion`의 변경 청크만 검색된 후보 위키와 대조해, 안전한 추가(`add`)는 자동 반영하고 충돌(`replace`)·삭제(`delete`)·직접 편집 문서는 `Proposal`로 격리하는 증분 갱신 단계입니다.
 - **Compaction (문서 다듬기·재구성)**: 패치가 누적되거나 문서가 길어졌을 때 현재 위키에 연결된 `SourceChunk`만을 근거로 문서를 다시 통합하고, Diff 검수 승인을 거쳐 새 버전으로 만드는 2차 재구성 단계입니다.

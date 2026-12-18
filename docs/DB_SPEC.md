@@ -1,6 +1,6 @@
 # DB 명세서 (`docs/DB_SPEC.md`)
 
-단일 진실 공급원(SoT)인 PostgreSQL 16의 **총 11개 테이블** 명세입니다.
+단일 진실 공급원(SoT)의 **총 11개 테이블** 명세입니다. 기본 SoT는 **SQLite 3**(WAL, `DB=sqlite`, 파일 하나)이고 비교·개발용으로 **PostgreSQL 16**(`DB=postgres`)을 씁니다. 같은 Django 모델·마이그레이션을 쓰며 타입은 PostgreSQL 기준으로 적습니다(SQLite는 `UUID`를 `char(32)`, `TIMESTAMPTZ`를 ISO 8601 UTC 문자열, `JSONB`를 JSON 텍스트로 저장).
 - `collector` (`backend/collector/models.py`): `topic`, `source_document`, `source_version`, `source_chunk` (1~4)
 - `wiki` (`backend/wiki/models.py`): `wiki_schema`, `wiki_page`, `wiki_version`, `wiki_citation`, `proposal`, `job` (5~10)
 - `search_rag` (`backend/search_rag/models.py`): `chat_log` (11)
@@ -9,7 +9,8 @@
 - **PK**: 전 테이블 `UUID`
 - **시간**: 전 테이블 `TIMESTAMPTZ` (UTC 저장/전송, 프론트엔드만 KST 변환)
 - **불변 테이블**: `source_version`, `wiki_version`, `wiki_citation`은 `UPDATE` 금지(변경 시 항상 새 `version_no` 추가)
-- **Elasticsearch 별도 관리**: 최신 `wiki_page` 소제목(H2/H3) 단위 Nori + 768차원 `dense_vector` 색인은 PG에서 언제든 재구축 가능한 파생 저장소입니다(`docs/SPEC.md` §3).
+- **쓰기 잠금**: PostgreSQL은 행 잠금(`select_for_update`)과 `pg_advisory_xact_lock`, SQLite는 모든 쓰기 트랜잭션을 `BEGIN IMMEDIATE`로 시작해 DB 쓰기 잠금으로 직렬화합니다(SQLite는 `select_for_update`를 무시하므로 이것이 `409` 동시 편집 보호와 Job 중복 방지를 맡습니다).
+- **검색 색인 별도 관리**: 최신 `wiki_page` 소제목(H2/H3) 단위 색인(SQLite `search.sqlite3` FTS5 + 768차원 float32 BLOB 기본, 또는 ES Nori + `dense_vector`)은 SoT에서 언제든 재구축 가능한 파생 저장소입니다(`docs/SPEC.md` §3).
 
 ---
 
@@ -112,7 +113,7 @@
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | NO | PK | 비동기 작업 ID (`job_id`) |
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `compact`, `reindex`, `topic` |
-| `input_hash` | `VARCHAR(64)` | NO | - | 중복 실행 방지 키 (`advisory_xact_lock`) |
+| `input_hash` | `VARCHAR(64)` | NO | - | 중복 실행 방지 키 (PG `advisory_xact_lock`, SQLite `BEGIN IMMEDIATE`) |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
 | `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id` 등) |
 | `error_message` | `TEXT` | YES | - | `<CODE>: <default_detail>` 형식 (**자격정보 금지**) |
