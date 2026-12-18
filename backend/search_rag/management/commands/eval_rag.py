@@ -101,6 +101,7 @@ class Recorder:
         self.search_ms = 0.0
         self.evidence: list[dict] = []
         self.insufficient: bool | None = None
+        self.drilldown_insufficient: bool | None = None
 
     def invoke(self, messages, schema):
         # 상한을 넘는 호출은 공급자에 보내기 전에 멈춘다
@@ -114,6 +115,8 @@ class Recorder:
         result = self._invoke(messages, schema)
         if schema is chatbot.LlmRewrite:
             self.query = result.query
+        if schema is chatbot.LlmDrilldownAnswer:
+            self.drilldown_insufficient = result.insufficient
         return result
 
     def search(self, query, **kwargs):
@@ -374,7 +377,6 @@ class Command(BaseCommand):
         doc_of, gold_doc = (
             (self.source_of, q.get("gold_source")) if bronze else (self.slug_of, q.get("gold_slug"))
         )
-        vectors = [h["vector_score"] for h in rec.hits[:3] if h.get("vector_score") is not None]
         row = {
             "id": q["id"],
             "category": q["category"],
@@ -397,11 +399,13 @@ class Command(BaseCommand):
             if "conflict_terms" in q
             else None,
             "insufficient": rec.insufficient,
+            # 드릴다운 LLM이 답했는데 보류면 인용 재검증 실패다
+            "drilldown_insufficient": rec.drilldown_insufficient,
             "llm_calls": dict(rec.calls),
             "tokens": rec.tokens,
             "search_ms": round(rec.search_ms, 1),
             "total_ms": round(total_ms, 1),
-            "top_vector": max(vectors) if vectors else None,
+            "top_vector": rec.hits[0].get("vector_score") if rec.hits else None,
         }
         self.runs.setdefault(run, []).append(row)
         self.stdout.write(
