@@ -1,9 +1,9 @@
 """RAG 품질 평가 커맨드 (ADR 0007 §3~§6).
 
-실험 ①: 기준선 → `+aliases/적응형 RRF` → `+history Rewrite` → `+2단 드릴다운` 4단계(A~H 48문항)와
-단계 1의 검색 전용 분해(`별칭만`·`가중치만`). 실험 ②: `Gold` · `Bronze` · `Gold+드릴다운`
-(`history`가 없는 A~D·G·H·I 44문항). 단계 전환은 제품 코드의 플래그 없이 이 커맨드 안에서
-`chatbot._rrf_weights`·`chatbot._drilldown`을 바꿔 끼우고 `history`를 비워서만 한다.
+실험 ①: 기준선 → `+history Rewrite` → `+2단 드릴다운` 3단계(A~H 48문항). 실험 ②: `Gold` ·
+`Bronze` · `Gold+드릴다운`(`history`가 없는 A~D·G·H·I 44문항). 단계 전환은 제품 코드의 플래그
+없이 이 커맨드 안에서 `chatbot._drilldown`을 바꿔 끼우고 `history`를 비워서만 한다.
+기각된 단계 1(별칭 색인·적응형 RRF 가중치)은 커밋 `e242469`의 이 커맨드로 쟀다(ADR 0007 §9).
 채점은 모두 문자열 대조이고 LLM 채점은 없다.
 """
 
@@ -33,15 +33,12 @@ MODE = "hybrid"
 # 숫자 사이 쉼표만 뺀다(`1,740` = `1740`). 그 밖의 정규화는 하지 않는다(실측 전 고정)
 DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
 ANSWER_SCHEMAS = ("LlmChatAnswer", "LlmDrilldownAnswer")
-# (이름, 색인, 적응형 RRF 가중치, history, 드릴다운)
+# (이름, history, 드릴다운)
 STAGES = [
-    ("0 기준선", "noalias", False, False, False),
-    ("1 +aliases/RRF", "alias", True, False, False),
-    ("2 +history", "alias", True, True, False),
-    ("3 +drilldown", "alias", True, True, True),
+    ("0 기준선", False, False),
+    ("2 +history", True, False),
+    ("3 +drilldown", True, True),
 ]
-# 검색 전용 분해: (이름, 색인, 적응형 RRF 가중치)
-SEARCH_ONLY = [("별칭만", "alias", False), ("가중치만", "noalias", True)]
 
 
 def _has(text: str, term: str) -> bool:
@@ -134,9 +131,7 @@ class Recorder:
 
 def _bronze_answer(question: str) -> tuple[str, list[dict]]:
     """원문 청크 색인으로 Gold와 같은 1차 관문·답변·인용 경로를 탄다."""
-    hits = contracts.search_wiki(
-        question, top_k=chatbot.TOP_K, mode=MODE, rrf_weights=chatbot._rrf_weights(question)
-    )
+    hits = contracts.search_wiki(question, top_k=chatbot.TOP_K, mode=MODE)
     evidence, total = [], 0
     for hit in hits:
         total += len(hit["content"])
@@ -193,7 +188,7 @@ def _summary(rows: list[dict]) -> dict[str, Any]:
 
 
 class Command(BaseCommand):
-    help = "ADR 0007 실험 ①(4단계·검색 전용 분해)과 실험 ②(Gold·Bronze·Gold+드릴다운)를 채점한다."
+    help = "ADR 0007 실험 ①(3단계)과 실험 ②(Gold·Bronze·Gold+드릴다운)를 채점한다."
 
     def add_arguments(self, parser):
         parser.add_argument("--out", help="결과 JSON 경로")
@@ -228,7 +223,6 @@ class Command(BaseCommand):
         exp2 = [q for q in questions if "history" not in q and q["category"] in "ABCDGHI"]
 
         self.runs: dict[str, list[dict]] = {}
-        self.search_only: dict[str, list[dict]] = {}
         self.rec = Recorder(
             options["max_llm_calls"],
             chatbot.llm.invoke_structured,
@@ -253,15 +247,6 @@ class Command(BaseCommand):
         result = {
             "llm_calls": self.rec.total,
             "stopped": stopped,
-            "search_only": {
-                name: {
-                    "hit3": _ratio(rows, "hit3"),
-                    "gate": _ratio(rows, "gate"),
-                    "hit3_by_category": {c: _ratio(rows, "hit3", c) for c in "ABCDEFGH"},
-                    "questions": rows,
-                }
-                for name, rows in self.search_only.items()
-            },
             "runs": {
                 name: {"summary": _summary(rows), "questions": rows}
                 for name, rows in self.runs.items()
@@ -274,14 +259,13 @@ class Command(BaseCommand):
             )
 
     def _build_indexes(self, tmp: Path) -> dict[str, Path]:
-        """별칭 있는 위키·별칭 없는 위키·Bronze(원문 청크) 색인을 임시 폴더에 따로 만든다."""
+        """위키(Gold)·원문 청크(Bronze) 색인을 임시 폴더에 따로 만든다."""
         gold = contracts._all_sections()
         bronze = [
             {
                 "wiki_page_id": str(chunk.source_version.document_id),
                 "version_id": str(chunk.source_version_id),
                 "page_title": chunk.source_version.document.title,
-                "aliases": [],
                 "section_title": chunk.locator,
                 "content": chunk.body_text,
                 "citations": [
@@ -295,11 +279,7 @@ class Command(BaseCommand):
             }
             for chunk in SourceChunk.objects.select_related("source_version__document")
         ]
-        sets = {
-            "alias": gold,
-            "noalias": [{**s, "aliases": []} for s in gold],
-            "bronze": bronze,
-        }
+        sets = {"gold": gold, "bronze": bronze}
         paths = {}
         for name, sections in sets.items():
             paths[name] = tmp / f"{name}.sqlite3"
@@ -311,51 +291,27 @@ class Command(BaseCommand):
                     sqlite_index.index_sections(page_id, page_sections)
         return paths
 
-    def _stage(self, stack: ExitStack, index: str, weights: bool, drilldown: bool) -> None:
-        stack.enter_context(override_settings(SEARCH_SQLITE_PATH=self.paths[index]))
-        if not weights:
-            stack.enter_context(patch.object(chatbot, "_rrf_weights", return_value=(1.0, 1.0)))
+    def _stage(self, stack: ExitStack, drilldown: bool) -> None:
+        stack.enter_context(override_settings(SEARCH_SQLITE_PATH=self.paths["gold"]))
         if not drilldown:
             stack.enter_context(
                 patch.object(chatbot, "_drilldown", return_value=(chatbot.HOLD_ANSWER, []))
             )
 
     def _experiment_1(self, questions: list[dict]) -> None:
-        for name, index, weights in SEARCH_ONLY:
-            rows = self.search_only.setdefault(name, [])
+        for name, history, drilldown in STAGES:
             with ExitStack() as stack:
-                self._stage(stack, index, weights, drilldown=True)
-                for q in questions:
-                    hits = contracts.search_wiki(
-                        q["question"],
-                        top_k=chatbot.TOP_K,
-                        mode=MODE,
-                        rrf_weights=chatbot._rrf_weights(q["question"]),
-                    )
-                    row = {
-                        "id": q["id"],
-                        "category": q["category"],
-                        "hit3": hit_at_3(hits, self.slug_of, q["gold_slug"], q["gold_terms"])
-                        if "gold_terms" in q
-                        else None,
-                        "gate": chatbot._passes_score_gate(hits),
-                    }
-                    rows.append(row)
-                    self.stdout.write(f"{name:16s} {q['id']} hit3={row['hit3']} gate={row['gate']}")
-        for name, index, weights, history, drilldown in STAGES:
-            with ExitStack() as stack:
-                self._stage(stack, index, weights, drilldown)
+                self._stage(stack, drilldown)
                 for q in questions:
                     self._ask(name, q, q.get("history", []) if history else [])
 
     def _experiment_2(self, questions: list[dict]) -> None:
         # history가 없는 문항은 단계 2·3과 설정이 같으므로 그 행을 다시 쓰고 I 문항만 새로 돈다
-        for name, stage in (("Gold", STAGES[2]), ("Gold+drilldown", STAGES[3])):
-            done = {r["id"]: r for r in self.runs[stage[0]]}
+        for name, (stage, _, drilldown) in (("Gold", STAGES[1]), ("Gold+drilldown", STAGES[2])):
+            done = {r["id"]: r for r in self.runs[stage]}
             self.runs[name] = [done[q["id"]] for q in questions if q["id"] in done]
-            _, index, weights, _, drilldown = stage
             with ExitStack() as stack:
-                self._stage(stack, index, weights, drilldown)
+                self._stage(stack, drilldown)
                 for q in questions:
                     if q["id"] not in done:
                         self._ask(name, q, [])
@@ -416,11 +372,6 @@ class Command(BaseCommand):
 
     def _print_summary(self, result: dict) -> None:
         self.stdout.write(f"\n=== SUMMARY (LLM 호출 {result['llm_calls']}회) ===")
-        for name, stats in result["search_only"].items():
-            self.stdout.write(
-                f"  {name:16s} 검색 전용 Hit@3={stats['hit3']} Gate={stats['gate']}"
-                f" | {stats['hit3_by_category']}"
-            )
         for name, run in result["runs"].items():
             s = run["summary"]
             self.stdout.write(

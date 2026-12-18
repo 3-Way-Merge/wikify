@@ -118,13 +118,7 @@ class Command(BaseCommand):
             for item in EVAL_SET:
                 t0 = time.monotonic()
                 try:
-                    # 챗봇과 같은 가중치로 hybrid 회귀를 본다
-                    weights = (
-                        chatbot._rrf_weights(item["question"]) if mode == "hybrid" else (1.0, 1.0)
-                    )
-                    hits = contracts.search_wiki(
-                        item["question"], top_k=3, mode=mode, rrf_weights=weights
-                    )
+                    hits = contracts.search_wiki(item["question"], top_k=3, mode=mode)
                 except ServiceUnavailable as exc:
                     self.stdout.write(self.style.WARNING(f"  [{mode}] skipped ({exc})"))
                     summary[mode] = {"skipped": True}

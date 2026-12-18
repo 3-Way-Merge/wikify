@@ -20,7 +20,7 @@ from wiki.errors import CitationVerificationFailed
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.services import run_dreaming, save_user_edit
 from wiki.tests.test_dreaming import PAGE_IDS, _add_source
-from wiki.versions import citations_of, create_version, current_version
+from wiki.versions import current_version
 
 RAG_ID = "00000006-0000-4000-8000-000000000001"
 HYBRID_ID = "00000006-0000-4000-8000-000000000004"
@@ -144,7 +144,6 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
-        aliases=[],
     )
     valid_page = LlmPage(
         title=page.title,
@@ -159,7 +158,6 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
             )
         ],
         category=None,
-        aliases=[],
     )
 
     calls = []
@@ -204,7 +202,6 @@ def test_compact_rejects_link_flattening_that_creates_unverified_marker(
             )
         ],
         category=None,
-        aliases=[],
     )
     before_count = Proposal.objects.count()
     monkeypatch.setattr(llm, "invoke_structured", lambda m, s: LlmCompileResult(pages=[flattened]))
@@ -277,24 +274,3 @@ def test_dreaming_auto_triggers_compaction_proposal_when_threshold_reached(
     assert proposal.status == Proposal.Status.PENDING
     assert proposal.base_version.version_no == 2
     assert not needs_compaction(hybrid)
-
-
-def test_accepted_compaction_keeps_previous_aliases(api):
-    page = WikiPage.objects.get(pk=RAG_ID)
-    v1 = current_version(page)
-    create_version(
-        page,
-        schema_id=v1.schema_id,
-        body_md=v1.body_md,
-        sentences=v1.sentences_json,
-        citations=sorted(citations_of(v1)),
-        metadata={**v1.metadata_json, "aliases": ["검색 증강 생성", "Retrieval"]},
-        change_summary="별칭 추가",
-        author_type=WikiVersion.AuthorType.LLM,
-    )
-
-    proposal = Proposal.objects.get(pk=compact_page(RAG_ID)["proposal_id"])
-    api.post(f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json")
-
-    page.refresh_from_db()
-    assert current_version(page).metadata_json["aliases"] == ["검색 증강 생성", "Retrieval"]

@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
@@ -27,18 +27,7 @@ class CompileOutput(BaseModel):
     body_md: str
     sentences: list[CompiledSentence]
     category: str | None = None
-    aliases: list[str] = []
     metadata: dict[str, Any] = {}
-
-    @field_validator("aliases")
-    @classmethod
-    def _clean_aliases(cls, aliases: list[str]) -> list[str]:
-        """검증되지 않은 LLM 글이라 문서를 실패시키지 않고 걸러 낸다."""
-        cleaned = []
-        for alias in (a.strip() for a in aliases):
-            if alias and len(alias) <= 40 and alias not in cleaned:
-                cleaned.append(alias)
-        return cleaned[:5]
 
 
 # LLM에 넘기는 느슨한 스키마: 제약을 빼야 한 문서의 위반이 응답 전체를 실패시키지 않고,
@@ -62,9 +51,6 @@ class LlmPage(BaseModel):
     body_md: str
     sentences: list[LlmSentence]
     category: str | None
-    aliases: list[str] = Field(
-        description="이 문서를 가리키는 한영 약어·다른 표기 3~5개. 제목과 같은 말은 넣지 않는다."
-    )
 
 
 class LlmCompileResult(BaseModel):

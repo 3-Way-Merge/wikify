@@ -204,9 +204,6 @@ def compact_page(page_id, schema_id=None) -> dict:
                 "chunks_used": len(chunk_texts),
                 "unchanged": True,
             }
-        # 별칭은 Compaction LLM 출력이 아니라 앞 버전 것을 잇는다
-        if aliases := (latest.metadata_json or {}).get("aliases"):
-            metadata["aliases"] = aliases
         # 같은 문서에 대기 중인 이전 compaction 제안이 있으면 최신 재구성으로 대체한다
         Proposal.objects.filter(
             wiki_page=locked,

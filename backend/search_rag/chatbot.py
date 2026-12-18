@@ -24,9 +24,6 @@ TOP_K = 5
 # 위키 본문 규칙과 달리 [1][2]처럼 붙은 마커도 하나씩 잡는다
 MARKER = re.compile(r"\[(\d+)\]")
 FIRST_SENTENCE = re.compile(r".+?[.!?。](?=\s|$)", re.S)
-# 숫자, 백틱, `_`·`.`·`-`로 이어진 영문·숫자 식별자, camelCase (ADR 0007 §5)
-CODE_LIKE = re.compile(r"\d|`|[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)+|[a-z][A-Z]")
-HANGUL = re.compile(r"[가-힣]")
 
 SYSTEM = """너는 사용자의 개인 위키만 근거로 질문에 답한다.
 - 아래 번호가 붙은 근거 섹션에 적힌 내용으로만 한국어로 답한다. 일반 상식이나 추측을 더하지 않는다.
@@ -80,9 +77,7 @@ def answer_question(
     """
     started = time.monotonic()
     query = _rewrite(question, history)
-    hits = contracts.search_wiki(
-        query, top_k=TOP_K, mode=retrieval_mode, rrf_weights=_rrf_weights(query)
-    )
+    hits = contracts.search_wiki(query, top_k=TOP_K, mode=retrieval_mode)
     # 출처가 없는 섹션은 [n]이 인용으로 이어질 수 없으므로 근거 번호를 주지 않는다
     evidence = [hit for hit in hits if hit["citations"]]
     answer, citations = HOLD_ANSWER, []
@@ -115,15 +110,6 @@ def _rewrite(question: str, history: list[dict]) -> str:
         ("human", f"## 앞 대화\n{turns}\n\n## 마지막 질문\n{question}"),
     ]
     return llm.invoke_structured(messages, LlmRewrite).query.strip() or question
-
-
-def _rrf_weights(query: str) -> tuple[float, float]:
-    """질의 모양으로 `hybrid` RRF의 `(키워드, 벡터)` 가중치를 고른다(ADR 0007 §5, 실험 전 고정)."""
-    if CODE_LIKE.search(query):
-        return (2.0, 1.0)
-    if not HANGUL.search(query) or len(query.split()) >= 5:
-        return (1.0, 2.0)
-    return (1.0, 1.0)
 
 
 def _passes_score_gate(hits: list[dict]) -> bool:

@@ -164,8 +164,7 @@ def index_sections(
         doc = {
             "wiki_page_id": section["wiki_page_id"],
             "version_id": section["version_id"],
-            # 별칭은 키워드 제목 칸에만 넣는다. 임베딩 입력과 content에는 넣지 않는다
-            "page_title": " ".join([section["page_title"], *section["aliases"]]),
+            "page_title": section["page_title"],
             "section_title": section["section_title"],
             "content": section["content"],
             "citations": section["citations"],
@@ -243,13 +242,8 @@ def rrf_fuse(
     knn_hits: list[dict[str, Any]],
     *,
     top_k: int,
-    weights: tuple[float, float] = (1.0, 1.0),
 ) -> list[dict[str, Any]]:
-    """ES Basic 라이선스 호환 Python-side RRF(Reciprocal Rank Fusion) 결합.
-
-    `weights`는 `(키워드, 벡터)`이고 점수는 `w_kw / (60 + rank_kw) + w_vec / (60 + rank_vec)`.
-    """
-    w_kw, w_vec = weights
+    """ES Basic 라이선스 호환 Python-side RRF(Reciprocal Rank Fusion) 결합."""
     by_id: dict[str, dict[str, Any]] = {}
     rrf_scores: dict[str, float] = {}
     kw_scores: dict[str, float] = {}
@@ -258,13 +252,13 @@ def rrf_fuse(
     for rank, hit in enumerate(bm25_hits, start=1):
         doc_id = str(hit["_id"])
         by_id[doc_id] = hit["_source"]
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + w_kw / (RRF_K + rank)
+        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank)
         kw_scores[doc_id] = float(hit["_score"])
 
     for rank, hit in enumerate(knn_hits, start=1):
         doc_id = str(hit["_id"])
         by_id.setdefault(doc_id, hit["_source"])
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + w_vec / (RRF_K + rank)
+        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank)
         vec_scores[doc_id] = float(hit["_score"])
 
     ordered = sorted(
@@ -287,7 +281,6 @@ def search_sections(
     query: str,
     top_k: int = 5,
     mode: str = "hybrid",
-    rrf_weights: tuple[float, float] = (1.0, 1.0),
     *,
     client: Elasticsearch | None = None,
     index_name: str | None = None,
@@ -344,4 +337,4 @@ def search_sections(
             for h in bm25_hits[:top_k]
         ]
     knn_hits = _knn_search(es, name, query_vector, pool)
-    return rrf_fuse(bm25_hits, knn_hits, top_k=top_k, weights=rrf_weights)
+    return rrf_fuse(bm25_hits, knn_hits, top_k=top_k)

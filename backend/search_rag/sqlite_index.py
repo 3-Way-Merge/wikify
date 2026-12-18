@@ -78,8 +78,7 @@ def index_sections(page_id: str, sections: list[dict[str, Any]]) -> int:
                     s["version_id"],
                     json.dumps(s["citations"], ensure_ascii=False),
                     blob,
-                    # 별칭은 키워드 제목 칸에만 넣는다. content에 넣으면 검증 안 된 글이 근거가 된다
-                    " ".join([s["page_title"], *s["aliases"]]),
+                    s["page_title"],
                     s["section_title"],
                     s["content"],
                 )
@@ -148,12 +147,7 @@ def _formatted(hits: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
     ]
 
 
-def search_sections(
-    query: str,
-    top_k: int = 5,
-    mode: str = "hybrid",
-    rrf_weights: tuple[float, float] = (1.0, 1.0),
-) -> list[dict[str, Any]]:
+def search_sections(query: str, top_k: int = 5, mode: str = "hybrid") -> list[dict[str, Any]]:
     """`keyword` FTS5 BM25 · `vector` numpy 코사인 · `hybrid` RRF. ES 검색과 같은 hit 계약."""
     if not query.strip() or top_k <= 0:
         return []
@@ -170,5 +164,4 @@ def search_sections(
         if query_vector is None:
             logger.warning("Hybrid search fell back to keyword because embeddings are unavailable")
             return _formatted(bm25_hits[:top_k], "keyword")
-        knn_hits = _knn_search(conn, query_vector, pool)
-        return es_client.rrf_fuse(bm25_hits, knn_hits, top_k=top_k, weights=rrf_weights)
+        return es_client.rrf_fuse(bm25_hits, _knn_search(conn, query_vector, pool), top_k=top_k)
