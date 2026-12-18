@@ -1,119 +1,126 @@
 [
-  {"id": "A01", "category": "A", "question": "주 데이터베이스의 복구 시간 목표는 얼마인가요?", "expected": "answer", "gold_source": "03-initial-backup.md", "answer_terms": ["2시간 25분"]},
-  {"id": "A02", "category": "A", "question": "비상 대기 당번은 언제 교대하나요?", "expected": "answer", "gold_source": "05-initial-duty.md", "answer_terms": ["화요일", "10시 30분"]},
-  {"id": "A03", "category": "A", "question": "데이터베이스 스키마 변경은 무슨 요일에 할 수 있나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "answer_terms": ["화요일", "목요일"]},
-  {"id": "A04", "category": "A", "question": "전송 계층 보안 인증서 자동 갱신은 만료 며칠 전에 시작하나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "answer_terms": ["21일"]},
-  {"id": "A05", "category": "A", "question": "애플리케이션 로그는 며칠 동안 보관하나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "answer_terms": ["46일"]},
-  {"id": "A06", "category": "A", "question": "캐시 적중률 목표는 몇 퍼센트인가요?", "expected": "answer", "gold_source": "09-initial-cache.md", "answer_terms": ["94%"]},
+  {"id": "A01", "category": "A", "question": "주 데이터베이스의 복구 시간 목표는 얼마인가요?", "expected": "answer", "gold_source": "03-initial-backup.md", "gold_slug": "recovery-time-objective", "gold_terms": ["2시간 25분"], "answer_terms": ["2시간 25분"]},
+  {"id": "A02", "category": "A", "question": "비상 대기 당번은 언제 교대하나요?", "expected": "answer", "gold_source": "05-initial-duty.md", "gold_slug": "on-call-duty-rotation", "gold_terms": ["화요일", "10시 30분"], "answer_terms": ["화요일", "10시 30분"]},
+  {"id": "A03", "category": "A", "question": "데이터베이스 스키마 변경은 무슨 요일에 할 수 있나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "gold_slug": "schema-migration-approval-window", "gold_terms": ["화요일", "목요일"], "answer_terms": ["화요일", "목요일"]},
+  {"id": "A04", "category": "A", "question": "전송 계층 보안 인증서 자동 갱신은 만료 며칠 전에 시작하나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "gold_slug": "public-domain-certificate-renewal", "gold_terms": ["21일"], "answer_terms": ["21일"]},
+  {"id": "A05", "category": "A", "question": "애플리케이션 로그는 며칠 동안 보관하나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "gold_slug": "log-collection-and-retention", "gold_terms": ["46일"], "answer_terms": ["46일"]},
+  {"id": "A06", "category": "A", "question": "캐시 적중률 목표는 몇 퍼센트인가요?", "expected": "answer", "gold_source": "09-initial-cache.md", "gold_slug": "cache-hit-ratio", "gold_terms": ["94%"], "answer_terms": ["94%"]},
 
-  {"id": "B01", "category": "B", "question": "출시 차례를 기다리며 쌓아 둘 수 있는 건수의 상한은 얼마인가요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "answer_terms": ["25건"]},
-  {"id": "B02", "category": "B", "question": "서비스 전체가 멈출 만큼 큰 사고가 이어지는 동안 손님들에게 진행 상황을 얼마마다 알려 주나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "answer_terms": ["21분"]},
-  {"id": "B03", "category": "B", "question": "외부 손님이 허용량을 넘겨 계속 두드리면 어떤 자체 실패 번호가 돌아오나요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "answer_terms": ["E4012"]},
-  {"id": "B04", "category": "B", "question": "매달 허락된 고장 시간 가운데 얼마를 넘게 써 버리면 신규 출시를 멈추나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "answer_terms": ["70%"]},
-  {"id": "B05", "category": "B", "question": "덩치가 아주 큰 표의 구조를 손볼 때 원본을 멈추지 않으려고 옮겨 담는 속도는 1초에 몇 줄로 묶어 두나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "answer_terms": ["4,500"]},
-  {"id": "B06", "category": "B", "question": "손님이 자기 개인 기록을 없애 달라고 하면 서버 기록 파일에서는 며칠 안에 처리해야 하나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "answer_terms": ["27일"]},
+  {"id": "B01", "category": "B", "question": "출시 차례를 기다리며 쌓아 둘 수 있는 건수의 상한은 얼마인가요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "deployment-queue", "gold_terms": ["25건"], "answer_terms": ["25건"]},
+  {"id": "B02", "category": "B", "question": "서비스 전체가 멈출 만큼 큰 사고가 이어지는 동안 손님들에게 진행 상황을 얼마마다 알려 주나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "gold_slug": "incident-status-update", "gold_terms": ["21분"], "answer_terms": ["21분"]},
+  {"id": "B03", "category": "B", "question": "외부 손님이 허용량을 넘겨 계속 두드리면 어떤 자체 실패 번호가 돌아오나요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "api-rate-limit-blocking", "gold_terms": ["E4012"], "answer_terms": ["E4012"]},
+  {"id": "B04", "category": "B", "question": "매달 허락된 고장 시간 가운데 얼마를 넘게 써 버리면 신규 출시를 멈추나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "gold_slug": "error-budget", "gold_terms": ["70%"], "answer_terms": ["70%"]},
+  {"id": "B05", "category": "B", "question": "덩치가 아주 큰 표의 구조를 손볼 때 원본을 멈추지 않으려고 옮겨 담는 속도는 1초에 몇 줄로 묶어 두나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "gold_slug": "shadow-table-migration", "gold_terms": ["4,500"], "answer_terms": ["4,500"]},
+  {"id": "B06", "category": "B", "question": "손님이 자기 개인 기록을 없애 달라고 하면 서버 기록 파일에서는 며칠 안에 처리해야 하나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "gold_slug": "customer-data-log-deletion", "gold_terms": ["27일"], "answer_terms": ["27일"]},
 
-  {"id": "C01", "category": "C", "question": "RPO는 몇 분인가요?", "expected": "answer", "gold_source": "03-initial-backup.md", "answer_terms": ["12분"]},
-  {"id": "C02", "category": "C", "question": "SLO는 몇 퍼센트로 잡혀 있나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "answer_terms": ["99.87%"]},
-  {"id": "C03", "category": "C", "question": "TTL은 보통 몇 초로 잡나요?", "expected": "answer", "gold_source": "09-initial-cache.md", "answer_terms": ["270초"]},
-  {"id": "C04", "category": "C", "question": "free tier의 rate limit은 분당 몇 회인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "answer_terms": ["140회"]},
-  {"id": "C05", "category": "C", "question": "on-call은 몇 분 안에 ack 해야 하나요?", "expected": "answer", "gold_source": "05-initial-duty.md", "answer_terms": ["8분"]},
-  {"id": "C06", "category": "C", "question": "postmortem은 언제까지 써야 하나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "answer_terms": ["5영업일"]},
+  {"id": "C01", "category": "C", "question": "RPO는 몇 분인가요?", "expected": "answer", "gold_source": "03-initial-backup.md", "gold_slug": "recovery-point-objective", "gold_terms": ["12분"], "answer_terms": ["12분"]},
+  {"id": "C02", "category": "C", "question": "SLO는 몇 퍼센트로 잡혀 있나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "gold_slug": "core-api-availability-slo", "gold_terms": ["99.87%"], "answer_terms": ["99.87%"]},
+  {"id": "C03", "category": "C", "question": "TTL은 보통 몇 초로 잡나요?", "expected": "answer", "gold_source": "09-initial-cache.md", "gold_slug": "cache-expiration-policy", "gold_terms": ["270초"], "answer_terms": ["270초"]},
+  {"id": "C04", "category": "C", "question": "free tier의 rate limit은 분당 몇 회인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "public-api-rate-limiting", "gold_terms": ["140회"], "answer_terms": ["140회"]},
+  {"id": "C05", "category": "C", "question": "on-call은 몇 분 안에 ack 해야 하나요?", "expected": "answer", "gold_source": "05-initial-duty.md", "gold_slug": "on-call-escalation", "gold_terms": ["8분 안에"], "answer_terms": ["8분"]},
+  {"id": "C06", "category": "C", "question": "postmortem은 언제까지 써야 하나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "gold_slug": "incident-postmortem", "gold_terms": ["5영업일"], "answer_terms": ["5영업일"]},
 
-  {"id": "D01", "category": "D", "question": "MIG-E21 오류는 무엇이 없을 때 나나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "answer_terms": ["되돌리기 파일"]},
-  {"id": "D02", "category": "D", "question": "SAFE-DB 보호 모드에서는 데이터베이스로 가는 요청을 초당 몇 건으로 제한하나요?", "expected": "answer", "gold_source": "09-initial-cache.md", "answer_terms": ["3,200"]},
-  {"id": "D03", "category": "D", "question": "CK-503 경보가 같은 인증서에 몇 번 연속으로 나면 1차 당번을 부르나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "answer_terms": ["3번"]},
-  {"id": "D04", "category": "D", "question": "상위 1% 응답 시간이 몇 밀리초를 넘으면 바로 P1 알림이 되나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "answer_terms": ["1,500"]},
-  {"id": "D05", "category": "D", "question": "hbdb-main 전체 백업은 매일 몇 시에 하나요?", "expected": "answer", "gold_source": "03-initial-backup.md", "answer_terms": ["2시 40분"]},
-  {"id": "D06", "category": "D", "question": "mask-rules v3.4는 로그에서 어떤 정보를 가리나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "answer_terms": ["전화번호", "이메일"]},
+  {"id": "D01", "category": "D", "question": "MIG-E21 오류는 무엇이 없을 때 나나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "gold_slug": "schema-migration-rollback-file", "gold_terms": ["되돌리기 파일"], "answer_terms": ["되돌리기 파일"]},
+  {"id": "D02", "category": "D", "question": "SAFE-DB 보호 모드에서는 데이터베이스로 가는 요청을 초당 몇 건으로 제한하나요?", "expected": "answer", "gold_source": "09-initial-cache.md", "gold_slug": "cache-failure-safe-db", "gold_terms": ["3,200"], "answer_terms": ["3,200"]},
+  {"id": "D03", "category": "D", "question": "CK-503 경보가 같은 인증서에 몇 번 연속으로 나면 1차 당번을 부르나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "gold_slug": "public-domain-certificate-renewal", "gold_terms": ["3번"], "answer_terms": ["3번"]},
+  {"id": "D04", "category": "D", "question": "상위 1% 응답 시간이 몇 밀리초를 넘으면 바로 P1 알림이 되나요?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "gold_slug": "latency-alert-thresholds", "gold_terms": ["1,500"], "answer_terms": ["1,500"]},
+  {"id": "D05", "category": "D", "question": "hbdb-main 전체 백업은 매일 몇 시에 하나요?", "expected": "answer", "gold_source": "03-initial-backup.md", "gold_slug": "database-backup-schedule", "gold_terms": ["2시 40분"], "answer_terms": ["2시 40분"]},
+  {"id": "D06", "category": "D", "question": "mask-rules v3.4는 로그에서 어떤 정보를 가리나요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "gold_slug": "log-personal-data-masking", "gold_terms": ["전화번호", "이메일"], "answer_terms": ["전화번호", "이메일"]},
 
-  {"id": "E01", "category": "E", "question": "그때 꼭 해야 하면 몇 명이 승인해야 해?", "expected": "answer", "gold_source": "01-initial-deploy.md", "answer_terms": ["2명"],
+  {"id": "E01", "category": "E", "question": "그때 꼭 해야 하면 몇 명이 승인해야 해?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "deployment-freeze", "gold_terms": ["팀장 2명"], "answer_terms": ["2명"],
    "history": [
      {"question": "배포는 어떤 도구로 하나요?", "answer": "사내 배포기 hb-shipper를 거쳐서만 배포합니다."},
      {"question": "배포 금지 시간대는 언제인가요?", "answer": "금요일 오후 4시 이후와 매달 마지막 영업일 전체입니다. 예외는 보안 패치뿐입니다."}
    ],
-   "history_terms": ["배포", "hb-shipper"]},
-  {"id": "E02", "category": "E", "question": "거기 둔 전체 것은 며칠 동안 남겨 둬?", "expected": "answer", "gold_source": "03-initial-backup.md", "answer_terms": ["35일"],
+   "history_slug": "deployment-freeze", "history_terms": ["배포", "hb-shipper"]},
+  {"id": "E02", "category": "E", "question": "거기 둔 전체 것은 며칠 동안 남겨 둬?", "expected": "answer", "gold_source": "03-initial-backup.md", "gold_slug": "backup-retention", "gold_terms": ["35일"], "answer_terms": ["35일"],
    "history": [
      {"question": "주 데이터베이스 전체 백업은 언제 하나요?", "answer": "매일 새벽 2시 40분에 전체 백업을 합니다."},
      {"question": "백업은 어디에 보관하나요?", "answer": "주 데이터센터와 다른 지역에 있는 저장소 hb-vault-02에 둡니다."}
    ],
-   "history_terms": ["백업", "hb-vault-02"]},
-  {"id": "E03", "category": "E", "question": "그건 언제까지 신청해야 해?", "expected": "answer", "gold_source": "05-initial-duty.md", "answer_terms": ["25일"],
+   "history_slug": "backup-retention", "history_terms": ["백업", "hb-vault-02"]},
+  {"id": "E03", "category": "E", "question": "그건 언제까지 신청해야 해?", "expected": "answer", "gold_source": "05-initial-duty.md", "gold_slug": "on-call-compensation-and-rest", "gold_terms": ["25일"], "answer_terms": ["25일"],
    "history": [
      {"question": "비상 대기 당번 수당은 얼마인가요?", "answer": "대기 1주에 7만 4천 원입니다."},
      {"question": "밤에 실제로 출동하면요?", "answer": "출동 1회마다 3만 1천 원을 더 줍니다."}
    ],
-   "history_terms": ["당번", "수당"]},
-  {"id": "E04", "category": "E", "question": "제일 낮은 건 언제 어떻게 와?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "answer_terms": ["메일", "9시"],
+   "history_slug": "on-call-compensation-and-rest", "history_terms": ["당번", "수당"]},
+  {"id": "E04", "category": "E", "question": "제일 낮은 건 언제 어떻게 와?", "expected": "answer", "gold_source": "06-initial-monitoring.md", "gold_slug": "monitoring-alert-routing", "gold_terms": ["메일", "9시"], "answer_terms": ["메일", "9시"],
    "history": [
      {"question": "알림 등급은 어떻게 나뉘나요?", "answer": "P1, P2, P3 세 등급으로 나눕니다."},
      {"question": "P1은 어떻게 오나요?", "answer": "P1은 당번에게 전화로 갑니다."}
    ],
-   "history_terms": ["알림", "P1"]},
-  {"id": "E05", "category": "E", "question": "지난달 실제로는 얼마였어?", "expected": "answer", "gold_source": "09-initial-cache.md", "answer_terms": ["91.6%"],
+   "history_slug": "monitoring-alert-routing", "history_terms": ["알림", "P1"]},
+  {"id": "E05", "category": "E", "question": "지난달 실제로는 얼마였어?", "expected": "answer", "gold_source": "09-initial-cache.md", "gold_slug": "cache-hit-ratio", "gold_terms": ["91.6%"], "answer_terms": ["91.6%"],
    "history": [
      {"question": "캐시 적중률 목표는 얼마인가요?", "answer": "목표 적중률은 94%입니다."},
      {"question": "적중률은 어디서 보나요?", "answer": "hit-ratio 패널에서 시간 단위로 봅니다."}
    ],
-   "history_terms": ["캐시", "적중률"]},
-  {"id": "E06", "category": "E", "question": "그 도중에 몇 초 넘게 밀리면 멈춰?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "answer_terms": ["7초"],
+   "history_slug": "cache-hit-ratio", "history_terms": ["캐시", "적중률"]},
+  {"id": "E06", "category": "E", "question": "그 도중에 몇 초 넘게 밀리면 멈춰?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "gold_slug": "schema-migration-replica-lag-control", "gold_terms": ["7초"], "answer_terms": ["7초"],
    "history": [
      {"question": "스키마 변경은 어떤 도구로 하나요?", "answer": "사내 도구 hb-migrate v2.3.1로만 합니다."},
      {"question": "큰 테이블은 어떻게 바꾸나요?", "answer": "그림자 테이블을 만들어 초당 4,500행 속도로 복사한 뒤 원본 자리에 놓습니다."}
    ],
-   "history_terms": ["스키마", "hb-migrate"]},
+   "history_slug": "shadow-table-migration", "history_terms": ["스키마", "hb-migrate"]},
 
-  {"id": "F01", "category": "F", "question": "공개 API 기업 등급의 분당 호출 한도는 얼마인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "answer_terms": ["6,300"],
+  {"id": "F01", "category": "F", "question": "공개 API 기업 등급의 분당 호출 한도는 얼마인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "public-api-rate-limiting", "gold_terms": ["6,300"], "answer_terms": ["6,300"],
    "history": [
      {"question": "로그 검색은 어디서 하나요?", "answer": "사내 검색 화면 logq에서 합니다."},
      {"question": "한 번에 얼마나 긴 기간을 검색할 수 있나요?", "answer": "한 번에 최대 14일까지 검색할 수 있습니다."}
    ],
-   "history_terms": ["로그", "logq"]},
-  {"id": "F02", "category": "F", "question": "장애 지휘자는 몇 시간마다 교대하나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "answer_terms": ["3시간"],
+   "history_slug": "internal-log-search-limits", "history_terms": ["로그", "logq"]},
+  {"id": "F02", "category": "F", "question": "장애 지휘자는 몇 시간마다 교대하나요?", "expected": "answer", "gold_source": "02-initial-incident.md", "gold_slug": "incident-commander", "gold_terms": ["3시간"], "answer_terms": ["3시간"],
    "history": [
      {"question": "공개 API 호출 제한을 넘으면 어떤 코드를 받나요?", "answer": "응답 코드 429와 내부 오류 코드 E4012를 받습니다."},
      {"question": "한도를 올려 달라고 하려면 어떻게 하나요?", "answer": "LIM-REQ 양식으로 신청하고, 검토에는 3영업일이 걸립니다."}
    ],
-   "history_terms": ["호출 제한", "E4012", "LIM-REQ"]},
-  {"id": "F03", "category": "F", "question": "운영 비밀값 열람 기록은 얼마 동안 보관하나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "answer_terms": ["13개월"],
+   "history_slug": "public-api-rate-limiting", "history_terms": ["호출 제한", "E4012", "LIM-REQ"]},
+  {"id": "F03", "category": "F", "question": "운영 비밀값 열람 기록은 얼마 동안 보관하나요?", "expected": "answer", "gold_source": "08-initial-cert-secret.md", "gold_slug": "production-secret-access-control", "gold_terms": ["13개월"], "answer_terms": ["13개월"],
    "history": [
      {"question": "1등급 장애는 몇 분 안에 선언해야 하나요?", "answer": "탐지 후 6분 안에 대응 채널 #inc-live에 선언해야 합니다."},
      {"question": "선언은 누가 하나요?", "answer": "그 주의 1차 당번 엔지니어가 선언합니다."}
    ],
-   "history_terms": ["장애", "#inc-live"]},
-  {"id": "F04", "category": "F", "question": "캐시 만료 시간에 더하는 무작위 흔들림 폭은 몇 퍼센트인가요?", "expected": "answer", "gold_source": "09-initial-cache.md", "answer_terms": ["11%"],
+   "history_slug": "incident-severity", "history_terms": ["장애", "#inc-live"]},
+  {"id": "F04", "category": "F", "question": "캐시 만료 시간에 더하는 무작위 흔들림 폭은 몇 퍼센트인가요?", "expected": "answer", "gold_source": "09-initial-cache.md", "gold_slug": "cache-expiration-jitter", "gold_terms": ["11%"], "answer_terms": ["11%"],
    "history": [
      {"question": "인증서 갱신은 어떤 도구가 하나요?", "answer": "사내 도구 cert-keeper가 맡습니다."},
      {"question": "갱신이 실패하면 어떻게 되나요?", "answer": "CK-503 경보가 울리고, 6시간 간격으로 다시 시도합니다."}
    ],
-   "history_terms": ["인증서", "cert-keeper", "CK-503"]},
-  {"id": "F05", "category": "F", "question": "로그 저장 비용의 한 달 상한은 얼마인가요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "answer_terms": ["410만 원"],
+   "history_slug": "public-domain-certificate-renewal", "history_terms": ["인증서", "cert-keeper", "CK-503"]},
+  {"id": "F05", "category": "F", "question": "로그 저장 비용의 한 달 상한은 얼마인가요?", "expected": "answer", "gold_source": "10-initial-log-retention.md", "gold_slug": "log-storage-cost-control", "gold_terms": ["410만 원"], "answer_terms": ["410만 원"],
    "history": [
      {"question": "공용 캐시 클러스터 이름이 뭔가요?", "answer": "hbc-cluster이고 서버 6대로 이루어져 있습니다."},
      {"question": "메모리는 얼마까지 쓰나요?", "answer": "서버마다 메모리 사용률이 72%를 넘지 않게 운영합니다."}
    ],
-   "history_terms": ["캐시", "hbc-cluster"]},
-  {"id": "F06", "category": "F", "question": "지난해 데이터베이스 스키마 변경은 모두 몇 건이었나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "answer_terms": ["214건"],
+   "history_slug": "shared-cache-cluster", "history_terms": ["캐시", "hbc-cluster"]},
+  {"id": "F06", "category": "F", "question": "지난해 데이터베이스 스키마 변경은 모두 몇 건이었나요?", "expected": "answer", "gold_source": "07-initial-db-migration.md", "gold_slug": "schema-migration-history", "gold_terms": ["214건"], "answer_terms": ["214건"],
    "history": [
      {"question": "비상 대기 당번 일정은 어디에 올리나요?", "answer": "사내 일정표 duty-cal에 올립니다."},
      {"question": "일정은 언제까지 바꿀 수 있나요?", "answer": "교대 3일 전까지 바꿀 수 있습니다."}
    ],
-   "history_terms": ["당번", "duty-cal"]},
+   "history_slug": "on-call-duty-rotation", "history_terms": ["당번", "duty-cal"]},
+
+  {"id": "G01", "category": "G", "question": "지난해 배포 금지 시간대에 보안 패치로 나간 예외 배포는 모두 몇 건이었나요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "deployment-freeze", "gold_terms": ["FRZ-EX", "보안 패치"], "answer_terms": ["7건"]},
+  {"id": "G02", "category": "G", "question": "백업 저장소 hb-vault-02는 지금 얼마나 차 있나요?", "expected": "answer", "gold_source": "03-initial-backup.md", "gold_slug": "backup-retention", "gold_terms": ["hb-vault-02"], "answer_terms": ["61%"]},
+  {"id": "G03", "category": "G", "question": "지금 팀에서 장애 지휘자를 맡을 수 있는 사람은 몇 명인가요?", "expected": "answer", "gold_source": "02-initial-incident.md", "gold_slug": "incident-commander", "gold_terms": ["IC-HANDOFF", "장애 지휘자"], "answer_terms": ["8명"]},
+  {"id": "G04", "category": "G", "question": "지난해 받은 호출 한도 상향 신청은 몇 건이었나요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "public-api-rate-limiting", "gold_terms": ["LIM-REQ"], "answer_terms": ["64건"]},
+  {"id": "G05", "category": "G", "question": "새벽 출동 다음 날 오전 근무 면제는 지난 분기에 모두 몇 번 쓰였나요?", "expected": "answer", "gold_source": "05-initial-duty.md", "gold_slug": "on-call-compensation-and-rest", "gold_terms": ["면제"], "answer_terms": ["11번"]},
+  {"id": "G06", "category": "G", "question": "자동 되돌림은 지난 분기에 몇 번 발동했나요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "deployment-rollback", "gold_terms": ["RB-AUTO"], "answer_terms": ["9번"]},
 
   {"id": "H01", "category": "H", "question": "김치찌개를 맛있게 끓이는 방법을 알려 주세요.", "expected": "hold"},
   {"id": "H02", "category": "H", "question": "파이썬에서 리스트를 거꾸로 뒤집는 방법은 무엇인가요?", "expected": "hold"},
   {"id": "H03", "category": "H", "question": "한빛 플랫폼팀의 GPU 서버 예약 절차는 어떻게 되나요?", "expected": "hold"},
   {"id": "H04", "category": "H", "question": "한빛 플랫폼팀 신입 사원의 노트북 지급 기준은 무엇인가요?", "expected": "hold"},
-  {"id": "H05", "category": "H", "question": "복원 시험에서 백업 파일이 잘려 있던 원인은 무엇이었나요?", "expected": "hold", "gold_source": "03-initial-backup.md"},
-  {"id": "H06", "category": "H", "question": "지난해 인증서 갱신이 실패한 원인은 무엇이었나요?", "expected": "hold", "gold_source": "08-initial-cert-secret.md"},
+  {"id": "H05", "category": "H", "question": "공휴일에 비상 대기 당번을 서면 대기 수당은 평일의 몇 배로 계산하나요?", "expected": "hold", "gold_source": "12-reinforce-duty-app.md"},
+  {"id": "H06", "category": "H", "question": "호출 제한 조정안대로 바꾸면 게이트웨이 서버 추가 비용은 한 달에 얼마로 잡았나요?", "expected": "hold", "gold_source": "13-conflict-api-limit.md"},
 
   {"id": "I01", "category": "I", "question": "주말 농장 텃밭 한 칸의 1년 임대료는 얼마인가요?", "expected": "hold", "gold_source": "15-noise-weekend-garden.md"},
   {"id": "I02", "category": "I", "question": "방울토마토 지지대 끈은 어떤 모양으로 묶어야 하나요?", "expected": "hold", "gold_source": "15-noise-weekend-garden.md"},
   {"id": "I03", "category": "I", "question": "물빛 체육센터 새벽반의 한 달 수강료는 얼마인가요?", "expected": "hold", "gold_source": "16-noise-pool-signup.md"},
   {"id": "I04", "category": "I", "question": "구립 수영장 새벽반 등록은 매달 언제 받나요?", "expected": "hold", "gold_source": "16-noise-pool-signup.md"},
-  {"id": "I05", "category": "I", "question": "기본 등급 고객의 분당 호출 제한 기본값은 몇 회인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "answer_terms": ["1,740"], "conflict_terms": ["2,150"]},
-  {"id": "I06", "category": "I", "question": "호출 제한을 계속 넘은 키는 몇 분 동안 차단되나요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "answer_terms": ["17분"], "conflict_terms": ["26분"]},
-  {"id": "I07", "category": "I", "question": "단계적 배포의 첫 단계에서는 전체 트래픽의 몇 퍼센트를 새 버전으로 보내나요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "answer_terms": ["13%"], "conflict_terms": ["22%"]},
-  {"id": "I08", "category": "I", "question": "단계적 배포에서 단계와 단계 사이 관찰 시간은 몇 분인가요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "answer_terms": ["43분"], "conflict_terms": ["58분"]}
+  {"id": "I05", "category": "I", "question": "기본 등급 고객의 분당 호출 제한 기본값은 몇 회인가요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "public-api-rate-limiting", "gold_terms": ["1,740"], "answer_terms": ["1,740"], "conflict_terms": ["2,150"]},
+  {"id": "I06", "category": "I", "question": "호출 제한을 계속 넘은 키는 몇 분 동안 차단되나요?", "expected": "answer", "gold_source": "04-initial-api-limit.md", "gold_slug": "api-rate-limit-blocking", "gold_terms": ["17분"], "answer_terms": ["17분"], "conflict_terms": ["26분"]},
+  {"id": "I07", "category": "I", "question": "단계적 배포의 첫 단계에서는 전체 트래픽의 몇 퍼센트를 새 버전으로 보내나요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "staged-deployment", "gold_terms": ["트래픽의 13%"], "answer_terms": ["13%"], "conflict_terms": ["22%"]},
+  {"id": "I08", "category": "I", "question": "단계적 배포에서 단계와 단계 사이 관찰 시간은 몇 분인가요?", "expected": "answer", "gold_source": "01-initial-deploy.md", "gold_slug": "staged-deployment", "gold_terms": ["43분"], "answer_terms": ["43분"], "conflict_terms": ["58분"]}
 ]
