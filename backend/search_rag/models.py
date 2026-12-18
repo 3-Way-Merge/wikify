@@ -18,6 +18,7 @@ class ChatLog(models.Model):
     retrieval_mode = models.CharField(max_length=16, choices=RetrievalMode.choices)
     latency_ms = models.IntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    session_id = models.UUIDField(null=True, blank=True)
 
     class Meta:
         db_table = "chat_log"
