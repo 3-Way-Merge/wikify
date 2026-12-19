@@ -1,4 +1,5 @@
 <script setup>
+import SchemaSetup from "@/components/SchemaSetup.vue";
 // S02 원문 목록·등록·컴파일: 목록에서 원문을 고르고 아래 막대에서 위키를 만든다. 등록 폼은 우측 패널로 연다.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
@@ -70,7 +71,10 @@ async function loadSchemas() {
   }
 }
 
-function onCollected(found) {
+const imported = ref(null);
+function onCollected(found, summary) {
+  imported.value = summary?.collection_job_id ? { rows: found, summary } : null;
+  if (imported.value) adding.value = false;
   const known = new Set(rows.value.map((r) => r.id));
   sessionRows.value = [...found.filter((r) => !known.has(r.id)), ...sessionRows.value];
   const ids = found.map((r) => r.id);
@@ -147,6 +151,12 @@ onMounted(async () => {
     <main class="page">
       <div class="doc">
         <h1 class="doc-title">원문</h1>
+        <SchemaSetup
+          v-if="imported"
+          :key="imported.summary.collection_job_id"
+          v-bind="imported"
+          @compiled="router.push('/wiki')"
+        />
         <p v-if="listState === 'loading'" class="doc-meta skeleton" aria-hidden="true">
           <i style="width: 32px"></i>
         </p>

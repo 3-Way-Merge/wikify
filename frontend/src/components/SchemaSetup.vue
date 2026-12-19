@@ -1,0 +1,176 @@
+<script setup>
+import { computed, ref } from "vue";
+import { api, waitForJob } from "@/api/client";
+const props = defineProps({
+  rows: { type: Array, required: true },
+  summary: { type: Object, required: true },
+});
+const emit = defineEmits(["compiled"]);
+const busy = ref(false),
+  error = ref(""),
+  mode = ref(""),
+  paths = ref([]),
+  sections = ref("개요, 핵심 내용"),
+  criteria = ref("");
+const topic = ref(null),
+  attempted = ref(false);
+const names = computed(() =>
+  paths.value.map((p) =>
+    p
+      .split("/")
+      .map((s) => s.trim())
+      .join(" / ")
+  )
+);
+const valid = computed(
+  () =>
+    names.value.length &&
+    names.value.every((n) => n.split(" / ").every(Boolean)) &&
+    new Set(names.value).size === names.value.length &&
+    criteria.value.trim() &&
+    sections.value.split(",").some((s) => s.trim())
+);
+async function run(path, body) {
+  const job = await api(path, { method: "POST", body });
+  const result = await waitForJob(job.job_id);
+  if (result.status === "failed") throw Error(result.error_message);
+  return result.result_summary;
+}
+async function choose(kind) {
+  mode.value = kind;
+  error.value = "";
+  if (kind === "date") {
+    criteria.value =
+      "기록에 명시된 날짜를 우선하고 없으면 다음 수정일을 사용해 연월별로 정리한다. " +
+      props.rows.map((r) => r.title + " — " + date(r)).join(", ");
+    paths.value = [...new Set(props.rows.map((r) => date(r).slice(0, 7).replace("-", " / ")))];
+    return;
+  }
+  if (!attempted.value) {
+    attempted.value = true;
+    busy.value = true;
+    try {
+      paths.value = [];
+      const data = await run("/schemas/recommend/", {
+        collection_job_id: props.summary.collection_job_id,
+        documents: props.rows.map((r) => ({ source_document_id: r.id, path: r.path })),
+      });
+      topic.value = data.rules_json;
+    } catch (e) {
+      error.value = e.message + " 직접 분류를 입력하거나 날짜형을 선택하세요.";
+    } finally {
+      busy.value = false;
+    }
+  }
+  criteria.value = topic.value?.classification_criteria || "주제별로 정리한다.";
+  paths.value = topic.value?.categories.map((c) => c.name) || [""];
+}
+function date(r) {
+  const found = r.title.match(/\d{4}[-./]\d{1,2}[-./]\d{1,2}/)?.[0];
+  if (found)
+    return found
+      .split(/[-./]/)
+      .map((v) => v.padStart(2, "0"))
+      .join("-");
+  return r.edited
+    ? new Date(r.edited).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" })
+    : "날짜 미상";
+}
+async function compile() {
+  busy.value = true;
+  error.value = "";
+  try {
+    const schema = await api("/schemas/", {
+      method: "POST",
+      body: {
+        name: mode.value === "date" ? "날짜형" : "주제형",
+        mode: "preset",
+        rules_json: {
+          classification_criteria: criteria.value,
+          categories: names.value.map((name) => ({ name })),
+          sections: sections.value
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        },
+      },
+    });
+    await run("/wiki/compile/", {
+      source_document_ids: props.rows.map((r) => r.id),
+      source_version_ids: props.rows.map((r) => r.version),
+      schema_id: schema.id,
+    });
+    emit("compiled");
+  } catch (e) {
+    error.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+defineExpose({ busy });
+</script>
+<template>
+  <fieldset class="form" :disabled="busy">
+    <legend>가져온 문서 {{ rows.length }}개 정리하기</legend>
+    <p v-if="summary.skipped">
+      권한이 없거나 본문이 없는 {{ summary.skipped }}개를 건너뛰었습니다.
+    </p>
+    <small
+      >주제형을 선택하면 제목·첫 문단·페이지 경로를 한 번 전송합니다. 컴파일 시 선택한 문서 본문이
+      모델에 전달됩니다.</small
+    >
+    <div class="form-actions">
+      <button
+        v-for="[key, name] in [
+          ['date', '날짜형'],
+          ['topic', '주제형 추천'],
+        ]"
+        :key="key"
+        class="btn btn-outline"
+        :aria-pressed="mode === key"
+        @click="choose(key)"
+      >
+        {{ name }}
+      </button>
+    </div>
+    <template v-if="mode && paths.length">
+      <label>정리 기준<textarea v-model="criteria" rows="2"></textarea></label>
+      <label>섹션 (쉼표로 구분)<input v-model="sections" /></label>
+      <small>분류 경로를 / 로 나눠 수정하세요.</small>
+      <div
+        v-for="(p, i) in paths"
+        :key="i"
+        class="path"
+        :style="{ paddingLeft: Math.min(4, p.split('/').length - 1) * 10 + 'px' }"
+      >
+        <input v-model="paths[i]" :aria-label="'분류 경로 ' + (i + 1)" />
+        <button class="btn" @click="paths.splice(i + 1, 0, p + ' / ')">하위 추가</button>
+        <button class="btn" :disabled="paths.length === 1" @click="paths.splice(i, 1)">삭제</button>
+      </div>
+      <button class="btn" @click="paths.push('')">+ 분류 추가</button>
+      <small v-if="!valid">빈 항목이나 중복된 경로를 확인하세요.</small>
+      <button class="btn btn-primary" :disabled="!valid" @click="compile">
+        확인하고 위키 만들기
+      </button>
+    </template>
+    <p v-if="busy" role="status">처리 중…</p>
+    <p v-if="error" role="alert">{{ error }}</p>
+  </fieldset>
+</template>
+<style scoped>
+fieldset {
+  margin-block: 20px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 16px;
+  border-radius: var(--radius);
+}
+.path {
+  display: flex;
+  align-items: center;
+}
+.path input {
+  flex: 1;
+  min-width: 0;
+}
+</style>

@@ -1,4 +1,5 @@
 <script setup>
+import SchemaSetup from "@/components/SchemaSetup.vue";
 // 데스크톱 첫 실행 안내: 원문이 하나도 없을 때 Notion 페이지나 Markdown 폴더 하나를 가져오게 한다.
 // 수집만 하고, LLM을 부르는 위키 만들기는 원문 화면에서 사용자가 직접 누른다.
 import { computed, nextTick, onMounted, ref, watch } from "vue";
@@ -13,7 +14,7 @@ const KINDS = {
   notion: {
     icon: FileText,
     label: "Notion 페이지",
-    desc: "Integration 토큰으로 페이지 하나를 가져옵니다.",
+    desc: "Integration 토큰으로 하위 페이지를 확인하고 선택합니다.",
     lead: "Notion의 연결(Integration)에서 토큰을 만들고, 가져올 페이지에 그 연결을 추가한 뒤 주소와 토큰을 넣으세요. 토큰은 이번 요청에만 쓰고 저장하지 않습니다.",
   },
   local: {
@@ -29,7 +30,8 @@ const collected = ref(null); // 가져온 원문 행 [{id, ...}]
 const summary = ref(null); // 로컬 폴더 수집의 result_summary (Notion은 없음)
 const form = ref(null);
 // 수집·엔진 재시작 중에 폼을 떠나면 결과를 놓치거나 멈춘 엔진에 요청하게 되므로 이동을 잠근다
-const working = computed(() => !!form.value?.working);
+const setup = ref(null);
+const working = computed(() => !!form.value?.working || !!setup.value?.busy);
 const needsKey = ref(false);
 const heading = ref(null);
 
@@ -81,15 +83,22 @@ function finish(to) {
       </h1>
 
       <template v-if="collected">
-        <p class="lead">
+        <SchemaSetup
+          v-if="summary?.collection_job_id"
+          ref="setup"
+          :rows="collected"
+          :summary="summary"
+          @compiled="finish({ name: 'wiki' })"
+        />
+        <p v-else class="lead">
           원문 화면에서 방금 가져온 원문이 선택된 채로 열립니다. 화면 아래의 위키 만들기를 누르면
           개념별 문서가 만들어집니다.
         </p>
-        <p v-if="summary?.limit_reached || summary?.counts.failed" class="key">
+        <p v-if="summary?.limit_reached || summary?.counts?.failed" class="key">
           <template v-if="summary.limit_reached">
             상한(파일 100개·합계 20MiB)을 넘은 파일은 가져오지 않았습니다.
           </template>
-          <template v-if="summary.counts.failed">
+          <template v-if="summary.counts?.failed">
             파일 {{ summary.counts.failed }}개는 읽지 못해 가져오지 않았습니다.
           </template>
         </p>
@@ -99,6 +108,7 @@ function finish(to) {
         <button
           type="button"
           class="btn btn-primary"
+          :disabled="working"
           @click="finish({ name: 'sources', state: { picked: collected.map((r) => r.id) } })"
         >
           원문 화면으로
