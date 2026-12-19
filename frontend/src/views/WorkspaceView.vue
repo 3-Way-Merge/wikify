@@ -11,6 +11,7 @@ import {
   watch,
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
+import { invoke, isDesktop } from "@/desktop";
 import { Ellipsis, LoaderCircle } from "lucide-vue-next";
 import { api, ApiError, errorText, waitForJob } from "@/api/client";
 import { renderWiki } from "@/lib/markdown";
@@ -337,6 +338,17 @@ onBeforeUnmount(() => {
   dreamController?.abort();
   window.removeEventListener("beforeunload", onBeforeUnload);
 });
+const exporting = ref(false);
+async function saveFile(vault) {
+  exporting.value = true;
+  try {
+    await invoke("export_wiki", { pageId: vault ? null : page.value.id });
+  } catch {
+    window.alert("파일을 저장하지 못했습니다. 출처와 저장 위치를 확인하세요.");
+  } finally {
+    exporting.value = false;
+  }
+}
 </script>
 
 <template>
@@ -412,6 +424,14 @@ onBeforeUnmount(() => {
           <Ellipsis :size="16" />
         </button>
         <div id="doc-menu" popover class="menu">
+          <template v-if="isDesktop">
+            <button type="button" class="nav-row" :disabled="exporting" @click="saveFile(false)">
+              현재 위키 내보내기 (.md)
+            </button>
+            <button type="button" class="nav-row" :disabled="exporting" @click="saveFile(true)">
+              전체 Vault 내보내기 (.zip)
+            </button>
+          </template>
           <button
             type="button"
             class="nav-row"
