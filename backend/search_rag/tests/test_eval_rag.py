@@ -57,11 +57,12 @@ def test_recorder_counts_calls_and_stops_before_exceeding_cap():
 
     def invoke(messages, schema):
         sent.append(schema)
-        return schema(insufficient=False, answer="답.[1]")
+        return schema(source_chunk_id="c1", quote_text="근거 원문 구간이다")
 
+    # 답변 스키마가 아니어야 토큰 세기(tiktoken 인코딩 다운로드)를 타지 않는다
     rec = Recorder(1, invoke, search=None, generate=None)
-    rec.invoke([("human", "q")], chatbot.LlmChatAnswer)
-    assert rec.calls == {"LlmChatAnswer": 1} and rec.tokens > 0
+    rec.invoke([("human", "q")], chatbot.LlmDrilldownCitation)
+    assert rec.calls == {"LlmDrilldownCitation": 1} and rec.tokens == 0
     with pytest.raises(LlmLimitReached):
-        rec.invoke([("human", "q")], chatbot.LlmChatAnswer)
+        rec.invoke([("human", "q")], chatbot.LlmDrilldownCitation)
     assert len(sent) == 1 and rec.total == 1
