@@ -38,6 +38,17 @@ scripts:
     cd frontend
     if [ -f package-lock.json ]; then npm ci; else npm install --no-package-lock; fi
 
+# 워크스페이스마다 로컬 Docker 컨테이너 하나를 띄우고 Orca가 SSH로 붙는다.
+# 처음 한 번: scripts/orca-vm/docker-auth.sh start → 안내대로 로그인 → docker-auth.sh commit
+environmentRecipes:
+  - id: docker
+    name: Local Docker
+    create: ./scripts/orca-vm/docker-create.sh
+    destroy: ./scripts/orca-vm/docker-destroy.sh
+    timeoutSeconds:
+      create: 300
+      destroy: 60
+
 commands:
   - name: infra up
     description: PostgreSQL · Elasticsearch를 로컬에 띄운다

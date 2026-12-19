@@ -65,3 +65,6 @@ backend/dist/
 # SQLite WAL 부속 파일 (DB=sqlite)
 *.sqlite3-wal
 *.sqlite3-shm
+
+# Orca per-workspace Docker 환경의 SSH 키 (scripts/orca-vm/docker-create.sh가 만든다)
+scripts/orca-vm/.ssh/

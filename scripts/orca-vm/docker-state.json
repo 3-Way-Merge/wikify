@@ -1,0 +1,8 @@
+{
+  "baseImage": "wikify-orca-base",
+  "image": "wikify-orca-auth",
+  "repoUrl": "https://github.com/3-Way-Merge/wikify.git",
+  "repoRef": "main",
+  "projectRoot": "/home/node/wikify",
+  "sshUser": "node"
+}
