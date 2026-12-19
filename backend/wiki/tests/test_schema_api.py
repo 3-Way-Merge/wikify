@@ -155,3 +155,22 @@ def test_recommend_once_and_only_selected_summary(settings, monkeypatch):
     assert res["rules_json"]["categories"][0]["name"] == "개발 / 검색"
     with pytest.raises(ValidationError):
         schema_services.start_recommendation(job.pk, [])
+
+
+@pytest.mark.django_db
+def test_unconfirmed_recommendation_does_not_replace_dreaming_schema():
+    from wiki.models import Job
+    from wiki.services import new_page_schema
+
+    schema = WikiSchema.objects.create(name="selected", revision=1, mode="preset", rules_json={})
+    for i, result in enumerate(
+        [{"schema_id": str(schema.pk)}, {"stage": "recommend", "rules_json": {}}]
+    ):
+        Job.objects.create(
+            job_type="compile",
+            status="succeeded",
+            finished_at=datetime(2026, 1, i + 1, tzinfo=UTC),
+            input_hash=str(i) * 64,
+            result_summary=result,
+        )
+    assert new_page_schema() == schema

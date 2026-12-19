@@ -72,8 +72,10 @@ def start_recommendation(collection_job_id, documents):
     def recommend():
         items = []
         for page in pages:
-            version = SourceVersion.objects.select_related("document").get(
-                pk=page["source_version_id"]
+            version = (
+                SourceVersion.objects.select_related("document")
+                .defer("body_md")
+                .get(pk=page["source_version_id"], document_id=page["source_document_id"])
             )
             items.append(
                 {

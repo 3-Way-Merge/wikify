@@ -42,11 +42,7 @@ def start_compile(source_document_ids, schema_id, source_version_ids=None) -> Jo
     return start_job_once(
         Job.JobType.COMPILE,
         input_hash,
-        lambda: (
-            compile_sources(document_ids, schema_id, expected)
-            if expected
-            else compile_sources(document_ids, schema_id)
-        ),
+        lambda: compile_sources(document_ids, schema_id, expected),
     )
 
 

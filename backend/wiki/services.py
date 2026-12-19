@@ -207,7 +207,11 @@ def new_page_schema() -> WikiSchema:
     직접 편집·롤백 버전의 스키마를 따르지 않아야 사용자가 고른 스키마로 되돌아가지 않는다.
     """
     summary = (
-        Job.objects.filter(job_type=Job.JobType.COMPILE, status=Job.Status.SUCCEEDED)
+        Job.objects.filter(
+            job_type=Job.JobType.COMPILE,
+            status=Job.Status.SUCCEEDED,
+            result_summary__has_key="schema_id",
+        )
         .order_by("-finished_at")
         .values_list("result_summary", flat=True)
         .first()
