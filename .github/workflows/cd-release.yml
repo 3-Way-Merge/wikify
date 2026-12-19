@@ -2,6 +2,7 @@ name: CD Release
 
 on:
   push:
+    branches: [main]  # PR이 병합될 때마다 설치 파일을 사전 릴리스로 게시한다
     tags:
       - "v*"
   workflow_dispatch:
@@ -103,9 +104,14 @@ jobs:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           version=${INPUT_TAG:-$REF_NAME}
-          if [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+          if [ "$IS_MAIN_PUSH" = "true" ]; then
+            # 병합마다 겹치지 않는 태그. 앱 버전이 같아도 실행 번호로 구분한다
+            version="v$(jq -r .version src-tauri/tauri.conf.json)-build.${RUN_NUMBER}"
+          elif [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
             version="sha-$(git rev-parse --short HEAD)"
           fi
           mkdir -p dist-release
@@ -217,7 +223,8 @@ jobs:
 
   publish-release:
     needs: [package-release, desktop-build]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    # push는 main 병합 또는 v* 태그다
+    if: github.event_name == 'push' || inputs.publish_release == true
     runs-on: ubuntu-latest
     permissions:
       contents: write
