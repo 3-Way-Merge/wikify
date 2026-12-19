@@ -7,7 +7,7 @@ from wiki.review.views import (
     RollbackView,
     VersionListView,
 )
-from wiki.schema.views import WikiSchemaListView
+from wiki.schema.views import RecommendationView, WikiSchemaListView
 from wiki.views import (
     CompactView,
     CompileView,
@@ -20,6 +20,7 @@ from wiki.views import (
 
 urlpatterns = [
     path("jobs/<uuid:job_id>/", JobDetailView.as_view(), name="job-detail"),
+    path("schemas/recommend/", RecommendationView.as_view()),
     path("schemas/", WikiSchemaListView.as_view(), name="schema-list"),
     path("wiki/compile/", CompileView.as_view(), name="wiki-compile"),
     path("wiki/dreaming/run/", DreamingRunView.as_view(), name="wiki-dreaming-run"),

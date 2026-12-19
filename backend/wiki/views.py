@@ -52,6 +52,9 @@ def accepted(job: Job) -> Response:
 class CompileRequestSerializer(serializers.Serializer):
     source_document_ids = serializers.ListField(child=serializers.UUIDField(), min_length=1)
     schema_id = serializers.UUIDField()
+    source_version_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, min_length=1
+    )
 
     def validate_schema_id(self, value):
         if not WikiSchema.objects.filter(pk=value).exists():

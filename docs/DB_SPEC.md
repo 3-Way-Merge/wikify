@@ -136,3 +136,5 @@
 ### M8 JSON 확장
 
 Notion 신규 버전의 metadata_json.first_paragraph_ordinal은 첫 일반 문단 청크 순서이며 없으면 null이다. 선택 수집 Job은 기존 요약에 pages(각 page_id, source_document_id, source_version_id)와 skipped_page_ids를 더한다. 미리보기는 Job을 생성하지 않는다.
+
+추천은 compile Job의 result_summary.stage가 recommend이며 rules_json은 사용자 확정 전 초안이다. categories.name의 계층 경로는 ` / `로 구분한다.

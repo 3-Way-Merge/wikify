@@ -40,8 +40,9 @@
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |
 | 토픽 | `GET·POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | 관심 토픽 CRUD (Phase 2 자율 수집 연계 대상) | 동기 |
 | 작업 | `GET /api/jobs/{job_id}/` | 비동기 Job 상태·요약·오류 조회 | 동기 |
+| 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증한 뒤 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
 | 스키마 | `GET·POST /api/schemas/` | 정리 규칙(`RulesJson`) 목록 및 새 revision 생성 | 동기 |
-| 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일 | `202` |
+| 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일. 선택 필드 source_version_ids가 있으면 실행 시 최신 버전 집합 불일치로 Job 실패 | `202` |
 | Dreaming | `POST /api/wiki/dreaming/run/` | 미처리 원문 증분 갱신·제안 생성 (+ `/api/internal/dreaming/run/` 내부 토큰 호환) | `202` |
 | Compaction | `POST /api/wiki/pages/{page_id}/compact/` | 연결된 원문 청크 기반 문서 전체 재구성 제안 생성 | `202` |
 | 위키 | `GET /api/wiki/pages/`, `GET·PUT /api/wiki/pages/{page_id}/` | 위키 목록·상세(출처 포함)·직접 편집(`base_version_no` 불일치 시 `409`) | 동기 |

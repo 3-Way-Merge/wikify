@@ -67,10 +67,15 @@ def _client_options(config: ModelConfig) -> dict:
     return options
 
 
-def invoke_structured(messages: list[tuple[str, str]], schema: type[BaseModel]) -> BaseModel:
+def invoke_structured(
+    messages: list[tuple[str, str]], schema: type[BaseModel], *, max_retries: int | None = None
+) -> BaseModel:
     """구조화 출력 호출. 다른 파트도 키를 따로 두지 않고 이 함수를 쓴다."""
     config = chat_config()
-    model = init_chat_model(config.model, model_provider=config.provider, **_client_options(config))
+    options = _client_options(config)
+    if max_retries is not None:
+        options["max_retries"] = max_retries
+    model = init_chat_model(config.model, model_provider=config.provider, **options)
     # 공급자 네이티브 구조화 출력이 기본이다. Sonnet 5.5 등은 도구 강제(tool_choice)를 받지 않아
     # function_calling이면 모델이 글로 답할 수 있다. 모델 프로필이 구조화 출력을 지원하지 않는다고
     # 하면(예: Haiku 5.5) 도구 호출로 받는다

@@ -14,7 +14,7 @@ from wiki import credentials, llm
 from wiki.compiler import mock, prompt
 from wiki.compiler.links import link_titles, title_terms
 from wiki.compiler.output import CompileOutput, LlmCompileResult
-from wiki.errors import CitationVerificationFailed, LlmOutputInvalid
+from wiki.errors import CitationVerificationFailed, LlmOutputInvalid, VersionConflict
 from wiki.jobs import start_job_once
 from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
 from wiki.sentences import build_sentences
@@ -30,20 +30,27 @@ UNVERIFIED = "CITATION_VERIFICATION_FAILED"
 MAX_RELATED_BODIES = 10
 
 
-def start_compile(source_document_ids, schema_id) -> Job:
+def start_compile(source_document_ids, schema_id, source_version_ids=None) -> Job:
     """컴파일 Job을 시작한다. 같은 입력의 Job이 대기·실행 중이면 그 Job을 돌려준다."""
     document_ids = [str(i) for i in source_document_ids]
     schema_id = str(schema_id)
     latest = SourceVersion.objects.filter(document_id__in=document_ids).values_list("document_id")
     versions = sorted(f"{d}:{n}" for d, n in latest.annotate(n=Max("version_no")))
-    key = [schema_id, versions, *credentials.chat_identity(), settings.USE_MOCK_LLM]
+    expected = sorted(map(str, source_version_ids or []))
+    key = [schema_id, versions, expected, *credentials.chat_identity(), settings.USE_MOCK_LLM]
     input_hash = hashlib.sha256(json.dumps(key).encode()).hexdigest()
     return start_job_once(
-        Job.JobType.COMPILE, input_hash, lambda: compile_sources(document_ids, schema_id)
+        Job.JobType.COMPILE,
+        input_hash,
+        lambda: (
+            compile_sources(document_ids, schema_id, expected)
+            if expected
+            else compile_sources(document_ids, schema_id)
+        ),
     )
 
 
-def compile_sources(source_document_ids: list[str], schema_id: str) -> dict:
+def compile_sources(source_document_ids: list[str], schema_id: str, expected=None) -> dict:
     """선택한 원문의 최신 버전을 스키마 규칙대로 컴파일해 위키 문서를 만들거나 갱신한다.
 
     문서 단위로 출처를 검증하고, 실패한 문서만 1회 다시 쓰게 한다. 통과한 문서가 없으면
@@ -52,6 +59,11 @@ def compile_sources(source_document_ids: list[str], schema_id: str) -> dict:
     schema = WikiSchema.objects.get(pk=schema_id)
     rules = schema.rules_json
     sources = load_sources(source_document_ids)
+    if (
+        expected
+        and sorted(str(chunks[0].source_version_id) for _, chunks in sources if chunks) != expected
+    ):
+        raise VersionConflict()
     chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
     pages = list(WikiPage.objects.order_by("title", "id"))
     # LLM을 기다리는 동안 들어온 직접 편집을 덮어쓰지 않도록 호출 전 버전을 기억한다
