@@ -162,3 +162,29 @@ def test_concurrent_requests_for_same_input_start_one_job(monkeypatch):
     assert len(results) == 2
     assert len(set(results)) == 1
     assert real_filter(input_hash="e" * 64).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_reindex_endpoint_reuses_active_job(settings, monkeypatch):
+    from wiki import versions
+
+    settings.DEV_BYPASS_AUTH = True
+    event = threading.Event()
+
+    def reindex():
+        event.wait(5)
+        return {"reindexed": 3, "failed": []}
+
+    monkeypatch.setattr(versions, "reindex_all", reindex)
+    client = APIClient()
+    try:
+        first = client.post("/api/wiki/reindex/")
+        assert first.status_code == 202
+        assert client.get("/api/jobs/active/").json()["active"]
+        second = client.post("/api/wiki/reindex/")
+        assert first.json()["job_id"] == second.json()["job_id"]
+    finally:
+        event.set()
+    done = _wait_until_finished(first.json()["job_id"])
+    assert done.result_summary == {"reindexed": 3, "failed": []}
+    assert not client.get("/api/jobs/active/").json()["active"]

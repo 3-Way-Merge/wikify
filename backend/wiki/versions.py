@@ -3,13 +3,15 @@
 불변 이력(AGENTS.md §7.2), category 저장, 커밋 뒤 재색인(§6.1)을 한곳에서 지킨다.
 """
 
+import hashlib
 import logging
 from functools import partial
 
 from django.db import transaction
 
 from search_rag import contracts
-from wiki.models import WikiCitation, WikiPage, WikiVersion
+from wiki.jobs import start_job_once
+from wiki.models import Job, WikiCitation, WikiPage, WikiVersion
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +75,10 @@ def citations_of(version: WikiVersion) -> set[tuple[str, str, str]]:
         (s, str(c), q)
         for s, c, q in rows.values_list("sentence_id", "source_chunk_id", "quote_text")
     }
+
+
+def start_reindex():
+    return start_job_once(Job.JobType.REINDEX, hashlib.sha256(b"reindex").hexdigest(), reindex_all)
 
 
 def reindex_all() -> dict:
