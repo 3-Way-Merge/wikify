@@ -776,3 +776,70 @@ def test_save_source_version_concurrent_duplicate_returns_versions_created_zero(
     }
     # JSON 직렬화 가능 검증 (UUID 객체 누출 방지)
     json.dumps(summary)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert_num_queries):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    child = str(UUID(int=1))
+    calls = []
+
+    def get(self, url, **kwargs):
+        calls.append(url)
+        if "/pages/" in url:
+            return httpx.Response(
+                200, json={"properties": {}, "last_edited_time": "2024-01-01T00:00:00Z"}
+            )
+        if child in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [_paragraph("골라서 가져온 문서입니다."), _child(str(UUID(int=2)))]
+                },
+            )
+        if NOTION_UUID in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        _child(child),
+                        _child(child),
+                        {
+                            "type": "image",
+                            "image": {"external": {"url": "https://invalid.example/a.png"}},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"results": []})
+
+    monkeypatch.setattr(httpx.Client, "get", get)
+    body = {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL}
+    client = APIClient()
+    url = "/api/sources/notion/"
+    with django_assert_num_queries(1) as queries:
+        res = client.post(url + "preview/", body, format="json")
+    assert queries[0]["sql"].startswith("SELECT")
+    assert res.status_code == 200
+    assert [p["depth"] for p in res.json()["pages"]] == [0, 1, 2]
+    assert not Job.objects.exists()
+    assert not SourceDocument.objects.exists()
+    calls.clear()
+    for invalid in [[], None, ["bad"], [child] * 51]:
+        assert (
+            client.post(url, {**body, "selected_page_ids": invalid}, format="json").status_code
+            == 400
+        )
+    assert not calls
+    job = _wait_job(
+        client.post(url, {**body, "selected_page_ids": [child]}, format="json").json()["job_id"]
+    )
+    assert job.result_summary["documents_collected"] == 1
+    assert SourceDocument.objects.get().external_id == UUID(child).hex
+    assert [u for u in calls if "/blocks/" in u] == [
+        f"https://api.notion.com/v1/blocks/{child}/children"
+    ]
+    assert client.post(url + "preview/", body, format="json").json()["pages"][1][
+        "already_collected"
+    ]

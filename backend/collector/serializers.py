@@ -9,13 +9,22 @@ from collector.models import SourceChunk, SourceDocument, Topic
 from collector.services import create_topic
 
 
-class NotionCollectRequestSerializer(serializers.Serializer):
+class NotionPreviewRequestSerializer(serializers.Serializer):
     notion_token = serializers.CharField(
         write_only=True,
         allow_blank=False,
         trim_whitespace=True,
     )
     page_url = serializers.CharField(allow_blank=False, max_length=2048)
+
+
+class NotionCollectRequestSerializer(NotionPreviewRequestSerializer):
+    selected_page_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, min_length=1, max_length=50
+    )
+
+    def validate_selected_page_ids(self, ids):
+        return list(dict.fromkeys(i.hex for i in ids))
 
 
 class UploadSourceRequestSerializer(serializers.Serializer):

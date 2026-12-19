@@ -92,3 +92,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 cd backend && pytest collector/tests/test_local_folder_api.py collector/tests/test_local_folder_engine.py wiki/tests/test_dreaming_local.py   # 37개
 cd backend && pytest wiki/tests/test_jobs.py   # 이 Run이 더한 2개 포함. 이 Run이 더한 테스트는 모두 39개(전체 598 = 559 + 39)
 ```
+
+## 6. M8 Notion 선택 수집
+
+동기 POST /api/sources/notion/preview/는 30초 안에 루트 포함 깊이 0~3, 최대 50개의 페이지 메타데이터만 돌려준다. Job과 원문을 저장하지 않는다. POST /api/sources/notion/에 selected_page_ids를 주면 해당 페이지만 수집한다. 빈 배열·null은 거절하고 생략 시 기존 재귀 수집을 유지한다. 미변경 스킵은 services.py의 수정 분·동기화 블록·이미지 조건을 따른다.

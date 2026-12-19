@@ -8,6 +8,7 @@ from collector.views import (
     LocalFolderCollectView,
     LocalFolderListView,
     NotionCollectView,
+    NotionPreviewView,
     SourceListView,
     TopicDetailView,
     TopicListView,
@@ -17,6 +18,7 @@ from collector.views import (
 urlpatterns = [
     path("auth/google/", GoogleLoginView.as_view(), name="auth-google"),
     path("sources/", SourceListView.as_view(), name="source-list"),
+    path("sources/notion/preview/", NotionPreviewView.as_view(), name="sources-notion-preview"),
     path("sources/notion/", NotionCollectView.as_view(), name="sources-notion"),
     path("sources/upload/", UploadSourceView.as_view(), name="sources-upload"),
     path("sources/local-folders/", LocalFolderListView.as_view(), name="sources-local-folders"),

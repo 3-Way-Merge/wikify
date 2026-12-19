@@ -132,3 +132,7 @@
 | `latency_ms` | `INTEGER` | YES | - | 검색+응답 소요 시간(ms) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 질문 시각 (UTC) |
 | `session_id` | `UUID` | YES | - | 대화 세션 표시(요청의 `session_id`). 세션 테이블·FK 없음 |
+
+### M8 JSON 확장
+
+Notion 신규 버전의 metadata_json.first_paragraph_ordinal은 첫 일반 문단 청크 순서이며 없으면 null이다. 선택 수집 Job은 기존 요약에 pages(각 page_id, source_document_id, source_version_id)와 skipped_page_ids를 더한다. 미리보기는 Job을 생성하지 않는다.
