@@ -30,6 +30,20 @@ const valid = computed(
     criteria.value.trim() &&
     sections.value.split(",").some((s) => s.trim())
 );
+// 경로 편집은 같은 부모 아래의 하위 분류에도 반영한다.
+function rename(index, value) {
+  const old = names.value[index];
+  const next = value
+    .split("/")
+    .map((s) => s.trim())
+    .join(" / ");
+  paths.value = paths.value.map((p, i) => {
+    if (i === index) return value;
+    return old && names.value[i].startsWith(old + " / ")
+      ? next + names.value[i].slice(old.length)
+      : p;
+  });
+}
 async function run(path, body) {
   const job = await api(path, { method: "POST", body });
   const result = await waitForJob(job.job_id);
@@ -37,6 +51,7 @@ async function run(path, body) {
   return result.result_summary;
 }
 async function choose(kind) {
+  if (mode.value === kind) return;
   mode.value = kind;
   error.value = "";
   if (kind === "date") {
@@ -95,11 +110,15 @@ async function compile() {
         },
       },
     });
-    await run("/wiki/compile/", {
+    const result = await run("/wiki/compile/", {
       source_document_ids: props.rows.map((r) => r.id),
       source_version_ids: props.rows.map((r) => r.version),
       schema_id: schema.id,
     });
+    if (result.failed_pages.length) {
+      error.value = `출처 확인에 실패한 문서 ${result.failed_pages.length}개는 반영하지 않았습니다.`;
+      return;
+    }
     emit("compiled");
   } catch (e) {
     error.value = e.message;
@@ -143,7 +162,12 @@ defineExpose({ busy });
         class="path"
         :style="{ paddingLeft: Math.min(4, p.split('/').length - 1) * 10 + 'px' }"
       >
-        <input v-model="paths[i]" :aria-label="'분류 경로 ' + (i + 1)" />
+        <span v-if="p.includes('/')" aria-hidden="true">└</span>
+        <input
+          :value="p"
+          :aria-label="'분류 경로 ' + (i + 1)"
+          @input="rename(i, $event.target.value)"
+        />
         <button class="btn" @click="paths.splice(i + 1, 0, p + ' / ')">하위 추가</button>
         <button class="btn" :disabled="paths.length === 1" @click="paths.splice(i, 1)">삭제</button>
       </div>

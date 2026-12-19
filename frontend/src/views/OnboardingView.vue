@@ -27,7 +27,7 @@ const KINDS = {
 
 const kind = ref(""); // 고른 원문 종류. 비어 있으면 고르는 단계
 const collected = ref(null); // 가져온 원문 행 [{id, ...}]
-const summary = ref(null); // 로컬 폴더 수집의 result_summary (Notion은 없음)
+const summary = ref(null); // 선택 수집 또는 폴더 수집 요약
 const form = ref(null);
 // 수집·엔진 재시작 중에 폼을 떠나면 결과를 놓치거나 멈춘 엔진에 요청하게 되므로 이동을 잠근다
 const setup = ref(null);

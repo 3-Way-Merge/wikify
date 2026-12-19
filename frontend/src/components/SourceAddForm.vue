@@ -212,20 +212,20 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
           <label>
             페이지 URL 또는 ID
             <input
-              @input="preview = null"
               name="page_url"
               required
               placeholder="https://www.notion.so/…"
+              @input="preview = null"
             />
           </label>
           <label>
             Integration 토큰
             <input
-              @input="preview = null"
               name="notion_token"
               type="password"
               autocomplete="off"
               required
+              @input="preview = null"
             />
             <small>토큰은 미리보기와 수집에만 쓰고 저장하지 않습니다.</small>
           </label>
