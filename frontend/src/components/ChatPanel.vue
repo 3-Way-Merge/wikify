@@ -21,6 +21,8 @@ const HISTORY_SIZE = 5;
 const exchanges = ref([]);
 const question = ref("");
 const log = ref(null);
+const input = ref(null);
+let sessionId = crypto.randomUUID();
 const busy = computed(() => exchanges.value.some((item) => item.pending));
 let localSeq = 0;
 
@@ -66,7 +68,11 @@ async function ask(item) {
   try {
     const res = await api("/chat/", {
       method: "POST",
-      body: { question: item.question, retrieval_mode: "hybrid" },
+      body: {
+        question: item.question,
+        retrieval_mode: "hybrid",
+        session_id: sessionId,
+      },
     });
     item.answer = res.answer;
     item.citations = res.citations;
@@ -93,6 +99,12 @@ function send() {
     error: "",
   });
   ask(exchanges.value.at(-1));
+}
+
+function newChat() {
+  exchanges.value = [];
+  sessionId = crypto.randomUUID();
+  input.value.focus();
 }
 
 function onEnter(event) {
@@ -164,8 +176,14 @@ function onEnter(event) {
         </article>
       </div>
     </div>
+    <div class="chat-actions">
+      <button type="button" class="btn" :disabled="busy || !exchanges.length" @click="newChat">
+        새 대화
+      </button>
+    </div>
     <form class="composer" @submit.prevent="send">
       <textarea
+        ref="input"
         v-model="question"
         rows="2"
         aria-label="위키에 질문하기"
@@ -264,6 +282,12 @@ function onEnter(event) {
 .exchange:hover .latency,
 .exchange:focus-within .latency {
   opacity: 1;
+}
+.chat-actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin: 8px 16px;
 }
 .composer {
   display: flex;

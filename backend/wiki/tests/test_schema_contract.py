@@ -146,6 +146,7 @@ SCHEMA = {
             "retrieval_mode": False,
             "latency_ms": True,
             "created_at": False,
+            "session_id": True,
         },
         "unique": [],
         "fk": {},

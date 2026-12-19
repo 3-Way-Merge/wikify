@@ -11,6 +11,7 @@ class ChatRequestSerializer(serializers.Serializer):
     retrieval_mode = serializers.ChoiceField(
         choices=ChatLog.RetrievalMode.choices, default=ChatLog.RetrievalMode.HYBRID
     )
+    session_id = serializers.UUIDField(allow_null=True, default=None)
 
 
 class ChatAnswerSerializer(serializers.ModelSerializer):

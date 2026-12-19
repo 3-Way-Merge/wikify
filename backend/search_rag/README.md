@@ -9,8 +9,9 @@
 | `contracts.py` | 검색 경계 (`SEARCH_BACKEND=sqlite`(기본) ↔ `elasticsearch` ↔ `db`) |
 | `sqlite_index.py` | SQLite `search.sqlite3` FTS5 `unicode61` BM25(`-bm25`, 열 가중치 2/2/1) + float32 BLOB numpy 코사인 `(1+cos)/2`, `elasticsearch` 패키지를 불러오지 않음 |
 | `es_client.py` | ES `wiki_sections` 인덱스 관리(Nori `wiki_nori` + 768차원 cosine `dense_vector`), 두 백엔드가 같이 쓰는 임베딩·Python-side RRF(`k=60`). ES 패키지는 쓸 때만 불러옴 |
-| `chatbot.py` | 2단계 보류 관문(1차 모드별 점수 임계값 + 2차 LLM `insufficient`/인용 검증) 및 `POST /api/chat/` 처리 |
+| `chatbot.py` | 2단계 보류 관문(1차 모드별 점수 임계값 + 2차 LLM `insufficient`/인용 검증) 및 `POST /api/chat/` 처리. 질문 그대로 검색하고, `insufficient`이면 인용 원문 청크로 1회 드릴다운(인용 재검증, 실패 시 보류) |
 | `management/commands/eval_search.py` | 10문항(`keyword` · `vector` · `hybrid`) Hit@3 · 보류 정확도 · 평균 지연 실측 커맨드 |
+| `management/commands/eval_rag.py` | ADR 0007 실험 커맨드. `seeds/eval/` 평가 세트로 기준선 → `+drilldown` 단계와 Gold·Bronze 비교를 실제 LLM으로 채점(문자열 대조) |
 
 ## 2. 검색 모드별 점수·보류 규칙
 
@@ -25,6 +26,7 @@ cd backend
 .venv/bin/python manage.py reindex_wiki        # 기본 DB=sqlite, SEARCH_BACKEND=sqlite
 .venv/bin/python manage.py eval_search         # Hit@3 · Gate(정답 관문 통과) · Refusal · 지연
 DB=postgres SEARCH_BACKEND=elasticsearch RAG_SCORE_THRESHOLD_KEYWORD=3.5 .venv/bin/python manage.py eval_search  # 비교용(Docker)
+DB=sqlite SQLITE_PATH=/tmp/wikify-eval/g.sqlite3 SEARCH_BACKEND=sqlite .venv/bin/python manage.py eval_rag --out /tmp/wikify-eval/rag.json  # gold.json을 넣은 DB(seeds/README.md), 실제 LLM 호출(--max-llm-calls 기본 400)
 SEARCH_BACKEND=db .venv/bin/pytest search_rag -q
 ```
 

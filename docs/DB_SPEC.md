@@ -131,3 +131,4 @@
 | `retrieval_mode` | `VARCHAR(16)` | NO | - | `keyword`, `vector`, `hybrid` |
 | `latency_ms` | `INTEGER` | YES | - | 검색+응답 소요 시간(ms) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 질문 시각 (UTC) |
+| `session_id` | `UUID` | YES | - | 대화 세션 표시(요청의 `session_id`). 세션 테이블·FK 없음 |
