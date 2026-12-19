@@ -843,3 +843,36 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
     assert client.post(url + "preview/", body, format="json").json()["pages"][1][
         "already_collected"
     ]
+
+
+@pytest.mark.django_db
+def test_preview_limits_and_timeout(monkeypatch):
+    from collector import services
+    from collector.exceptions import NotionUpstreamError
+
+    root = NotionPageMeta(NOTION_HEX_ID, NOTION_UUID, "루트", NOTION_URL)
+    monkeypatch.setattr(services, "preflight_notion_page", lambda **kw: root)
+    calls = []
+
+    def children(root_block_id, **kw):
+        calls.append(root_block_id)
+        return [_child(str(UUID(int=len(calls))))]
+
+    monkeypatch.setattr(services, "fetch_notion_blocks_recursive", children)
+    args = {"notion_token": "test", "page_url": NOTION_URL}
+    tree = services.preview_notion(**args)
+    assert [p["depth"] for p in tree["pages"]] == [0, 1, 2, 3]
+    assert len(calls) == 3
+    monkeypatch.setattr(
+        services,
+        "fetch_notion_blocks_recursive",
+        lambda **kw: [_child(str(UUID(int=i))) for i in range(1, 60)],
+    )
+    tree = services.preview_notion(**args)
+    assert len(tree["pages"]) == 50 and tree["limit_reached"]
+    from types import SimpleNamespace
+
+    clock = iter([0, 0, 31])
+    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(NotionUpstreamError):
+        services.preview_notion(**args)

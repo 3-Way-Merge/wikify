@@ -78,7 +78,7 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
 
 def _child_pages(blocks):
     for block in blocks:
-        if block["type"] == "child_page":
+        if block.get("type") == "child_page":
             yield block
         else:
             yield from _child_pages(block.get("_children", []))
