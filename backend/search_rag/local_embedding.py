@@ -6,6 +6,7 @@ import functools
 import hashlib
 import os
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -87,6 +88,9 @@ def pool(hidden: np.ndarray, dim: int) -> list[float]:
     return (vector / np.linalg.norm(vector)).tolist()
 
 
+_init_lock = threading.Lock()
+
+
 @functools.lru_cache(maxsize=1)
 def _load():
     import onnxruntime
@@ -103,7 +107,8 @@ def _load():
 def embed(texts: list[str], *, is_query: bool = False) -> list[list[float]] | None:
     if not is_ready():
         return None
-    tokenizer, session = _load()
+    with _init_lock:
+        tokenizer, session = _load()
     past_inputs = [item for item in session.get_inputs() if item.name.startswith("past_key_values")]
     vectors: list[list[float]] = []
     for text in texts:
