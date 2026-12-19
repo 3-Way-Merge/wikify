@@ -1156,7 +1156,7 @@ button.cite:hover {
 .diff .d2h-code-line-prefix {
   flex: none;
   width: 24px;
-  color: var(--ink-2);
+  color: var(--ink);
   text-align: center;
 }
 .diff .d2h-code-line del,
