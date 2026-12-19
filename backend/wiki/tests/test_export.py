@@ -49,10 +49,15 @@ def test_export_url_filter():
         "https://u:p@example.org",
         "https://example.org/?token=x",
         "https://example.org/#access_token=x",
+        "https://example.org/v?f=file:///Users/sj/a.md",
+        "https://example.org/v?f=%2FUsers%2Fsj%2Fa.md",
+        "https://d.example.net/a?Policy=x&Signature=y&Key-Pair-Id=z",
+        "https://d.example.net/a#policy=x",
         None,
     ]:
         assert not _safe_url(url)
-    assert "https://example.org/" in _safe_url("https://example.org/")
+    for url in ["https://example.org/", "https://example.org/a?page=2#top"]:
+        assert url in _safe_url(url)
 
 
 def _version(title="출처", quote="안전한 인용입니다.", body=None, url=None, page_title="누출"):
@@ -90,6 +95,12 @@ LEAKS = [
     ({"title": "[/Users/sj/private.md]"}, "/Users/sj"),
     ({"quote": '설정은 "C:\\Users\\sj\\private.md" 입니다.'}, "Users"),
     ({"quote": "경로=/home/sj/private.md 입니다."}, "/home/sj"),
+    ({"quote": "경로:/srv/data/private.md"}, "/srv/data"),
+    ({"quote": "경로 ~/data/private.md"}, "~/data"),
+    ({"quote": "공유 \\\\fileserver\\team\\private.md"}, "fileserver"),
+    ({"quote": "https://d.example.net/a?Policy=secret&Key-Pair-Id=K"}, "secret"),
+    ({"quote": "https://d.example.net/a#Key-Pair-Id=secret"}, "secret"),
+    ({"quote": "https%3A%2F%2Fb.example.org%2Ff%3Ftoken%3Dsecret"}, "secret"),
     ({"quote": "경로 %2Fsrv%2Fdata%2Fprivate.md"}, "%2Fsrv"),
     ({"body": "본문 `/srv/data/private.md` 입니다. [1]"}, "/srv/data"),
     ({"body": "본문 HTTPS://b.example.org/f?token=secret 입니다. [1]"}, "secret"),
@@ -116,7 +127,10 @@ def test_export_keeps_safe_links_paths_and_code():
     from wiki.export import markdown
 
     call_command("loaddata", "demo", verbosity=0)
-    body = "링크 https://example.org/srv/a_b.md 와 `x = 1/2` 입니다. [1]\n\n```\nand/or\n```"
+    body = (
+        "링크 http://localhost:8000/api/jobs/1/ https://example.org/srv/a_b.md"
+        " 와 `x = 1/2` 입니다. [1]\n\n```\nand/or\n```"
+    )
     version = _version(
         title="notes/sub/a_b.md",
         quote="https://example.org/a_b 와 and/or 2026/12/20 읽기/쓰기",

@@ -12,6 +12,12 @@ from wiki.models import WikiCitation, WikiVersion
 from wiki.sentences import mask_code, parse_markers
 from wiki.validator.citations import match_quote
 
+# 앞 글자가 단어·경로 일부가 아닌 `/a/b`·`~/a`·`C:\`·`C:/`,
+# 그리고 `\\서버\공유`·file:/를 로컬 경로로 본다.
+LOCAL_PATH = re.compile(
+    r"(?i)file:/|(?<![\w/.-])(?:[a-z]:[\\/]|/[\w.-]+/[\w.-]|~/)|(?<!\\)\\\\[\w.$-]+\\"
+)
+
 
 def _safe_url(url):
     if not url or any(c in url for c in " <>\r\n\\"):
@@ -30,11 +36,14 @@ def _safe_url(url):
         "api_key",
         "apikey",
         "expires",
+        "policy",
+        "key-pair-id",
     }
     if (
         parsed.scheme not in ("http", "https")
         or not parsed.hostname
         or parsed.username is not None
+        or LOCAL_PATH.search(unquote(url))
         or any(
             k.lower() in private_keys or k.lower().startswith(("x-amz-", "x-goog-"))
             for k, _ in parse_qsl(f"{parsed.query}&{parsed.fragment}", keep_blank_values=True)
@@ -88,12 +97,11 @@ def markdown(version, files):
                 ]
             )
     result = "\n".join(lines)
-    plain = "\n".join(plain)
+    plain = unquote("\n".join(plain))
     for url in re.findall(r"(?i)https?://[^\s<>)]+", plain):
         if not _safe_url(url):
             raise ValueError("비공개 링크가 포함되었습니다.")
-    # 앞 글자가 단어·URL 일부가 아닌 `/a/b`, `C:\`, `C:/`, file://를 로컬 경로로 본다.
-    if re.search(r"(?i)file:/|(?<![\w/:.~-])(?:[a-z]:[\\/]|/[\w.-]+/[\w.-])", unquote(plain)):
+    if LOCAL_PATH.search(plain):
         raise ValueError("로컬 경로가 포함되었습니다.")
     return result
 
