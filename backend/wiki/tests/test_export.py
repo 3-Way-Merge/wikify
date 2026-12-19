@@ -48,7 +48,82 @@ def test_export_url_filter():
         "javascript:alert(1)",
         "https://u:p@example.org",
         "https://example.org/?token=x",
+        "https://example.org/#access_token=x",
         None,
     ]:
         assert not _safe_url(url)
     assert "https://example.org/" in _safe_url("https://example.org/")
+
+
+def _version(title="출처", quote="안전한 인용입니다.", body=None, url=None, page_title="누출"):
+    from collector.models import SourceChunk, SourceDocument, SourceVersion
+    from wiki.models import WikiSchema, WikiVersion
+
+    doc = SourceDocument.objects.create(
+        source_type="text", external_id=title, title=title, original_url=url
+    )
+    source = SourceVersion.objects.create(
+        document=doc, version_no=1, content_hash=title, body_md=quote
+    )
+    chunk = SourceChunk.objects.create(
+        source_version=source, locator="p1", body_text=quote, ordinal=1
+    )
+    page = WikiPage.objects.create(slug="leak", title=page_title, current_version_no=1)
+    version = WikiVersion.objects.create(
+        wiki_page=page,
+        schema=WikiSchema.objects.first(),
+        version_no=1,
+        body_md=body or "본문입니다. [1]",
+        sentences_json=[],
+        author_type="llm",
+    )
+    WikiCitation.objects.create(
+        wiki_version=version, sentence_id="s1", source_chunk=chunk, quote_text=quote
+    )
+    return version
+
+
+LEAKS = [
+    ({"quote": "파일은 /srv/data/private.md 에 있습니다."}, "/srv/data"),
+    ({"title": "/srv/data/private.md"}, "/srv/data"),
+    ({"page_title": "/srv/data/private.md"}, "/srv/data"),
+    ({"title": "[/Users/sj/private.md]"}, "/Users/sj"),
+    ({"quote": '설정은 "C:\\Users\\sj\\private.md" 입니다.'}, "Users"),
+    ({"quote": "경로=/home/sj/private.md 입니다."}, "/home/sj"),
+    ({"quote": "경로 %2Fsrv%2Fdata%2Fprivate.md"}, "%2Fsrv"),
+    ({"body": "본문 `/srv/data/private.md` 입니다. [1]"}, "/srv/data"),
+    ({"body": "본문 HTTPS://b.example.org/f?token=secret 입니다. [1]"}, "secret"),
+    ({"quote": "링크 HTTPS://b.example.org/f?X-Amz-Signature=secret"}, "secret"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("kwargs", "secret"), LEAKS)
+def test_export_blocks_local_paths_and_signed_urls(kwargs, secret):
+    from wiki.export import markdown
+
+    call_command("loaddata", "demo", verbosity=0)
+    version = _version(**kwargs)
+    with pytest.raises(ValueError, match=r"로컬 경로|비공개 링크") as error:
+        markdown(version, {})
+    assert secret not in str(error.value)
+    with pytest.raises(ValueError, match=r"로컬 경로|비공개 링크"):
+        export_wiki(BytesIO())
+
+
+@pytest.mark.django_db
+def test_export_keeps_safe_links_paths_and_code():
+    from wiki.export import markdown
+
+    call_command("loaddata", "demo", verbosity=0)
+    body = "링크 https://example.org/srv/a_b.md 와 `x = 1/2` 입니다. [1]\n\n```\nand/or\n```"
+    version = _version(
+        title="notes/sub/a_b.md",
+        quote="https://example.org/a_b 와 and/or 2026/12/20 읽기/쓰기",
+        body=body,
+        url="https://example.org/doc#section-2",
+    )
+    text = markdown(version, {})
+    assert body in text
+    assert "[원문 보기](<https://example.org/doc#section-2>)" in text
+    assert "https://example.org/a\\_b" in text

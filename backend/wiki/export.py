@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from django.db.models import F
@@ -37,7 +37,7 @@ def _safe_url(url):
         or parsed.username is not None
         or any(
             k.lower() in private_keys or k.lower().startswith(("x-amz-", "x-goog-"))
-            for k, _ in parse_qsl(parsed.query, keep_blank_values=True)
+            for k, _ in parse_qsl(f"{parsed.query}&{parsed.fragment}", keep_blank_values=True)
         )
     ):
         return ""
@@ -63,6 +63,8 @@ def markdown(version, files):
     ):
         citations[c.sentence_id].append(c)
     lines = [f"# {_text(version.wiki_page.title)}", "", body, "", "## 출처", ""]
+    # 이스케이프 전 값을 검사해야 `\_`·`\[` 같은 Markdown 이스케이프가 판정을 흐리지 않는다.
+    plain = [version.wiki_page.title, body]
     for number, *_ in parse_markers(version.body_md):
         if not citations[f"s{number}"]:
             raise ValueError("본문 마커에 대응하는 출처가 없습니다.")
@@ -75,6 +77,7 @@ def markdown(version, files):
             location = chunk.locator
             if doc.source_type == "local_file":
                 location = f"문단 {chunk.ordinal}"
+            plain.extend([doc.title, location, c.quote_text])
             lines.extend(
                 [
                     f"### [{number}] {_text(doc.title)} · v{source.version_no} · {_text(location)}"
@@ -85,13 +88,12 @@ def markdown(version, files):
                 ]
             )
     result = "\n".join(lines)
-    for url in re.findall(r"https?://[^\s<>)]+", result):
+    plain = "\n".join(plain)
+    for url in re.findall(r"(?i)https?://[^\s<>)]+", plain):
         if not _safe_url(url):
             raise ValueError("비공개 링크가 포함되었습니다.")
-    if re.search(
-        r"(?i)file://|(?:^|[\s(\x60])(?:[a-z]:[\\/]|/(?:Users|home|private|tmp|var|Volumes|opt|etc|mnt|root)/)",
-        result,
-    ):
+    # 앞 글자가 단어·URL 일부가 아닌 `/a/b`, `C:\`, `C:/`, file://를 로컬 경로로 본다.
+    if re.search(r"(?i)file:/|(?<![\w/:.~-])(?:[a-z]:[\\/]|/[\w.-]+/[\w.-])", unquote(plain)):
         raise ValueError("로컬 경로가 포함되었습니다.")
     return result
 
