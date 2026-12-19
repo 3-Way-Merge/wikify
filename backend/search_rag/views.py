@@ -6,18 +6,11 @@ from search_rag.chatbot import answer_question
 from search_rag.models import ChatLog
 
 
-class ChatTurnSerializer(serializers.Serializer):
-    question = serializers.CharField()
-    answer = serializers.CharField()
-
-
 class ChatRequestSerializer(serializers.Serializer):
     question = serializers.CharField()
     retrieval_mode = serializers.ChoiceField(
         choices=ChatLog.RetrievalMode.choices, default=ChatLog.RetrievalMode.HYBRID
     )
-    # 오래된 순, 최근 3턴까지. 넘으면 잘라 받지 않고 400이다
-    history = ChatTurnSerializer(many=True, max_length=3, default=list)
     session_id = serializers.UUIDField(allow_null=True, default=None)
 
 

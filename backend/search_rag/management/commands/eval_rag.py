@@ -1,9 +1,10 @@
 """RAG 품질 평가 커맨드 (ADR 0007 §3~§6).
 
-실험 ①: 기준선 → `+history Rewrite` → `+2단 드릴다운` 3단계(A~H 48문항). 실험 ②: `Gold` ·
-`Bronze` · `Gold+드릴다운`(`history`가 없는 A~D·G·H·I 44문항). 단계 전환은 제품 코드의 플래그
-없이 이 커맨드 안에서 `chatbot._drilldown`을 바꿔 끼우고 `history`를 비워서만 한다.
-기각된 단계 1(별칭 색인·적응형 RRF 가중치)은 커밋 `e242469`의 이 커맨드로 쟀다(ADR 0007 §9).
+실험 ①: 기준선 → `+2단 드릴다운` 2단계(A~D·G·H 36문항). 실험 ②: `Gold` · `Bronze` ·
+`Gold+드릴다운`(앞 대화가 없는 A~D·G·H·I 44문항). 단계 전환은 제품 코드의 플래그 없이
+이 커맨드 안에서 `chatbot._drilldown`을 바꿔 끼워서만 한다.
+기각된 단계 1(별칭 색인·적응형 RRF 가중치)은 커밋 `e242469`, 단계 2(앞 대화 질의 재작성)는
+커밋 `87b45fc`의 이 커맨드로 쟀다(ADR 0007 §9). E·F 문항은 단계 2만 겨냥해 지금은 돌지 않는다.
 채점은 모두 문자열 대조이고 LLM 채점은 없다.
 """
 
@@ -33,11 +34,10 @@ MODE = "hybrid"
 # 숫자 사이 쉼표만 뺀다(`1,740` = `1740`). 그 밖의 정규화는 하지 않는다(실측 전 고정)
 DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
 ANSWER_SCHEMAS = ("LlmChatAnswer", "LlmDrilldownAnswer")
-# (이름, history, 드릴다운)
+# (이름, 드릴다운)
 STAGES = [
-    ("0 기준선", False, False),
-    ("2 +history", True, False),
-    ("3 +drilldown", True, True),
+    ("0 기준선", False),
+    ("3 +drilldown", True),
 ]
 
 
@@ -58,15 +58,6 @@ def hit_at_3(
 
 def is_correct(answer: str, answer_terms: list[str]) -> bool:
     return answer != chatbot.HOLD_ANSWER and all(_has(answer, t) for t in answer_terms)
-
-
-def is_contaminated(
-    query: str, history_terms: list[str], citations: list[dict], history_page_id: str
-) -> bool:
-    """재작성한 질의에 앞 주제 핵심어가 있거나 답변 인용에 앞 주제 문서가 있다."""
-    return any(_has(query, t) for t in history_terms) or any(
-        c["wiki_page_id"] == history_page_id for c in citations
-    )
 
 
 def has_noise(evidence: list[dict], noise_chunk_ids: set[str]) -> bool:
@@ -93,7 +84,6 @@ class Recorder:
     def reset(self) -> None:
         self.calls: Counter = Counter()
         self.tokens = 0
-        self.query: str | None = None
         self.hits: list[dict] = []
         self.search_ms = 0.0
         self.evidence: list[dict] = []
@@ -110,8 +100,6 @@ class Recorder:
             text = "\n".join(content for _, content in messages)
             self.tokens += len(tiktoken.get_encoding("o200k_base").encode(text))
         result = self._invoke(messages, schema)
-        if schema is chatbot.LlmRewrite:
-            self.query = result.query
         if schema is chatbot.LlmDrilldownAnswer:
             self.drilldown_insufficient = result.insufficient
         return result
@@ -169,7 +157,6 @@ def _summary(rows: list[dict]) -> dict[str, Any]:
         "correct": _ratio(rows, "correct"),
         "false_hold": _ratio(rows, "held", "ABCDEF"),
         "false_answer": sum(not r["held"] for r in rows if r["expected"] == "hold"),
-        "contamination": _ratio(rows, "contaminated"),
         "g_correct": _ratio(rows, "correct", "G"),
         "noise": _ratio(rows, "noise"),
         "conflict": _ratio(rows, "conflict"),
@@ -188,7 +175,7 @@ def _summary(rows: list[dict]) -> dict[str, Any]:
 
 
 class Command(BaseCommand):
-    help = "ADR 0007 실험 ①(3단계)과 실험 ②(Gold·Bronze·Gold+드릴다운)를 채점한다."
+    help = "ADR 0007 실험 ①(2단계)과 실험 ②(Gold·Bronze·Gold+드릴다운)를 채점한다."
 
     def add_arguments(self, parser):
         parser.add_argument("--out", help="결과 JSON 경로")
@@ -218,9 +205,8 @@ class Command(BaseCommand):
             ).values_list("id", flat=True)
         }
         self.slug_of = {str(pk): slug for pk, slug in WikiPage.objects.values_list("id", "slug")}
-        self.page_of = {slug: pk for pk, slug in self.slug_of.items()}
-        exp1 = [q for q in questions if q["category"] in "ABCDEFGH"]
-        exp2 = [q for q in questions if "history" not in q and q["category"] in "ABCDGHI"]
+        exp1 = [q for q in questions if q["category"] in "ABCDGH"]
+        exp2 = [q for q in questions if q["category"] in "ABCDGHI"]
 
         self.runs: dict[str, list[dict]] = {}
         self.rec = Recorder(
@@ -299,37 +285,35 @@ class Command(BaseCommand):
             )
 
     def _experiment_1(self, questions: list[dict]) -> None:
-        for name, history, drilldown in STAGES:
+        for name, drilldown in STAGES:
             with ExitStack() as stack:
                 self._stage(stack, drilldown)
                 for q in questions:
-                    self._ask(name, q, q.get("history", []) if history else [])
+                    self._ask(name, q)
 
     def _experiment_2(self, questions: list[dict]) -> None:
-        # history가 없는 문항은 단계 2·3과 설정이 같으므로 그 행을 다시 쓰고 I 문항만 새로 돈다
-        for name, (stage, _, drilldown) in (("Gold", STAGES[1]), ("Gold+drilldown", STAGES[2])):
+        # 실험 ①의 행을 다시 쓰고 I 문항만 새로 돈다
+        for name, (stage, drilldown) in (("Gold", STAGES[0]), ("Gold+drilldown", STAGES[1])):
             done = {r["id"]: r for r in self.runs[stage]}
             self.runs[name] = [done[q["id"]] for q in questions if q["id"] in done]
             with ExitStack() as stack:
                 self._stage(stack, drilldown)
                 for q in questions:
                     if q["id"] not in done:
-                        self._ask(name, q, [])
+                        self._ask(name, q)
         with override_settings(SEARCH_SQLITE_PATH=self.paths["bronze"]):
             for q in questions:
-                self._ask("Bronze", q, [], bronze=True)
+                self._ask("Bronze", q, bronze=True)
 
-    def _ask(self, run: str, q: dict, history: list[dict], bronze: bool = False) -> None:
+    def _ask(self, run: str, q: dict, bronze: bool = False) -> None:
         rec = self.rec
         rec.reset()
         started = time.monotonic()
         if bronze:
-            answer, citations = _bronze_answer(q["question"])
+            answer, _ = _bronze_answer(q["question"])
         else:
-            log = chatbot.answer_question(q["question"], MODE, history=history)
-            answer, citations = log.answer, log.citations_json
+            answer = chatbot.answer_question(q["question"], MODE).answer
         total_ms = (time.monotonic() - started) * 1000
-        query = rec.query or q["question"]
         doc_of, gold_doc = (
             (self.source_of, q.get("gold_source")) if bronze else (self.slug_of, q.get("gold_slug"))
         )
@@ -337,7 +321,6 @@ class Command(BaseCommand):
             "id": q["id"],
             "category": q["category"],
             "expected": q["expected"],
-            "query": query,
             "answer": answer,
             "held": answer == chatbot.HOLD_ANSWER,
             "hit3": hit_at_3(rec.hits, doc_of, gold_doc, q["gold_terms"])
@@ -345,11 +328,6 @@ class Command(BaseCommand):
             else None,
             "gate": chatbot._passes_score_gate(rec.hits),
             "correct": is_correct(answer, q["answer_terms"]) if "answer_terms" in q else None,
-            "contaminated": is_contaminated(
-                query, q["history_terms"], citations, self.page_of.get(q["history_slug"], "")
-            )
-            if q["category"] == "F"
-            else None,
             "noise": has_noise(rec.evidence, self.noise_chunk_ids),
             "conflict": has_conflict(answer, q["conflict_terms"])
             if "conflict_terms" in q
@@ -376,7 +354,7 @@ class Command(BaseCommand):
             s = run["summary"]
             self.stdout.write(
                 f"  {name:16s} Hit@3={s['hit3']} 정답={s['correct']} 오보류={s['false_hold']}"
-                f" 오답변={s['false_answer']} 오염={s['contamination']} G정답={s['g_correct']}"
+                f" 오답변={s['false_answer']} G정답={s['g_correct']}"
                 f" 노이즈={s['noise']} 상충={s['conflict']} 토큰={s['avg_input_tokens']}"
                 f" | 검색 {s['avg_search_ms']}ms 전체 {s['avg_total_ms']}ms"
                 f" 호출/문항 {s['llm_calls_per_question']} {s['llm_calls']}"

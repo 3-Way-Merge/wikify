@@ -7,7 +7,6 @@ from search_rag.management.commands.eval_rag import (
     has_conflict,
     has_noise,
     hit_at_3,
-    is_contaminated,
     is_correct,
 )
 
@@ -42,13 +41,6 @@ def test_digit_comma_is_ignored_on_both_sides_only_between_digits():
     assert not is_correct("기본값은 1 740회입니다.[1]", ["1,740"])
 
 
-def test_is_contaminated_by_history_term_or_history_citation():
-    citations = [{"wiki_page_id": "new"}]
-    assert is_contaminated("logq 분당 호출 한도", ["로그", "logq"], citations, "old")
-    assert is_contaminated("분당 호출 한도", ["로그"], [{"wiki_page_id": "old"}], "old")
-    assert not is_contaminated("분당 호출 한도", ["로그", "logq"], citations, "old")
-
-
 def test_has_noise_when_any_evidence_cites_noise_chunk():
     evidence = [_hit("p1", "a", ["c1"]), _hit("p2", "b", ["c2", "n1"])]
     assert has_noise(evidence, {"n1"})
@@ -60,16 +52,16 @@ def test_has_conflict_when_unapproved_value_appears():
     assert not has_conflict("기본값은 1,740회입니다.[1]", ["2,150"])
 
 
-def test_recorder_counts_calls_keeps_rewrite_and_stops_before_exceeding_cap():
+def test_recorder_counts_calls_and_stops_before_exceeding_cap():
     sent = []
 
     def invoke(messages, schema):
         sent.append(schema)
-        return schema(query="배포 금지 시간대 승인 인원")
+        return schema(insufficient=False, answer="답.[1]")
 
     rec = Recorder(1, invoke, search=None, generate=None)
-    rec.invoke([("human", "q")], chatbot.LlmRewrite)
-    assert rec.calls == {"LlmRewrite": 1} and rec.query == "배포 금지 시간대 승인 인원"
+    rec.invoke([("human", "q")], chatbot.LlmChatAnswer)
+    assert rec.calls == {"LlmChatAnswer": 1} and rec.tokens > 0
     with pytest.raises(LlmLimitReached):
-        rec.invoke([("human", "q")], chatbot.LlmRewrite)
+        rec.invoke([("human", "q")], chatbot.LlmChatAnswer)
     assert len(sent) == 1 and rec.total == 1
