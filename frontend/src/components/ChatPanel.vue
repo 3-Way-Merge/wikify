@@ -17,8 +17,6 @@ const pageTitle = (id) => pages.pages.find((p) => p.id === id)?.title;
 const HOLD_ANSWER = "현재 위키에서 근거를 찾지 못했습니다.";
 const UNAVAILABLE = "AI 서비스에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.";
 const HISTORY_SIZE = 5;
-// 서버가 4개 이상이면 400을 낸다
-const CONTEXT_SIZE = 3;
 
 const exchanges = ref([]);
 const question = ref("");
@@ -43,7 +41,6 @@ onMounted(async () => {
         latency_ms: log.latency_ms,
         pending: false,
         error: "",
-        restored: true, // 지난 대화라 새 질문의 맥락에 넣지 않는다
       }));
     exchanges.value = [...recent, ...exchanges.value];
     scrollToLatest();
@@ -68,19 +65,12 @@ async function ask(item) {
   item.pending = true;
   item.error = "";
   scrollToLatest();
-  // 이 문답보다 앞의, 이번 대화에서 답을 받은 문답만 맥락으로 보낸다
-  const history = exchanges.value
-    .slice(0, exchanges.value.indexOf(item))
-    .filter((x) => !x.restored && !x.error && x.answer && x.answer !== HOLD_ANSWER)
-    .slice(-CONTEXT_SIZE)
-    .map((x) => ({ question: x.question, answer: x.answer }));
   try {
     const res = await api("/chat/", {
       method: "POST",
       body: {
         question: item.question,
         retrieval_mode: "hybrid",
-        history,
         session_id: sessionId,
       },
     });
