@@ -91,7 +91,7 @@ cd frontend && npm install && npm run dev
   - 프론트엔드: `cd frontend && npm run lint && npm run build`
 - CI/CD (GitHub Actions):
   - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` PR·push 시 커밋 컨벤션, Ruff, Django/마이그레이션/`pytest`, ESLint/Prettier/`vite build`, Compose·ES Nori 이미지를 자동 검증합니다.
-  - [**CD**](.github/workflows/cd-release.yml)는 CI 통과 후 설치 파일과 체크섬을 Actions에 올립니다. GHCR와 GitHub Release에는 `v*` 태그 또는 수동 실행 시 `publish_release=true`인 경우에만 게시합니다.
+  - [**CD**](.github/workflows/cd-release.yml)는 CI 통과 후 설치 파일과 체크섬을 Actions에 올립니다. GitHub Release에는 `main`에 병합될 때마다(`v<앱 버전>-build.<실행 번호>` 사전 릴리스), `v*` 태그, 수동 실행 시 `publish_release=true`인 경우에 게시합니다. GHCR 이미지는 `v*` 태그와 `publish_release=true`에서만 올립니다.
 
 ### 미서명 데스크톱 데모 실행 (M5)
 
