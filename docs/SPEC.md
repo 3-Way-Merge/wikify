@@ -47,7 +47,7 @@
 | 이력 | `GET /api/wiki/pages/{page_id}/versions/`, `POST .../rollback/` | 버전별 변천사·신규 인용 원문 타임라인, 롤백(새 버전 생성) | 동기 |
 | 검수 | `GET /api/proposals/`, `POST /api/proposals/{id}/decision/` | 대기 제안 목록, 수락(`accept`)/거절(`reject`) | 동기 |
 | 브리핑 | `GET /api/briefing/latest/` | 최근 성공 Dreaming 요약 및 대기 제안 수 | 동기 |
-| RAG | `POST /api/chat/`, `GET /api/chat/logs/` | 위키 기반 하이브리드 RAG 질문(보류 관문) 및 기록 조회. 질문 요청의 선택 필드: `history`(앞 대화 `[{"question", "answer"}]`, 오래된 순 최근 3턴까지, 4턴 이상이면 `400`), `session_id`(UUID 또는 `null`, 대화 세션 표시로 `chat_log.session_id`에 저장만 하고 응답·기록 조회에는 싣지 않음) | 동기 |
+| RAG | `POST /api/chat/`, `GET /api/chat/logs/` | 위키 기반 하이브리드 RAG 질문(보류 관문) 및 기록 조회. 질문 요청의 선택 필드: `session_id`(UUID 또는 `null`, 대화 세션 표시로 `chat_log.session_id`에 저장만 하고 응답·기록 조회에는 싣지 않음) | 동기 |
 
 ---
 
@@ -98,5 +98,4 @@
 ### 4.3 RAG 챗봇 보류 관문 (`search_rag/chatbot.py`)
 1. **1차 관문(`_passes_score_gate`)**: `keyword` 또는 폴백 시 `keyword_score >= RAG_SCORE_THRESHOLD_KEYWORD`; `vector`/`hybrid` 시 상위 3건의 최대 `vector_score >= RAG_SCORE_THRESHOLD_VECTOR`(또는 `hybrid`에서 `keyword_score >= 1.5 * RAG_SCORE_THRESHOLD_KEYWORD`).
 2. **2차 관문**: 답변 LLM(`LlmChatAnswer`)이 본문에 유효한 `[n]` 인용 번호를 하나도 달지 않으면 보류 문구(`"현재 위키에서 근거를 찾지 못했습니다."`)와 빈 `citations`를 저장·반환합니다. `insufficient=true`이면 아래 원문 드릴다운을 한 번 거치고, 드릴다운도 통과하지 못하면 같은 보류입니다.
-3. **질의 재작성(`_rewrite`)**: `history`는 검색 전 질의 재작성에만 씁니다. 턴마다 질문·답을 500자까지 잘라 앞 대화로 넣고 LLM(`LlmRewrite`)이 대명사·생략을 채운 검색 질의 하나를 만듭니다(빈 결과면 원 질문). `history`가 비었거나 `USE_MOCK_LLM=true`이면 재작성 호출 없이 질문 그대로입니다. 재작성한 질의가 검색·답변·드릴다운 프롬프트의 질문이 되고, `history` 자체는 답변 LLM과 출처 검증에 넘기지 않습니다. `chat_log.question`에는 원 질문을 저장합니다.
-4. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름).
+3. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름).

@@ -38,7 +38,7 @@ POSTGRES_HOST=localhost .venv/bin/python manage.py reindex_wiki
 
 ## RAG 평가 세트 (`eval/`, ADR 0007 §3)
 
-가상의 "한빛 플랫폼팀 운영 노트" 원문 16건(`eval/sources/`), 56문항(`eval/questions.json`), 그 원문을 실제 LLM으로 컴파일·Dreaming한 결과를 손대지 않고 고정한 위키(`eval/gold.json`)입니다. `gold.json`에는 원문·버전·청크·스키마·위키·인용·제안이 있고 `Job`과 채팅 기록은 없습니다.
+가상의 "한빛 플랫폼팀 운영 노트" 원문 16건(`eval/sources/`), 56문항(`eval/questions.json`), 그 원문을 실제 LLM으로 컴파일·Dreaming한 결과를 손대지 않고 고정한 위키(`eval/gold.json`)입니다. `gold.json`에는 원문·버전·청크·스키마·위키·인용·제안이 있고 `Job`과 채팅 기록은 없습니다. 앞 대화(`history`)가 있는 E·F 12문항은 기각돼 지운 질의 재작성(ADR 0007 §9.3)만 겨냥한 문항이라 지금 `eval_rag`에서 돌지 않습니다.
 
 ### 넣기
 
