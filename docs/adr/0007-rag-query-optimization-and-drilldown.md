@@ -1,4 +1,4 @@
-# ADR 0007: 별칭·적응형 RRF·후속 턴 재작성·2단 원문 드릴다운을 실측으로 채택한다 (Gold vs Bronze 대조 포함)
+# ADR 0007: 2단 원문 드릴다운을 실측으로 채택하고 별칭·적응형 RRF·후속 턴 재작성은 기각한다 (Gold vs Bronze 대조 포함)
 
 - **상태**: accepted (2026-12-18 선기준 확정 → 2026-12-18 실측 후 판정 → 2026-12-19 최종 코드 재측정)
 - **관련 문서**: `docs/PLAN.md` §4 M7, `docs/adr/0001-wiki-retrieval-design.md` §5.1·§6.1·§7, `docs/adr/0006-sqlite-standalone-migration.md`, `docs/VERIFICATION_REPORT.md`
