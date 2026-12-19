@@ -81,17 +81,21 @@ def start_recommendation(collection_job_id, documents):
                 {
                     "title": version.document.title,
                     "paragraph": _first_paragraph(version),
-                    "path": paths[page["source_document_id"]],
+                    # 리스트로 주면 모델이 출력 경로로 복제해 위치 텍스트로만 준다.
+                    "location": " > ".join(paths[page["source_document_id"]]),
                 }
             )
         if settings.USE_MOCK_LLM:
-            paths_out = [i["path"] for i in items]
+            paths_out = [paths[p["source_document_id"]] for p in pages]
         else:
             messages = [
                 (
                     "system",
-                    "공통 주제로 묶어 분류 경로를 문자열 배열들의 목록으로 제안하라. "
-                    "각 경로는 대분류부터 소분류 순이다. 원문을 복사하지 마라.",
+                    "문서들을 주제별로 분류할 경로를 문자열 배열들의 목록으로 제안하라. "
+                    "각 경로는 대분류부터 소분류 순이다. 대분류는 여러 문서를 아우르는 "
+                    "공통 상위 주제, 소분류는 각 문서의 핵심 개념을 나타내는 짧은 개념명이다. "
+                    "location은 문서의 현재 위치일 뿐이니 경로에 쓰지 말고, "
+                    "제목과 원문 문장도 복사하지 마라.",
                 ),
                 ("human", json.dumps(items, ensure_ascii=False)),
             ]

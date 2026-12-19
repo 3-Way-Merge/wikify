@@ -151,7 +151,7 @@ def test_recommend_once_and_only_selected_summary(settings, monkeypatch):
     res = schema_services.start_recommendation(
         job.pk, [{"source_document_id": doc.id, "path": ["상위", "시험"]}]
     )
-    assert calls == [[{"title": "시험", "paragraph": "첫 문단", "path": ["상위", "시험"]}]]
+    assert calls == [[{"title": "시험", "paragraph": "첫 문단", "location": "상위 > 시험"}]]
     assert res["rules_json"]["categories"][0]["name"] == "개발 / 검색"
     with pytest.raises(ValidationError):
         schema_services.start_recommendation(job.pk, [])
