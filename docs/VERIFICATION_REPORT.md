@@ -582,12 +582,18 @@ macOS Chrome에서 데모 위키를 열고 합성 Mod+K keydown부터 검색 입
 
 ### 11.4 회귀와 파일 검증
 
-- 코드 기준 `2db7513`. ruff check는 All checks passed!, format --check는 148 files already formatted, USE_MOCK_LLM=true SEARCH_BACKEND=db pytest -q -o addopts=''는 528 passed in 11.69s, makemigrations --check --dry-run은 No changes detected.
+- 코드 기준 `8487d07`. ruff check는 All checks passed!, format --check는 148 files already formatted, USE_MOCK_LLM=true SEARCH_BACKEND=db pytest -q -o addopts=''는 528 passed in 11.38s, makemigrations --check --dry-run은 No changes detected.
 - npm run lint와 npm run build 성공. Vite의 500 kB 초과 청크 경고가 남는다. cargo fmt --check, cargo check 성공, cargo test 7 passed. 설정 diff와 복원 파일에 키가 포함되지 않는지 검증했다. 사용자 OS Keychain의 실제 이전·삭제는 미실행이다.
 - SQLite+Qwen3 eval_search hybrid Hit@3 8/8, Gate 7/8, Refusal 2/2, 평균 43.0ms. reindex_wiki는 재색인 5건, 실패 0건. API 중복 요청은 같은 작업을 반환했다.
 - PyInstaller로 만든 macOS sidecar의 export_wiki를 실행했다. demo 단일 문서 인용 6개, Vault 5문서와 index.md, 인용 33개, 내부 링크 13개 모두 대상 존재, unzip -t 오류 0건. 잘못된 인용을 넣었을 때 기존 파일이 유지됐다.
 - 1240×840 Chrome에서 온보딩·원문·위키와 질문 패널·제안 검수 빈 상태의 라이트/다크 및 다크 편집기를 확인했다. 합성 pending 응답으로 실제 제안 검수 화면에서 문장 교체와 Compaction Diff도 확인했다. 삭제·추가 접두 기호를 본문 색으로 바꾼 뒤 대비는 라이트 3.90/3.97 → 10.67/10.88, 다크 6.66/6.00 → 11.20/10.09였다. 가로 오버플로는 두 테마 모두 0px였다. 물리 키보드 IME, Windows·Linux 실기기, Tauri 네이티브 파일 대화상자는 미확인이다. 브라우저의 데스크톱 설정 시험에는 모의 IPC를 썼다.
 
 내보내기 안전 검사 19건을 통과했다. 이전 구현에서는 Unix·Windows·UNC 경로와 서명 링크 등 합성 사례 17건이 차단되지 않았다. 이스케이프 전 원문을 검사하도록 수정했다. 보수적인 경로 검사로 본문에 적힌 `/api/jobs/1/` 같은 루트 상대 경로도 내보내기가 거절될 수 있다.
+
+### 11.5 기본 섹션 복원과 독립 리뷰
+
+Gemini 4 Neon medium의 첫 리뷰에서 기본 섹션 복원 버튼의 오류 1건이 확인됐다. Vue 템플릿에서 이미 풀린 ref에 다시 접근해 TypeError가 발생했다. `8487d07`에서 해당 핸들러 한 줄을 수정했다. Chrome에서 모의 IPC로 다크 테마와 합성 키를 입력한 뒤 복원하면 테마가 system으로 돌아가고 키 입력란이 비워졌다. 모델·임베딩·폴더·단축키는 유지됐다. 저장 요청의 llm_api_key는 빈 문자열이고 clear_key는 false였다. 재열기 시 저장된 키 표시를 확인했다. 재검토에서 프로덕션 번들과 실행 결과를 대조해 PASS, 차단 지적 0건을 받았다. 실제 키체인 데이터는 사용하지 않았다.
+
+### 11.6 임베딩 전환 후 재색인
 
 재색인 API 추가 검증 — 별도 demo DB에서 embedding_model=null인 색인을 준비하고 local Qwen3로 전환한 뒤 POST /api/wiki/reindex/를 호출했다. Job은 3.03초 만에 succeeded, reindexed=5, failed=[]였다. SQLite meta의 모델은 qwen3-embedding-0.6b-onnx-int8로 바뀌었고 5페이지의 14개 섹션 모두 768차원 설정의 임베딩이 있었다. 이 색인으로 eval_search를 재실행한 hybrid 결과는 Hit@3 8/8, Gate 7/8, Refusal 2/2, 평균 55.3ms다.
