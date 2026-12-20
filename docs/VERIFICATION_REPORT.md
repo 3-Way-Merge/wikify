@@ -550,7 +550,16 @@ SQLITE_PATH=/tmp/m7-task13/w.sqlite3 USE_MOCK_LLM=true SEARCH_BACKEND=db .venv/b
 
 ### 11.2 스키마 추천
 
-공개 demo 원문 2개에 같은 제목과 [데모, 제목] 경로를 붙여 본문과 첫 일반 문단을 비교했다. JSON 입력은 1,648 → 454자다. 번들 Qwen3 tokenizer로 센 자료 부분은 1,096 → 273토큰(75.1% 감소)이다. 시스템 지시와 출력 스키마를 포함한 공급자 usage와는 다르다. 유료 일괄 호출 10회는 승인 전이라 실행하지 않았다. 실제 모델의 입력 토큰·지연·핵심 주제 포함률과 사전 성능 기준은 미확인이다.
+공개 `backend/seeds/demo.json` 원문 2개와 계층 경로를 사용했다. macOS 27.3의 Apple FoundationModels(`com.apple.fm.language.instruct_3b.fm_api_generic`)에서 매회 새 세션으로 전체 본문과 첫 일반 문단(최대 500자)을 5쌍 교차 실행했다. 입력 토큰은 응답을 제외한 지시문·자료·출력 스키마를 모델의 tokenCount로 세고, 지연은 구조화 요청 직전부터 반환까지 첫 회 적재를 포함했다. 유료 호출은 없었다.
+
+초기 문구에서는 두 방식 모두 입력 경로를 그대로 복제했다(10/10). 경로를 위치 문자열로 보내고 상위 주제와 짧은 개념명을 요구하도록 수정했다. 제한 입력끼리 비교한 복제는 5/5 → 0/5였다. 다음은 수정 후 동일 문구·출력 스키마로 문단 범위만 바꾼 결과다(커밋 `845531b`).
+
+| 입력 | 토큰 | 5회 지연(ms) | 중앙값(ms) | 유효 | 경로 복제 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 전체 | 1,101 | 5,989 · 4,089 · 4,061 · 3,783 · 4,115 | 4,089 | 5/5 | 0/5 |
+| 제목·첫 문단·경로 | 442 | 1,790 · 1,823 · 1,759 · 1,902 · 1,928 | 1,823 | 5/5 | 0/5 |
+
+입력 토큰 59.9%, 지연 중앙값 55.4% 감소다. 각 추천은 1회 호출했다. 두 문서를 같은 대분류로 묶은 횟수는 전체 4/5, 제한 입력 2/5로 줄었다. BM25와 RAG가 10회 모두 포함됐지만 제목에도 있는 단어라 분류 품질의 독립적인 증거는 아니다. 앱에서 사용하는 외부 공급자별 지연과 과금 토큰은 미측정이다.
 
 구조화 호출을 대체한 테스트에서 첫 문단만 전달되고 호출 1회, max_retries=0임을 확인했다. 추천 초안은 Dreaming이 최근 사용한 확정 스키마에 영향을 주지 않는다. Chrome과 실제 Django의 연결 시험에서는 Notion 응답과 LLM을 모의 처리했다. 루트와 자식 2개 중 루트를 해제해 2건을 가져오고 날짜형 확인 → 주제형 추천 → 경로 수정 → 확정 → 컴파일 2건을 확인했다.
 
@@ -573,8 +582,12 @@ macOS Chrome에서 데모 위키를 열고 합성 Mod+K keydown부터 검색 입
 
 ### 11.4 회귀와 파일 검증
 
-- 코드 기준 `2d7b025`. ruff check는 All checks passed!, format --check는 148 files already formatted, USE_MOCK_LLM=true SEARCH_BACKEND=db pytest -q -o addopts=''는 511 passed in 10.94s, makemigrations --check --dry-run은 No changes detected.
+- 코드 기준 `2db7513`. ruff check는 All checks passed!, format --check는 148 files already formatted, USE_MOCK_LLM=true SEARCH_BACKEND=db pytest -q -o addopts=''는 528 passed in 11.69s, makemigrations --check --dry-run은 No changes detected.
 - npm run lint와 npm run build 성공. Vite의 500 kB 초과 청크 경고가 남는다. cargo fmt --check, cargo check 성공, cargo test 7 passed. 설정 diff와 복원 파일에 키가 포함되지 않는지 검증했다. 사용자 OS Keychain의 실제 이전·삭제는 미실행이다.
 - SQLite+Qwen3 eval_search hybrid Hit@3 8/8, Gate 7/8, Refusal 2/2, 평균 43.0ms. reindex_wiki는 재색인 5건, 실패 0건. API 중복 요청은 같은 작업을 반환했다.
 - PyInstaller로 만든 macOS sidecar의 export_wiki를 실행했다. demo 단일 문서 인용 6개, Vault 5문서와 index.md, 인용 33개, 내부 링크 13개 모두 대상 존재, unzip -t 오류 0건. 잘못된 인용을 넣었을 때 기존 파일이 유지됐다.
-- 1240×840 Chrome에서 온보딩·원문·위키와 질문 패널·제안 검수 빈 상태의 라이트/다크 및 다크 편집기를 확인했다. 실제 제안 Diff 가독성, 물리 키보드 IME, Windows·Linux 실기기, Tauri 네이티브 파일 대화상자는 미확인이다. 브라우저의 데스크톱 설정 시험에는 모의 IPC를 썼다.
+- 1240×840 Chrome에서 온보딩·원문·위키와 질문 패널·제안 검수 빈 상태의 라이트/다크 및 다크 편집기를 확인했다. 합성 pending 응답으로 실제 제안 검수 화면에서 문장 교체와 Compaction Diff도 확인했다. 삭제·추가 접두 기호를 본문 색으로 바꾼 뒤 대비는 라이트 3.90/3.97 → 10.67/10.88, 다크 6.66/6.00 → 11.20/10.09였다. 가로 오버플로는 두 테마 모두 0px였다. 물리 키보드 IME, Windows·Linux 실기기, Tauri 네이티브 파일 대화상자는 미확인이다. 브라우저의 데스크톱 설정 시험에는 모의 IPC를 썼다.
+
+내보내기 안전 검사 19건을 통과했다. 이전 구현에서는 Unix·Windows·UNC 경로와 서명 링크 등 합성 사례 17건이 차단되지 않았다. 이스케이프 전 원문을 검사하도록 수정했다. 보수적인 경로 검사로 본문에 적힌 `/api/jobs/1/` 같은 루트 상대 경로도 내보내기가 거절될 수 있다.
+
+재색인 API 추가 검증 — 별도 demo DB에서 embedding_model=null인 색인을 준비하고 local Qwen3로 전환한 뒤 POST /api/wiki/reindex/를 호출했다. Job은 3.03초 만에 succeeded, reindexed=5, failed=[]였다. SQLite meta의 모델은 qwen3-embedding-0.6b-onnx-int8로 바뀌었고 5페이지의 14개 섹션 모두 768차원 설정의 임베딩이 있었다. 이 색인으로 eval_search를 재실행한 hybrid 결과는 Hit@3 8/8, Gate 7/8, Refusal 2/2, 평균 55.3ms다.
