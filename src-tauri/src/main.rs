@@ -32,31 +32,99 @@ struct Backend {
     token: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct StoredSettings {
-    #[serde(default)]
-    llm_api_key: String,
-    #[serde(default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default, deny_unknown_fields)]
+struct Preferences {
     llm_model: String,
-    #[serde(default)]
     embedding_backend: String,
-    #[serde(default)]
     local_folder: String,
+    theme: String,
+    shortcuts: std::collections::BTreeMap<String, String>,
+}
+
+struct StoredSettings {
+    llm_api_key: String,
+    prefs: Preferences,
 }
 
 #[derive(Serialize)]
 struct PublicSettings {
     has_llm_api_key: bool,
-    llm_model: String,
-    embedding_backend: String,
-    local_folder: String,
+    #[serde(flatten)]
+    prefs: Preferences,
+    defaults: Preferences,
 }
 
 #[derive(Deserialize)]
 struct SettingsInput {
     llm_api_key: String,
-    llm_model: String,
-    embedding_backend: String,
+    clear_key: bool,
+    #[serde(flatten)]
+    prefs: Preferences,
+}
+
+fn defaults() -> Preferences {
+    Preferences {
+        theme: "system".into(),
+        embedding_backend: "api".into(),
+        shortcuts: [
+            ("search", "Mod+K"),
+            ("settings", "Mod+,"),
+            ("edit", "Mod+E"),
+        ]
+        .map(|(k, v)| (k.into(), v.into()))
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn normalize(mut prefs: Preferences) -> Result<Preferences, String> {
+    let base = defaults();
+    if prefs.embedding_backend.is_empty() {
+        prefs.embedding_backend = base.embedding_backend;
+    }
+    validate_backend(&prefs.embedding_backend)?;
+    local_source_roots(&prefs.local_folder)?;
+    if prefs.theme.is_empty() {
+        prefs.theme = base.theme;
+    }
+    if !matches!(prefs.theme.as_str(), "light" | "dark" | "system") {
+        return Err("INVALID_THEME".into());
+    }
+    for (name, value) in base.shortcuts {
+        prefs.shortcuts.entry(name).or_insert(value);
+    }
+    let mut keys = std::collections::HashSet::new();
+    if prefs.shortcuts.len() != 3
+        || !prefs.shortcuts.values().all(|v| {
+            v.strip_prefix("Mod+").is_some_and(|s| {
+                s.len() == 1
+                    && (s == ","
+                        || s.as_bytes()[0].is_ascii_uppercase()
+                        || s.as_bytes()[0].is_ascii_digit())
+            }) && keys.insert(v)
+        })
+    {
+        return Err("INVALID_SHORTCUT".into());
+    }
+    Ok(prefs)
+}
+
+fn diff(prefs: &Preferences) -> serde_json::Value {
+    let mut value = serde_json::json!(prefs);
+    let base = serde_json::json!(defaults());
+    value["shortcuts"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, v| base["shortcuts"][k] != *v);
+    if value["shortcuts"] == serde_json::json!({}) {
+        value.as_object_mut().unwrap().remove("shortcuts");
+    }
+    value
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, v| k == "shortcuts" || base[k] != *v);
+    value
 }
 
 fn parse_env(text: &str) -> Vec<(String, String)> {
@@ -100,27 +168,63 @@ fn keyring_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| "KEYCHAIN_FAILED".to_string())
 }
 
-fn load_settings() -> Result<StoredSettings, String> {
-    match keyring_entry()?.get_password() {
-        Ok(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
-        Err(keyring::Error::NoEntry) => Ok(StoredSettings::default()),
-        Err(_) => Err("KEYCHAIN_FAILED".into()),
-    }
+fn data_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .local_data_dir()
+        .map_err(|_| "SETTINGS_FAILED")?
+        .join(if cfg!(target_os = "linux") {
+            "wikify"
+        } else {
+            "Wikify"
+        });
+    fs::create_dir_all(&dir).map_err(|_| "SETTINGS_FAILED")?;
+    Ok(dir)
 }
 
-fn store_settings(settings: &StoredSettings) -> Result<(), String> {
-    let json = serde_json::to_string(settings).map_err(|_| "KEYCHAIN_FAILED".to_string())?;
+fn write_preferences(dir: &Path, prefs: &Preferences) -> Result<(), String> {
+    let temp = dir.join("settings.json.tmp");
+    let bytes = serde_json::to_vec_pretty(&diff(prefs)).map_err(|_| "SETTINGS_FAILED")?;
+    fs::write(&temp, &bytes)
+        .and_then(|_| fs::rename(&temp, dir.join("settings.json")))
+        .map_err(|_| "SETTINGS_FAILED")?;
+    if fs::read(dir.join("settings.json")).map_err(|_| "SETTINGS_FAILED")? != bytes {
+        return Err("SETTINGS_FAILED".into());
+    }
+    Ok(())
+}
+
+fn store_key(key: &str) -> Result<(), String> {
     keyring_entry()?
-        .set_password(&json)
+        .set_password(&serde_json::json!({"llm_api_key":key}).to_string())
         .map_err(|_| "KEYCHAIN_FAILED".into())
 }
 
-fn embedding_backend(settings: &StoredSettings) -> &str {
-    if settings.embedding_backend.is_empty() {
-        "api"
-    } else {
-        &settings.embedding_backend
+fn load_settings(app: &AppHandle) -> Result<StoredSettings, String> {
+    let mut entry: serde_json::Value = match keyring_entry()?.get_password() {
+        Ok(json) => serde_json::from_str(&json).map_err(|_| "KEYCHAIN_FAILED")?,
+        Err(keyring::Error::NoEntry) => serde_json::json!({"llm_api_key":""}),
+        Err(_) => return Err("KEYCHAIN_FAILED".into()),
+    };
+    let key = entry
+        .as_object_mut()
+        .and_then(|obj| obj.remove("llm_api_key"))
+        .ok_or("KEYCHAIN_FAILED")?;
+    let llm_api_key = key.as_str().ok_or("KEYCHAIN_FAILED")?.to_string();
+    let dir = data_path(app)?;
+    let legacy = entry != serde_json::json!({});
+    let prefs = normalize(match fs::read(dir.join("settings.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "SETTINGS_FAILED")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::from_value(entry).map_err(|_| "SETTINGS_FAILED")?
+        }
+        Err(_) => return Err("SETTINGS_FAILED".into()),
+    })?;
+    if legacy {
+        write_preferences(&dir, &prefs)?;
+        store_key(&llm_api_key)?;
     }
+    Ok(StoredSettings { llm_api_key, prefs })
 }
 
 // Windows에서 GUI 앱이 콘솔 프로그램을 띄우면 빈 터미널 창이 함께 열리고, 사용자가 그 창을 닫으면 sidecar가 죽는다.
@@ -185,22 +289,13 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         .map_err(|_| "SIDECAR_FAILED".to_string())?;
 
     // backend/search_rag/local_embedding.py의 model_dir() 기준 폴더와 같아야 로컬 임베딩 모델을 공유한다.
-    let data_dir: PathBuf = app
-        .path()
-        .local_data_dir()
-        .map_err(|_| "SIDECAR_FAILED".to_string())?
-        .join(if cfg!(target_os = "linux") {
-            "wikify"
-        } else {
-            "Wikify"
-        });
-    fs::create_dir_all(&data_dir).map_err(|_| "SIDECAR_FAILED".to_string())?;
+    let data_dir = data_path(app)?;
     let log =
         File::create(data_dir.join("sidecar.log")).map_err(|_| "SIDECAR_FAILED".to_string())?;
 
-    let settings = load_settings().map_err(|_| "SIDECAR_FAILED".to_string())?;
+    let settings = load_settings(app).map_err(|_| "SIDECAR_FAILED".to_string())?;
     let token = random_hex(32);
-    let backend = embedding_backend(&settings).to_string();
+    let backend = settings.prefs.embedding_backend.clone();
     let mut env =
         parse_env(&fs::read_to_string(resource_dir.join(".env.example")).unwrap_or_default());
     env.extend([
@@ -210,7 +305,7 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         ("WIKIFY_LOCAL_TOKEN".into(), token.clone()),
         ("DEV_BYPASS_AUTH".into(), "true".into()),
         ("LLM_API_KEY".into(), settings.llm_api_key.clone()),
-        ("LLM_MODEL".into(), settings.llm_model.clone()),
+        ("LLM_MODEL".into(), settings.prefs.llm_model.clone()),
         ("EMBEDDING_BACKEND".into(), backend.clone()),
         (
             "SQLITE_PATH".into(),
@@ -225,7 +320,7 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         ),
         (
             "LOCAL_SOURCE_ROOTS".into(),
-            local_source_roots(&settings.local_folder).unwrap_or_default(),
+            local_source_roots(&settings.prefs.local_folder).unwrap_or_default(),
         ),
     ]);
     env.extend(DESKTOP_SEARCH_ENV.map(|(key, value)| (key.into(), value.into())));
@@ -302,31 +397,41 @@ async fn start_backend(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_settings() -> Result<PublicSettings, String> {
-    let settings = load_settings()?;
+fn get_settings(app: AppHandle) -> Result<PublicSettings, String> {
+    let settings = load_settings(&app)?;
     Ok(PublicSettings {
         has_llm_api_key: !settings.llm_api_key.is_empty(),
-        llm_model: settings.llm_model.clone(),
-        embedding_backend: embedding_backend(&settings).to_string(),
-        local_folder: settings.local_folder,
+        prefs: settings.prefs,
+        defaults: defaults(),
     })
 }
 
 #[tauri::command]
-fn save_settings(settings: SettingsInput) -> Result<(), String> {
-    validate_backend(&settings.embedding_backend)?;
-    let mut stored = load_settings()?;
-    if !settings.llm_api_key.is_empty() {
-        stored.llm_api_key = settings.llm_api_key;
+fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> {
+    let old = load_settings(&app)?;
+    let prefs = normalize(settings.prefs)?;
+    if !prefs.local_folder.is_empty() && prefs.local_folder != old.prefs.local_folder {
+        return Err("INVALID_FOLDER".into());
     }
-    stored.llm_model = settings.llm_model;
-    stored.embedding_backend = settings.embedding_backend;
-    store_settings(&stored)
+    let dir = data_path(&app)?;
+    write_preferences(&dir, &prefs)?;
+    if settings.clear_key || !settings.llm_api_key.is_empty() {
+        if let Err(e) = store_key(if settings.clear_key {
+            ""
+        } else {
+            &settings.llm_api_key
+        }) {
+            write_preferences(&dir, &old.prefs)?;
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, String> {
     // blocking 다이얼로그는 메인 스레드에서 부르면 교착되므로 별도 스레드에서 연다.
+    let handle = app.clone();
     let picked =
         tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
             .await
@@ -340,10 +445,59 @@ async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, String> {
         .to_string_lossy()
         .into_owned();
     local_source_roots(&folder)?;
-    let mut stored = load_settings()?;
-    stored.local_folder = folder.clone();
-    store_settings(&stored)?;
+    let mut stored = load_settings(&handle)?;
+    stored.prefs.local_folder = folder.clone();
+    write_preferences(&data_path(&handle)?, &stored.prefs)?;
     Ok(Some(folder))
+}
+
+#[tauri::command]
+async fn export_wiki(app: AppHandle, page_id: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extension = if page_id.is_some() { "md" } else { "zip" };
+        let Some(file) = app
+            .dialog()
+            .file()
+            .add_filter("Markdown", &[extension])
+            .set_file_name(format!("Wikify.{extension}"))
+            .blocking_save_file()
+        else {
+            return Ok(());
+        };
+        let target = file.into_path().map_err(|_| "EXPORT_FAILED")?;
+        if target.extension().and_then(|s| s.to_str()) != Some(extension) {
+            return Err("EXPORT_FAILED".to_string());
+        }
+        let dir = data_path(&app)?;
+        let resources = app.path().resource_dir().map_err(|_| "EXPORT_FAILED")?;
+        let exe = resources
+            .join("wikify-backend")
+            .join(format!("wikify-backend{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = hidden_command(exe);
+        cmd.current_dir(&dir)
+            .envs(parse_env(
+                &fs::read_to_string(resources.join(".env.example")).map_err(|_| "EXPORT_FAILED")?,
+            ))
+            .env("DJANGO_SECRET_KEY", random_hex(32))
+            .env("INTERNAL_API_TOKEN", random_hex(32))
+            .env("DJANGO_DEBUG", "false")
+            .env("DEV_BYPASS_AUTH", "false")
+            .env("DB", "sqlite")
+            .env("SQLITE_PATH", dir.join("wikify.sqlite3"))
+            .arg("export_wiki")
+            .arg(target)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(id) = page_id {
+            cmd.arg("--page-id").arg(id);
+        }
+        if !cmd.status().map_err(|_| "EXPORT_FAILED")?.success() {
+            return Err("EXPORT_FAILED".into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "EXPORT_FAILED")?
 }
 
 fn simple_response(status: StatusCode) -> Response<Vec<u8>> {
@@ -434,7 +588,8 @@ fn main() {
             start_backend,
             get_settings,
             save_settings,
-            pick_local_folder
+            pick_local_folder,
+            export_wiki
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Wikify app");
@@ -448,6 +603,40 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_diff_and_collision() {
+        let mut prefs = normalize(Preferences::default()).unwrap();
+        assert_eq!(diff(&prefs), serde_json::json!({}));
+        prefs.shortcuts.insert("search".into(), "Mod+J".into());
+        assert_eq!(
+            diff(&prefs),
+            serde_json::json!({"shortcuts":{"search":"Mod+J"}})
+        );
+        prefs.shortcuts.insert("edit".into(), "Mod+J".into());
+        assert!(normalize(prefs).is_err());
+    }
+
+    #[test]
+    fn settings_ipc_keeps_secrets_out_of_json() {
+        let input: SettingsInput = serde_json::from_value(serde_json::json!({
+           "llm_api_key":"test-only","clear_key":false,"theme":"dark","llm_model":"test",
+           "local_folder":"","embedding_backend":"api",
+           "shortcuts":{"search":"Mod+K","edit":"Mod+E","settings":"Mod+,"}
+        }))
+        .unwrap();
+        let prefs = normalize(input.prefs).unwrap();
+        let dir = std::env::temp_dir().join(random_hex(16));
+        fs::create_dir(&dir).unwrap();
+        write_preferences(&dir, &prefs).unwrap();
+        let path = dir.join("settings.json");
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"theme":"dark","llm_model":"test"}));
+        write_preferences(&dir, &defaults()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn parse_env_skips_comments_and_keeps_equals_in_value() {

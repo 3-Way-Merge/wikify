@@ -114,3 +114,63 @@ def test_concurrent_schema_creates_with_same_name_get_distinct_revisions(setting
         t.join()
 
     assert sorted(revisions) == [1, 2]
+
+
+@pytest.mark.django_db
+def test_recommend_once_and_only_selected_summary(settings, monkeypatch):
+    from rest_framework.exceptions import ValidationError
+
+    from collector.models import SourceDocument, SourceVersion
+    from wiki.models import Job
+
+    settings.USE_MOCK_LLM = False
+    doc = SourceDocument.objects.create(source_type="notion", external_id="abc", title="시험")
+    ver = SourceVersion.objects.create(
+        document=doc,
+        version_no=1,
+        body_md="# 제목\n\n첫 문단\n\n보내지 않을 내용",
+        content_hash="a" * 64,
+    )
+    job = Job.objects.create(
+        job_type="collect",
+        status="succeeded",
+        input_hash="b" * 64,
+        result_summary={
+            "pages": [{"source_document_id": str(doc.id), "source_version_id": str(ver.id)}]
+        },
+    )
+    calls = []
+
+    def invoke(messages, schema, max_retries):
+        calls.append(json.loads(messages[-1][1]))
+        assert max_retries == 0
+        return schema(paths=[["개발", "검색"]])
+
+    monkeypatch.setattr(schema_services.llm, "invoke_structured", invoke)
+    monkeypatch.setattr(schema_services, "start_job_once", lambda kind, key, run: run())
+    res = schema_services.start_recommendation(
+        job.pk, [{"source_document_id": doc.id, "path": ["상위", "시험"]}]
+    )
+    assert calls == [[{"title": "시험", "paragraph": "첫 문단", "location": "상위 > 시험"}]]
+    assert res["rules_json"]["categories"][0]["name"] == "개발 / 검색"
+    with pytest.raises(ValidationError):
+        schema_services.start_recommendation(job.pk, [])
+
+
+@pytest.mark.django_db
+def test_unconfirmed_recommendation_does_not_replace_dreaming_schema():
+    from wiki.models import Job
+    from wiki.services import new_page_schema
+
+    schema = WikiSchema.objects.create(name="selected", revision=1, mode="preset", rules_json={})
+    for i, result in enumerate(
+        [{"schema_id": str(schema.pk)}, {"stage": "recommend", "rules_json": {}}]
+    ):
+        Job.objects.create(
+            job_type="compile",
+            status="succeeded",
+            finished_at=datetime(2026, 1, i + 1, tzinfo=UTC),
+            input_hash=str(i) * 64,
+            result_summary=result,
+        )
+    assert new_page_schema() == schema

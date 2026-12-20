@@ -54,7 +54,10 @@ async function loadFolders() {
   }
 }
 
+const preview = ref(null);
+const checked = ref([]);
 function pick(id) {
+  preview.value = null;
   tab.value = id;
   if (id === "local" && !folders.value && !foldersLoading.value) loadFolders();
 }
@@ -77,7 +80,10 @@ async function pickFolder() {
 
 function send(data) {
   if (tab.value === "notion") {
-    return api("/sources/notion/", { method: "POST", body: Object.fromEntries(data) });
+    return api("/sources/notion/", {
+      method: "POST",
+      body: { ...Object.fromEntries(data), selected_page_ids: checked.value },
+    });
   }
   if (tab.value === "local") {
     return api("/sources/local/", { method: "POST", body: Object.fromEntries(data) });
@@ -92,7 +98,26 @@ function send(data) {
 async function submit(event) {
   const form = event.target;
   const data = new FormData(form);
-  // 토큰은 요청에만 싣고 화면에 남기지 않는다
+  if (tab.value === "notion" && !preview.value) {
+    busy.value = true;
+    job.value = null;
+    error.value = "";
+    try {
+      preview.value = await api("/sources/notion/preview/", {
+        method: "POST",
+        body: Object.fromEntries(data),
+      });
+      checked.value = preview.value.pages.map((p) => p.page_id);
+    } catch (e) {
+      error.value = errorText(e);
+    } finally {
+      busy.value = false;
+    }
+    return;
+  }
+  const tree = preview.value;
+  preview.value = null;
+
   if (form.elements.notion_token) form.elements.notion_token.value = "";
   // Job을 기다리는 사이 탭을 바꿔도 보낸 종류로 결과를 처리한다
   const local = tab.value === "local";
@@ -117,6 +142,28 @@ async function submit(event) {
       return;
     }
     const { source_document_ids: ids, versions_created } = done.result_summary;
+    if (tree) {
+      const pages = done.result_summary.pages;
+      const found = pages.map((item) => {
+        const p = tree.pages.find((p) => p.page_id === item.page_id);
+        return {
+          ...row,
+          id: item.source_document_id,
+          title: p.title,
+          path: p.path,
+          version: item.source_version_id,
+          edited: p.last_edited_time,
+        };
+      });
+      result.value = `원문 ${pages.length}건을 가져왔습니다. 건너뜀 ${done.result_summary.skipped_page_ids.length}건`;
+      if (found.length)
+        emit("collected", found, {
+          collection_job_id: accepted.job_id,
+          skipped: done.result_summary.skipped_page_ids.length,
+        });
+      form.reset();
+      return;
+    }
     const rows = ids.map((id) => ({ ...row, id, collected_at: done.finished_at }));
     if (local) {
       summary.value = done.result_summary;
@@ -152,6 +199,7 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
         v-for="[id, label] in TABS"
         :key="id"
         type="button"
+        :disabled="busy"
         :aria-pressed="tab === id"
         @click="pick(id)"
       >
@@ -163,12 +211,23 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
         <template v-if="tab === 'notion'">
           <label>
             페이지 URL 또는 ID
-            <input name="page_url" required placeholder="https://www.notion.so/…" />
+            <input
+              name="page_url"
+              required
+              placeholder="https://www.notion.so/…"
+              @input="preview = null"
+            />
           </label>
           <label>
             Integration 토큰
-            <input name="notion_token" type="password" autocomplete="off" required />
-            <small>토큰은 이번 요청에만 쓰고 화면에 다시 보이지 않습니다.</small>
+            <input
+              name="notion_token"
+              type="password"
+              autocomplete="off"
+              required
+              @input="preview = null"
+            />
+            <small>토큰은 미리보기와 수집에만 쓰고 저장하지 않습니다.</small>
           </label>
         </template>
         <template v-else-if="tab === 'local'">
@@ -227,7 +286,53 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
             <input name="file" type="file" accept="application/pdf,.pdf" required />
           </label>
         </template>
-        <div v-if="tab !== 'local'" class="form-actions">
+        <template v-if="tab === 'notion'">
+          <fieldset v-if="preview" class="folders">
+            <legend>가져올 문서 {{ checked.length }} / {{ preview.pages.length }}</legend>
+            <label class="choice"
+              ><input
+                type="checkbox"
+                :checked="checked.length === preview.pages.length"
+                @change="checked = $event.target.checked ? preview.pages.map((p) => p.page_id) : []"
+              />전체 선택</label
+            >
+            <label
+              v-for="p in preview.pages"
+              :key="p.page_id"
+              class="choice"
+              :style="{ marginLeft: p.depth * 12 + 'px' }"
+              :title="p.path.join(' / ')"
+            >
+              <input v-model="checked" type="checkbox" :value="p.page_id" />
+              <span
+                >{{ p.title }}
+                <small
+                  >{{ p.already_collected ? "기수집" : "" }}
+                  {{
+                    p.last_edited_time
+                      ? new Date(p.last_edited_time).toLocaleString("ko-KR", {
+                          timeZone: "Asia/Seoul",
+                        })
+                      : ""
+                  }}</small
+                ></span
+              >
+            </label>
+            <small v-if="preview.limit_reached">최대 50개까지 표시합니다.</small>
+          </fieldset>
+          <button class="btn btn-primary" type="submit" :disabled="!!preview && !checked.length">
+            {{
+              busy
+                ? job
+                  ? "수집 중…"
+                  : "조회 중…"
+                : preview
+                  ? "선택한 문서 가져오기"
+                  : "하위 페이지 확인"
+            }}
+          </button>
+        </template>
+        <div v-else-if="tab !== 'local'" class="form-actions">
           <button class="btn btn-primary" type="submit">
             {{ busy ? "수집 중…" : "수집 시작" }}
           </button>

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db.models import Max
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import generics, status
@@ -10,6 +12,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from collector.auth.authentication import BearerTokenAuthentication
 from collector.exceptions import InvalidSourceInputError
 from collector.ingest.extractors import MAX_PDF_BYTES
 from collector.ingest.local_folder import allowed_folders
@@ -19,16 +22,37 @@ from collector.serializers import (
     LocalFolderCollectRequestSerializer,
     LocalFolderSerializer,
     NotionCollectRequestSerializer,
+    NotionPreviewRequestSerializer,
     SourceChunkSerializer,
     SourceDocumentSerializer,
     TopicSerializer,
     UploadSourceRequestSerializer,
 )
 from collector.services import (
+    preview_notion,
     start_local_folder_collect,
     start_notion_collect,
     start_upload_collect,
 )
+from config.authentication import DEMO_USERNAME, DevBypassAuthentication
+
+
+class PreviewDemoAuthentication(DevBypassAuthentication):
+    # 첫 요청에도 demo 계정을 DB에 생성하지 않는다.
+    def authenticate(self, request):
+        if settings.DEV_BYPASS_AUTH:
+            return get_user_model()(username=DEMO_USERNAME), None
+        return None
+
+
+class NotionPreviewView(APIView):
+    authentication_classes = [PreviewDemoAuthentication, BearerTokenAuthentication]
+
+    @extend_schema(request=NotionPreviewRequestSerializer, responses={200: dict})
+    def post(self, request):
+        serializer = NotionPreviewRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(preview_notion(**serializer.validated_data))
 
 
 class NotionCollectView(APIView):
@@ -46,6 +70,7 @@ class NotionCollectView(APIView):
         job = start_notion_collect(
             notion_token=validated["notion_token"],
             page_url=validated["page_url"],
+            selected_page_ids=validated.get("selected_page_ids"),
         )
         return Response(
             JobAcceptedResponseSerializer(job).data,

@@ -1,6 +1,6 @@
 <script setup>
 // 모든 화면(로그인 제외)의 틀: 접을 수 있는 사이드바(메뉴·화면별 슬롯·계정), 한 줄 상단 바, 본문, 필요할 때만 여는 우측 패널.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, nextTick, onBeforeUnmount } from "vue";
 import { useRouter } from "vue-router";
 import {
   BookOpen,
@@ -13,7 +13,7 @@ import {
   Settings,
 } from "lucide-vue-next";
 import { clearSession, currentUser } from "@/api/client";
-import { isDesktop } from "@/desktop";
+import { isDesktop, shortcuts, chord } from "@/desktop";
 import DesktopSettings from "@/components/DesktopSettings.vue";
 import { usePagesStore } from "@/stores/pages";
 
@@ -35,7 +35,10 @@ const links = [
 
 // 사이드바를 접은 상태는 화면을 옮겨도 유지한다. 좁은 창에서는 본문을 덮으므로 닫힌 채로 시작한다
 const SIDE_KEY = "wikify-sidebar";
-const sideOpen = ref(localStorage.getItem(SIDE_KEY) !== "closed" && window.innerWidth >= 920);
+const sideOpen = ref(
+  router.currentRoute.value.query.search === "1" ||
+    (localStorage.getItem(SIDE_KEY) !== "closed" && window.innerWidth >= 920)
+);
 function toggleSide() {
   sideOpen.value = !sideOpen.value;
   localStorage.setItem(SIDE_KEY, sideOpen.value ? "open" : "closed");
@@ -44,6 +47,38 @@ function toggleSide() {
 onMounted(() => {
   if (!pages.loaded) pages.load().catch(() => {});
 });
+
+async function shortcut(e) {
+  if (
+    e.defaultPrevented ||
+    e.target.closest?.("input, textarea, select, [contenteditable], .cm-editor") ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const key = chord(e);
+  if (!key) return;
+  if (key === shortcuts.search) {
+    e.preventDefault();
+    if (!document.querySelector(".library input")) {
+      await router.push({ name: "wiki", query: { search: "1" } });
+      return;
+    }
+    sideOpen.value = true;
+    await nextTick();
+    document.querySelector(".library input")?.focus();
+  } else if (key === shortcuts.settings && isDesktop) {
+    e.preventDefault();
+    settingsDialog.value.open();
+  } else if (key === shortcuts.edit) {
+    const edit = document.querySelector('[data-action="edit"]');
+    if (edit) {
+      e.preventDefault();
+      edit.click();
+    }
+  }
+}
+onMounted(() => document.addEventListener("keydown", shortcut));
+onBeforeUnmount(() => document.removeEventListener("keydown", shortcut));
 
 function logout() {
   clearSession();

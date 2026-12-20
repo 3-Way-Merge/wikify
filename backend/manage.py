@@ -26,6 +26,20 @@ def _exit_with_desktop_shell() -> None:
     threading.Thread(target=lambda: (wait(), os._exit(0)), daemon=True).start()
 
 
+def _warm_local_embedding():
+    import logging
+
+    from django.conf import settings
+
+    if settings.EMBEDDING_BACKEND == "local" and not settings.USE_MOCK_LLM:
+        try:
+            from search_rag.local_embedding import embed
+
+            embed(["검색"], is_query=True)
+        except Exception:
+            logging.getLogger(__name__).warning("ONNX warmup failed")
+
+
 def main() -> None:
     """Run administrative tasks."""
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -39,6 +53,15 @@ def main() -> None:
             "available on your PYTHONPATH environment variable? Did you "
             "forget to activate a virtual environment?"
         ) from exc
+    if os.environ.get("WIKIFY_LOCAL_TOKEN") and "runserver" in sys.argv:
+        from django.core.signals import request_finished
+
+        # 셸의 첫 health 응답 후 시작해 Django 기동과 CPU를 다투지 않는다.
+        def start_warmup(**_kwargs):
+            if request_finished.disconnect(start_warmup):
+                threading.Thread(target=_warm_local_embedding, daemon=True).start()
+
+        request_finished.connect(start_warmup, weak=False)
     execute_from_command_line(sys.argv)
 
 

@@ -28,20 +28,52 @@ export function bootDesktop() {
         textContent: "처음 실행하면 임베딩 모델을 내려받느라 1분 넘게 걸릴 수 있습니다.",
       });
       gate.replaceChildren(mark, wordmark, progress, status, slow);
-      invoke("start_backend").then(resolve, () => {
-        const alert = el("p", {
-          textContent: "로컬 엔진을 시작하지 못했습니다. 다시 시도하세요.",
+      invoke("start_backend")
+        .then(() => invoke("get_settings"))
+        .then(applyPreferences)
+        .then(resolve, () => {
+          const alert = el("p", {
+            textContent: "로컬 엔진을 시작하지 못했습니다. 다시 시도하세요.",
+          });
+          alert.setAttribute("role", "alert");
+          const retry = el("button", {
+            type: "button",
+            className: "btn btn-outline",
+            textContent: "다시 시도",
+          });
+          retry.addEventListener("click", attempt);
+          gate.replaceChildren(mark, wordmark, alert, retry);
         });
-        alert.setAttribute("role", "alert");
-        const retry = el("button", {
-          type: "button",
-          className: "btn btn-outline",
-          textContent: "다시 시도",
-        });
-        retry.addEventListener("click", attempt);
-        gate.replaceChildren(mark, wordmark, alert, retry);
-      });
     };
     attempt();
   });
+}
+
+export let shortcuts = { search: "Mod+K", settings: "Mod+,", edit: "Mod+E" };
+const media = window.matchMedia("(prefers-color-scheme: dark)");
+let theme = "system";
+function updateTheme() {
+  document.documentElement.dataset.theme =
+    theme === "system" ? (media.matches ? "dark" : "light") : theme;
+}
+media.addEventListener("change", updateTheme);
+updateTheme();
+export function applyPreferences(prefs) {
+  theme = prefs.theme;
+  shortcuts = prefs.shortcuts;
+  updateTheme();
+}
+export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+export function chord(event) {
+  if (
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.repeat ||
+    event.altKey ||
+    event.shiftKey ||
+    (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
+  )
+    return;
+  const key = event.code === "Comma" ? "," : event.code?.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1];
+  if (key) return "Mod+" + key;
 }

@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics, serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -12,9 +13,10 @@ from rest_framework.views import APIView
 from config.authentication import HasInternalToken, InternalTokenRequired
 from wiki.compaction import needs_compaction, start_compaction, versions_since_compaction
 from wiki.compiler.service import load_sources, start_compile
+from wiki.jobs import QUEUED_ORPHAN_AFTER, RUNNING_ORPHAN_AFTER
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.services import save_user_edit, start_dreaming
-from wiki.versions import current_version
+from wiki.versions import current_version, start_reindex
 
 
 class JobSerializer(serializers.ModelSerializer):
@@ -52,6 +54,9 @@ def accepted(job: Job) -> Response:
 class CompileRequestSerializer(serializers.Serializer):
     source_document_ids = serializers.ListField(child=serializers.UUIDField(), min_length=1)
     schema_id = serializers.UUIDField()
+    source_version_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, min_length=1
+    )
 
     def validate_schema_id(self, value):
         if not WikiSchema.objects.filter(pk=value).exists():
@@ -72,6 +77,21 @@ class CompileView(APIView):
         serializer = CompileRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         return accepted(start_compile(**serializer.validated_data))
+
+
+class ActiveJobsView(APIView):
+    def get(self, request):
+        now = timezone.now()
+        active = Job.objects.filter(
+            Q(status="queued", created_at__gte=now - QUEUED_ORPHAN_AFTER)
+            | Q(status="running", started_at__gte=now - RUNNING_ORPHAN_AFTER)
+        )
+        return Response({"active": active.exists()})
+
+
+class ReindexView(APIView):
+    def post(self, request):
+        return accepted(start_reindex())
 
 
 class WikiPageSerializer(serializers.ModelSerializer):

@@ -385,6 +385,7 @@ def compile_notion_blocks(
     child_page_ids: list[str] = []
     local_images: list[str] = []
     has_external_images = False
+    first_paragraph = None
     block_count = 0
 
     def _add_chunk(block_id: str, occurrence_path: str, text: str) -> None:
@@ -400,7 +401,7 @@ def compile_notion_blocks(
         path_prefix: str,
         list_depth: int,
     ) -> list[str]:
-        nonlocal block_count, has_external_images
+        nonlocal block_count, has_external_images, first_paragraph
         rendered_sections: list[str] = []
         numbered_index = 0
 
@@ -438,6 +439,8 @@ def compile_notion_blocks(
             if b_type == "paragraph":
                 text = render_rich_text(payload.get("rich_text"), preserve_links=True)
                 if text:
+                    if first_paragraph is None and text.strip():
+                        first_paragraph = len(chunks) + 1
                     rendered_sections.append(text)
                     _add_chunk(b_id, occ_path, text)
                 if children:
@@ -565,6 +568,7 @@ def compile_notion_blocks(
         "block_types": dict(sorted(block_types.items())),
         "local_images": local_images,
     }
+    metadata["first_paragraph_ordinal"] = first_paragraph
     if child_page_ids:
         metadata["child_page_ids"] = child_page_ids
     if local_images:

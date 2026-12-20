@@ -24,3 +24,7 @@ class RulesJson(BaseModel):
         if len(names) != len(set(names)):
             raise ValueError("categories의 name이 겹칩니다.")
         return value
+
+
+class RecommendedTree(BaseModel):
+    paths: list[list[str]] = Field(min_length=1, max_length=50)

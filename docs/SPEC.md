@@ -9,8 +9,9 @@
 - **로컬 단독 실행**: 기본값(`DB=sqlite`, `SEARCH_BACKEND=sqlite`)은 Docker 없이 SQLite 파일(`SQLITE_PATH`)과 같은 폴더의 검색 색인 `search.sqlite3`만 쓰고, Django(`runserver`)와 Vue 3(`npm run dev`)를 호스트 `localhost`에서 실행합니다. 비교·개발용 `DB=postgres` · `SEARCH_BACKEND=elasticsearch`는 Docker Compose(`infra/docker-compose.yml`)로 PostgreSQL 16 + Elasticsearch 8.15.3(Nori)를 띄웁니다([ADR 0006](adr/0006-sqlite-standalone-migration.md)).
 - **데스크톱 실행 (`src-tauri/`)**: Tauri v2 셸이 Docker 없이 PyInstaller `--onedir` Django sidecar(`backend/wikify-backend.spec`, 진입점 `manage.py`)를 `migrate` → `runserver --noreload 127.0.0.1:<임의 포트>`로 실행하고 `/api/health/` 통과 후 Vue 화면을 올립니다. 종료 시 sidecar 프로세스 그룹을 끝내고, 셸이 비정상 종료되면 sidecar가 stdin EOF를 보고 스스로 끝납니다.
   - **로컬 토큰**: 셸이 실행 회차마다 랜덤 `WIKIFY_LOCAL_TOKEN`을 sidecar env로 주입합니다. 값이 있으면 모든 요청에 `X-Wikify-Local-Token` 헤더가 필요하고(`401 UNAUTHORIZED`), 이때에 한해 `DJANGO_DEBUG=false`에서도 `DEV_BYPASS_AUTH=true`를 허용합니다. WebView의 JS는 토큰·포트를 모르고 `wikify://localhost/api/…`(Rust 프록시)로 요청합니다. `window.__TAURI_INTERNALS__`가 없는 웹 개발 모드는 `/api` 상대 경로 그대로입니다.
-  - **설정·경로**: `LLM_API_KEY`·`LLM_MODEL`·`EMBEDDING_BACKEND`·수집 폴더는 OS Keychain(`Wikify`/`settings`)에 저장하고 sidecar env로만 주입합니다(나머지 기본값은 번들된 `.env.example`). 저장·검색 설정 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`은 셸 상수(`DESKTOP_SEARCH_ENV`)로 고정해 주입하고 `.env.example` 기본값과 같은지 `cargo test`(CI에서는 돌지 않아 수동 실행)로 확인하며, `SQLITE_PATH`는 OS 앱 데이터 폴더의 `Wikify/wikify.sqlite3`입니다. `EMBEDDING_BACKEND=local`이면 `RAG_SCORE_THRESHOLD_VECTOR=0.735`를 함께 주입하고 기동 때 `download_embedding_model`을 실행합니다. `LOCAL_MEDIA_ROOT`는 로컬 임베딩 모델과 같은 OS 앱 데이터 폴더(`Wikify/media`)이고, 네이티브 폴더 선택기로 고른 폴더는 `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 주입합니다.
-  - **IPC 커맨드 4개**: `start_backend`(실패 코드 `SIDECAR_FAILED`), `get_settings`(키는 `has_llm_api_key`만), `save_settings`, `pick_local_folder`.
+  - **설정·경로**: `LLM_API_KEY`만 OS Keychain(`Wikify`/`settings`)에 보관합니다. 기존 혼합 항목은 일반 설정 저장 및 재읽기 성공 후 키만 남깁니다. 앱 데이터 폴더 `settings.json`은 llm_model(자동), embedding_backend(api), local_folder(미지정), theme(system/light/dark 중 system), shortcuts(search=Mod+K, settings=Mod+쉼표, edit=Mod+E)의 기본값 차이만 저장합니다. Mod는 macOS Command, 그 외 Ctrl이고 영문·숫자·쉼표 한 키를 조합합니다. 중복 조합은 저장하지 않습니다. 모델·키·임베딩·폴더를 sidecar env에 주입합니다(나머지 기본값은 번들된 `.env.example`). 저장·검색 설정 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `RAG_SCORE_THRESHOLD_KEYWORD=0.73`은 셸 상수(`DESKTOP_SEARCH_ENV`)로 고정해 주입하고 `.env.example` 기본값과 같은지 `cargo test`(CI에서는 돌지 않아 수동 실행)로 확인하며, `SQLITE_PATH`는 OS 앱 데이터 폴더의 `Wikify/wikify.sqlite3`입니다. `EMBEDDING_BACKEND=local`이면 `RAG_SCORE_THRESHOLD_VECTOR=0.735`를 함께 주입하고 기동 때 `download_embedding_model`을 실행합니다. `LOCAL_MEDIA_ROOT`는 로컬 임베딩 모델과 같은 OS 앱 데이터 폴더(`Wikify/media`)이고, 네이티브 폴더 선택기로 고른 폴더는 `LOCAL_SOURCE_ROOTS=desktop=<경로>`로 주입합니다.
+  - **IPC 커맨드 5개** — `start_backend`(실패 코드 `SIDECAR_FAILED`), `get_settings`(일반 설정·defaults·has_llm_api_key), `save_settings`(일반 설정·llm_api_key·clear_key, 빈 키는 유지), `pick_local_folder`, `export_wiki`(pageId가 UUID면 현재 승인 버전 .md, null이면 Vault .zip). 내보내기는 데스크톱 저장 대화상자에서 경로를 고르고 비동기로 실행합니다. 출처에는 제목·버전·위치·안전한 HTTP(S) 원문 링크와 재검증한 quote_text를 포함하며 전체 원문과 로컬 절대 경로는 제외합니다.
+  - **워밍업** — 데스크톱 runserver에서 첫 health 응답을 마치면 준비된 local 모델만 고정 질의로 한 번 워밍업합니다. Mock과 API 모드에는 추론이 없습니다.
 - **LLM·임베딩 해석 (`backend/wiki/credentials.py`)**: `.env`의 `LLM_API_KEY` 접두사로 공급자와 주소를 결정합니다.
   - `S16`: SSAFY GMS (`https://gms.ssafy.io/gmsapi/{api.openai.com/v1 | api.anthropic.com | generativelanguage.googleapis.com}`)
   - `sk-ant-`: Anthropic (임베딩 없음 → 키워드 폴백)
@@ -33,14 +34,18 @@
 | 상태 | `GET /api/health/` | 데스크톱 sidecar 기동 확인 (`{"status": "ok"}`, 인증·DB 조회 없음) | 동기 |
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순) | 동기 |
-| 수집 | `POST /api/sources/notion/` | 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
+| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 30초, 깊이 0~3, 50개, DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
+| 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1~50개, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |
 | 토픽 | `GET·POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | 관심 토픽 CRUD (Phase 2 자율 수집 연계 대상) | 동기 |
+| 작업 | `GET /api/jobs/active/` | sidecar 재시작 전 대기·실행 작업 존재 여부 active | 동기 |
 | 작업 | `GET /api/jobs/{job_id}/` | 비동기 Job 상태·요약·오류 조회 | 동기 |
+| 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증한 뒤 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
 | 스키마 | `GET·POST /api/schemas/` | 정리 규칙(`RulesJson`) 목록 및 새 revision 생성 | 동기 |
-| 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일 | `202` |
+| 재색인 | `POST /api/wiki/reindex/` | reindex Job, 결과 reindexed와 failed. failed가 비어야 완료 | `202` |
+| 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일. 선택 필드 source_version_ids가 있으면 실행 시 최신 버전 집합 불일치로 Job 실패 | `202` |
 | Dreaming | `POST /api/wiki/dreaming/run/` | 미처리 원문 증분 갱신·제안 생성 (+ `/api/internal/dreaming/run/` 내부 토큰 호환) | `202` |
 | Compaction | `POST /api/wiki/pages/{page_id}/compact/` | 연결된 원문 청크 기반 문서 전체 재구성 제안 생성 | `202` |
 | 위키 | `GET /api/wiki/pages/`, `GET·PUT /api/wiki/pages/{page_id}/` | 위키 목록·상세(출처 포함)·직접 편집(`base_version_no` 불일치 시 `409`) | 동기 |

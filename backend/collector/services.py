@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from datetime import timedelta
+from uuid import UUID
 
+import httpx
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -14,6 +17,7 @@ from collector.exceptions import (
     DuplicateTopicError,
     InvalidSourceInputError,
     NotionPageAccessError,
+    NotionUpstreamError,
 )
 from collector.ingest.extractors import (
     extract_pdf_source,
@@ -22,7 +26,11 @@ from collector.ingest.extractors import (
 )
 from collector.ingest.local_folder import collect_local_folder, get_folder
 from collector.ingest.normalization import compute_job_input_hash
-from collector.ingest.notion import build_notion_ingest_draft, preflight_notion_page
+from collector.ingest.notion import (
+    build_notion_ingest_draft,
+    fetch_notion_blocks_recursive,
+    preflight_notion_page,
+)
 from collector.ingest.storage import (
     build_collect_result_summary,
     find_duplicate_document,
@@ -68,7 +76,81 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
     return None
 
 
-def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
+def _child_pages(blocks):
+    for block in blocks:
+        if block.get("type") == "child_page":
+            yield block
+        else:
+            yield from _child_pages(block.get("_children", []))
+
+
+def preview_notion(*, notion_token: str, page_url: str):
+    deadline = time.monotonic() + 30
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise NotionUpstreamError()
+        return seconds
+
+    with httpx.Client(follow_redirects=False) as client:
+        root = preflight_notion_page(
+            notion_token=notion_token,
+            page_url=page_url,
+            client=client,
+            deadline_seconds=remaining(),
+        )
+        pages = [
+            {
+                "page_id": root.external_id,
+                "title": root.title,
+                "path": [root.title],
+                "depth": 0,
+                "last_edited_time": root.last_edited_time,
+            }
+        ]
+        seen = {root.external_id}
+        # 발견 순서대로 추가한 목록 자체가 BFS 큐다.
+        for parent in pages:
+            if len(pages) >= MAX_NOTION_PAGES or parent["depth"] >= MAX_NOTION_PAGE_DEPTH:
+                break
+            blocks = fetch_notion_blocks_recursive(
+                notion_token=notion_token,
+                root_block_id=str(UUID(parent["page_id"])),
+                deadline_seconds=remaining(),
+                client=client,
+            )
+            for block in _child_pages(blocks):
+                page_id = UUID(block["id"]).hex
+                if page_id in seen:
+                    continue
+                seen.add(page_id)
+                title = block["child_page"]["title"]
+                pages.append(
+                    {
+                        "page_id": page_id,
+                        "title": title,
+                        "path": [*parent["path"], title],
+                        "depth": parent["depth"] + 1,
+                        "last_edited_time": block.get("last_edited_time"),
+                    }
+                )
+                if len(pages) == MAX_NOTION_PAGES:
+                    break
+    existing = set(
+        SourceDocument.objects.filter(source_type="notion", external_id__in=seen).values_list(
+            "external_id", flat=True
+        )
+    )
+    for page in pages:
+        page["already_collected"] = page["page_id"] in existing
+    remaining()
+    return {"pages": pages, "limit_reached": len(pages) == MAX_NOTION_PAGES}
+
+
+def start_notion_collect(
+    *, notion_token: str, page_url: str, selected_page_ids: list[str] | None = None
+) -> Job:
     """Notion preflight 검증 후 비동기 블록 수집·저장 Job을 시작한다."""
     page_meta = preflight_notion_page(notion_token=notion_token, page_url=page_url)
     # 자격 정보(notion_token)는 input_hash 재료로 절대 사용하지 않는다
@@ -76,17 +158,22 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
         SourceDocument.SourceType.NOTION,
         page_meta.external_id,
         page_meta.last_edited_time or "",
+        "tree" if selected_page_ids is None else ",".join(sorted(selected_page_ids)),
     )
 
     def _collect() -> dict[str, object]:
-        queue = deque([(page_meta.external_id, 0)])
+        recursive = selected_page_ids is None
+        queue = deque(
+            [(page_meta.external_id, 0)] if recursive else [(i, 0) for i in selected_page_ids]
+        )
+        skipped = []
         visited = {page_meta.external_id}
         results = []
         while queue:
             page_id, depth = queue.popleft()
             try:
                 page = page_meta
-                if depth:
+                if page_id != page_meta.external_id:
                     page = preflight_notion_page(
                         notion_token=notion_token, page_url=f"https://www.notion.so/{page_id}"
                     )
@@ -98,12 +185,16 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
                 settled = _edit_minute_passed(page)
                 draft = build_notion_ingest_draft(notion_token=notion_token, page_meta=page)
             except NotionPageAccessError:
-                if depth == 0:
+                if recursive and depth == 0:
                     raise
+                skipped.append(page_id)
                 continue
 
             meta = draft.metadata_json
             child_ids = meta.pop("child_page_ids", [])
+            if not recursive and not draft.chunks:
+                skipped.append(page_id)
+                continue
             if depth == 0 and not draft.chunks and not child_ids:
                 raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
 
@@ -116,7 +207,7 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
             )
             results.append(save_source_version(draft))
 
-            if depth < MAX_NOTION_PAGE_DEPTH:
+            if recursive and depth < MAX_NOTION_PAGE_DEPTH:
                 for child_id in child_ids:
                     if len(visited) >= MAX_NOTION_PAGES:
                         break
@@ -124,7 +215,18 @@ def start_notion_collect(*, notion_token: str, page_url: str) -> Job:
                         visited.add(child_id)
                         queue.append((child_id, depth + 1))
 
-        return build_collect_result_summary(results)
+        summary = build_collect_result_summary(results)
+        if not recursive:
+            summary["skipped_page_ids"] = skipped
+            summary["pages"] = [
+                {
+                    "page_id": r.document.external_id,
+                    "source_document_id": str(r.document.pk),
+                    "source_version_id": str(r.version.pk),
+                }
+                for r in results
+            ]
+        return summary
 
     return start_job(Job.JobType.COLLECT, input_hash, _collect)
 

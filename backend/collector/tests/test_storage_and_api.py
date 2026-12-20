@@ -776,3 +776,103 @@ def test_save_source_version_concurrent_duplicate_returns_versions_created_zero(
     }
     # JSON 직렬화 가능 검증 (UUID 객체 누출 방지)
     json.dumps(summary)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert_num_queries):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    child = str(UUID(int=1))
+    calls = []
+
+    def get(self, url, **kwargs):
+        calls.append(url)
+        if "/pages/" in url:
+            return httpx.Response(
+                200, json={"properties": {}, "last_edited_time": "2024-01-01T00:00:00Z"}
+            )
+        if child in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [_paragraph("골라서 가져온 문서입니다."), _child(str(UUID(int=2)))]
+                },
+            )
+        if NOTION_UUID in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        _child(child),
+                        _child(child),
+                        {
+                            "type": "image",
+                            "image": {"external": {"url": "https://invalid.example/a.png"}},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"results": []})
+
+    monkeypatch.setattr(httpx.Client, "get", get)
+    body = {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL}
+    client = APIClient()
+    url = "/api/sources/notion/"
+    with django_assert_num_queries(1) as queries:
+        res = client.post(url + "preview/", body, format="json")
+    assert queries[0]["sql"].startswith("SELECT")
+    assert res.status_code == 200
+    assert [p["depth"] for p in res.json()["pages"]] == [0, 1, 2]
+    assert not Job.objects.exists()
+    assert not SourceDocument.objects.exists()
+    calls.clear()
+    for invalid in [[], None, ["bad"], [child] * 51]:
+        assert (
+            client.post(url, {**body, "selected_page_ids": invalid}, format="json").status_code
+            == 400
+        )
+    assert not calls
+    job = _wait_job(
+        client.post(url, {**body, "selected_page_ids": [child]}, format="json").json()["job_id"]
+    )
+    assert job.result_summary["documents_collected"] == 1
+    assert SourceDocument.objects.get().external_id == UUID(child).hex
+    assert [u for u in calls if "/blocks/" in u] == [
+        f"https://api.notion.com/v1/blocks/{child}/children"
+    ]
+    assert client.post(url + "preview/", body, format="json").json()["pages"][1][
+        "already_collected"
+    ]
+
+
+@pytest.mark.django_db
+def test_preview_limits_and_timeout(monkeypatch):
+    from collector import services
+    from collector.exceptions import NotionUpstreamError
+
+    root = NotionPageMeta(NOTION_HEX_ID, NOTION_UUID, "루트", NOTION_URL)
+    monkeypatch.setattr(services, "preflight_notion_page", lambda **kw: root)
+    calls = []
+
+    def children(root_block_id, **kw):
+        calls.append(root_block_id)
+        return [_child(str(UUID(int=len(calls))))]
+
+    monkeypatch.setattr(services, "fetch_notion_blocks_recursive", children)
+    args = {"notion_token": "test", "page_url": NOTION_URL}
+    tree = services.preview_notion(**args)
+    assert [p["depth"] for p in tree["pages"]] == [0, 1, 2, 3]
+    assert len(calls) == 3
+    monkeypatch.setattr(
+        services,
+        "fetch_notion_blocks_recursive",
+        lambda **kw: [_child(str(UUID(int=i))) for i in range(1, 60)],
+    )
+    tree = services.preview_notion(**args)
+    assert len(tree["pages"]) == 50 and tree["limit_reached"]
+    from types import SimpleNamespace
+
+    clock = iter([0, 0, 31])
+    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(NotionUpstreamError):
+        services.preview_notion(**args)

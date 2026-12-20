@@ -290,3 +290,10 @@ def test_category_outside_schema_is_dropped_on_save(demo, monkeypatch):
     assert current_version(pages[first.slug]).metadata_json == {"category": "검색"}
     assert current_version(pages[second.slug]).metadata_json == {}
     assert WikiSchema.objects.filter(pk=SCHEMA_ID).exists()
+
+
+def test_onboarding_requires_collected_versions(demo):
+    from wiki.errors import VersionConflict
+
+    with pytest.raises(VersionConflict):
+        compile_sources(DOC_IDS, SCHEMA_ID, ["stale"])
