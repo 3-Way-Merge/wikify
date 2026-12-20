@@ -150,7 +150,7 @@ defineExpose({ open });
           class="btn"
           @click="
             prefs.theme = defaults.theme;
-            keyInput.value.value = '';
+            keyInput.value = '';
           "
         >
           기본 섹션 복원
