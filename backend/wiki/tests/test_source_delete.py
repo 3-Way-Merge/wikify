@@ -570,6 +570,8 @@ def test_hidden_orphans_get_no_new_links_and_are_left_out_of_the_vault(api):
 
 @pytest.mark.django_db(transaction=True)
 def test_purged_source_leaves_no_bytes_in_the_database_files(api):
+    if connection.vendor != "sqlite":
+        pytest.skip("SQLite 파일의 바이트를 센다(PostgreSQL은 VACUUM 전까지 남는다, SPEC §4.4)")
     secret = "SENTINEL-sk-test-9f8e7d6c5b4a"
     body = f"키는 {secret} 이다."
     document = SourceDocument.objects.create(source_type="text", external_id="secret", title="키")
