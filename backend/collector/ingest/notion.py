@@ -49,6 +49,8 @@ MAX_TOTAL_BLOCKS = 2000
 # 간격 0.38초는 그 한도보다 조금 느리게 보낸다.
 MIN_REQUEST_INTERVAL_SECONDS = 0.38
 MAX_RATE_LIMIT_RETRIES = 3
+# Retry-After가 아주 크면 공용 대기 시각이 그만큼 밀려 모든 Notion 요청이 막히므로 상한을 둔다.
+MAX_RETRY_AFTER_SECONDS = 60.0
 _rate_lock = threading.Lock()
 _next_allowed_at = 0.0  # time.monotonic() 기준
 _sleep = time.sleep  # 테스트가 실제로 잠들지 않도록 바꿔 끼운다
@@ -94,7 +96,7 @@ def _rate_limit_delay(response: httpx.Response, attempt: int) -> float:
     except ValueError:
         seconds = math.nan
     if math.isfinite(seconds) and seconds >= 0:
-        return seconds + 0.5
+        return min(seconds, MAX_RETRY_AFTER_SECONDS) + 0.5
     return 2.0 * 2**attempt
 
 

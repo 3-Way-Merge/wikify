@@ -188,6 +188,20 @@ def test_notion_429_waits_retry_after_then_succeeds(notion_clock):
     assert notion_clock == pytest.approx([1.5])
 
 
+def test_notion_429_caps_huge_retry_after_at_60_seconds(notion_clock):
+    meta, attempts = _preflight_with(
+        [
+            httpx.Response(429, headers={"Retry-After": "3600"}),
+            httpx.Response(200, json={"properties": {}}),
+        ],
+        deadline_seconds=90,
+    )
+
+    assert meta.canonical_page_id == PAGE_ID_UUID
+    assert len(attempts) == 2
+    assert notion_clock == pytest.approx([60.5])
+
+
 @pytest.mark.parametrize("headers", [{}, {"Retry-After": "soon"}, {"Retry-After": "nan"}])
 def test_notion_429_without_usable_retry_after_backs_off_then_fails(notion_clock, headers):
     error, attempts = _preflight_with([httpx.Response(429, headers=headers)], deadline_seconds=60)
