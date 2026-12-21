@@ -36,7 +36,7 @@ from wiki.sentences import (
     next_marker_no,
     sentence_text,
 )
-from wiki.validator.citations import match_quote
+from wiki.validator.citations import match_quote, summarize_errors
 from wiki.versions import create_version, current_version
 
 logger = logging.getLogger(__name__)
@@ -337,6 +337,7 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
     if not chunks:
         return stats
     chunk_texts = {str(c.id): c.body_text for c in chunks}
+    id_to_alias, alias_to_id = prompt.chunk_aliases(chunks)
     candidates, matched_sections = _candidates(version, chunks)
     pages = list(WikiPage.objects.order_by("title", "id"))
     messages = prompt.build_dreaming_messages(
@@ -347,16 +348,32 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
         pages,
         matched_sections=matched_sections,
         max_candidate_chars=settings.WIKI_DREAMING_MAX_CANDIDATE_CHARS,
+        id_to_alias=id_to_alias,
     )
     result = _generate_dreaming(messages, version.document, chunks, candidates)
-    errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
+    raw_dump = result.model_dump()
+    errors, new_pages = _check_dreaming(
+        result, candidates, chunk_texts, alias_to_id=alias_to_id, id_to_alias=id_to_alias
+    )
     if errors:
+        logger.info(
+            "Dreaming verification failed on first pass, repairing source_version=%s reasons=%s",
+            version.id,
+            summarize_errors(errors),
+        )
         repair = prompt.build_repair_messages(
-            messages, [(result.model_dump(), errors)], prompt.DREAMING_REPAIR
+            messages, [(raw_dump, errors)], prompt.DREAMING_REPAIR
         )
         result = _generate_dreaming(repair, version.document, chunks, candidates)
-        errors, new_pages = _check_dreaming(result, candidates, chunk_texts)
+        errors, new_pages = _check_dreaming(
+            result, candidates, chunk_texts, alias_to_id=alias_to_id, id_to_alias=id_to_alias
+        )
         if errors:
+            logger.warning(
+                "Dreaming citation verification failed source_version=%s reasons=%s",
+                version.id,
+                summarize_errors(errors),
+            )
             raise CitationVerificationFailed()
     if not result.relevant:
         return stats
@@ -367,6 +384,11 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
         if new_pages:
             saved = save_pages(new_pages, {}, schema, {})
             if saved["failed_pages"]:
+                logger.warning(
+                    "Dreaming new_pages verification failed source_version=%s codes=%s",
+                    version.id,
+                    [f["error_code"] for f in saved["failed_pages"]],
+                )
                 # 최종 마커 검증·버전 충돌로 빠진 새 문서가 있으면 이 원문을 다시 처리한다
                 raise CitationVerificationFailed()
             stats["pages_created"] += saved["pages_created"]
@@ -377,7 +399,13 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
     return stats
 
 
-def _check_dreaming(result: LlmDreamingResult, candidates, chunk_texts) -> tuple[list[str], dict]:
+def _check_dreaming(
+    result: LlmDreamingResult,
+    candidates,
+    chunk_texts,
+    alias_to_id: dict[str, str] | None = None,
+    id_to_alias: dict[str, str] | None = None,
+) -> tuple[list[str], dict]:
     """출처·대상 문장 오류 목록과, 검증을 통과한 새 문서({slug: CompileOutput})."""
     if not result.relevant:
         return [], {}
@@ -391,18 +419,32 @@ def _check_dreaming(result: LlmDreamingResult, candidates, chunk_texts) -> tuple
             errors.append(f"{update.slug}: 후보 문서가 아닙니다.")
             continue
         for i, op in enumerate(update.ops):
-            for error in _check_op(op, sentence_ids[update.slug], chunk_texts):
+            for error in _check_op(
+                op,
+                sentence_ids[update.slug],
+                chunk_texts,
+                alias_to_id=alias_to_id,
+                id_to_alias=id_to_alias,
+            ):
                 errors.append(f"{update.slug} ops[{i}]: {error}")
     # 이미 있는 slug의 새 문서는 만들지 않는다 (기존 문서 갱신은 updates로만 한다)
     existing = set(WikiPage.objects.values_list("slug", flat=True))
     passed = {}
     fresh = LlmCompileResult(pages=[p for p in result.new_pages if p.slug not in existing])
-    for slug, _, page_errors, _ in check_pages(fresh, chunk_texts, passed):
+    for slug, _, page_errors, _ in check_pages(
+        fresh, chunk_texts, passed, alias_to_id=alias_to_id, id_to_alias=id_to_alias
+    ):
         errors += [f"새 문서 {slug}: {e}" for e in page_errors]
     return errors, passed
 
 
-def _check_op(op: LlmDreamingOp, sentence_ids: set[str], chunk_texts) -> list[str]:
+def _check_op(
+    op: LlmDreamingOp,
+    sentence_ids: set[str],
+    chunk_texts,
+    alias_to_id: dict[str, str] | None = None,
+    id_to_alias: dict[str, str] | None = None,
+) -> list[str]:
     """op를 검사하고 통과한 인용문은 원문 구간으로 바꾼다. text·section_title은 한 줄로 만든다."""
     if op.op not in ("add", "replace", "delete"):
         return [f"op {op.op}는 add·replace·delete 중 하나가 아닙니다."]
@@ -425,12 +467,16 @@ def _check_op(op: LlmDreamingOp, sentence_ids: set[str], chunk_texts) -> list[st
     if op.op != "delete" and not op.citations:
         errors.append("citations가 없습니다.")
     for citation in op.citations:
-        if citation.source_chunk_id not in chunk_texts:
-            errors.append(f"입력 원문에 없는 source_chunk_id {citation.source_chunk_id}")
+        raw_cid = str(citation.source_chunk_id)
+        resolved = prompt.resolve_chunk_id(raw_cid, alias_to_id)
+        if resolved not in chunk_texts:
+            errors.append(f"입력 원문에 없는 source_chunk_id {raw_cid}")
             continue
-        span = match_quote(citation.quote_text, chunk_texts[citation.source_chunk_id])
+        citation.source_chunk_id = resolved
+        span = match_quote(citation.quote_text, chunk_texts[resolved])
         if span is None:
-            errors.append(f"quote_text가 청크 {citation.source_chunk_id} 본문과 다릅니다.")
+            label = id_to_alias.get(resolved, resolved) if id_to_alias else resolved
+            errors.append(f"quote_text가 청크 {label} 본문과 다릅니다.")
         else:
             citation.quote_text = span
     return errors

@@ -196,7 +196,62 @@ def test_prompt_contains_selected_schema_sections(demo, monkeypatch):
 
     compile_sources(DOC_IDS, SCHEMA_ID)
 
-    assert "핵심 원리" in seen["text"] and "00000004-0000-4000-8000-000001000002" in seen["text"]
+    assert "핵심 원리" in seen["text"]
+    assert "[chunk c1]" in seen["text"]
+    assert "00000004-0000-4000-8000-000001000002" not in seen["text"]
+
+
+def test_compile_resolves_short_chunk_alias_and_logs_safe_reasons(demo, monkeypatch, caplog):
+    sources = load_sources(DOC_IDS)
+    chunks_flat = [c for _, chunks in sources for c in chunks]
+    id_to_alias = {str(c.id): f"c{i}" for i, c in enumerate(chunks_flat, 1)}
+    output = _mock_output()
+    output.pages = output.pages[:1]
+    for sentence in output.pages[0].sentences:
+        for cite in sentence.citations:
+            cite.source_chunk_id = id_to_alias[cite.source_chunk_id]
+    _fake_llm(monkeypatch, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert summary["pages_created"] == 1
+    page = WikiPage.objects.get(pk=summary["wiki_page_ids"][0])
+    assert WikiCitation.objects.filter(wiki_version__wiki_page=page).exists()
+
+    # 알 수 없는 별칭은 CITATION_VERIFICATION_FAILED로 분류되고 수리 프롬프트는 c1을 유지한다
+    bad = output.model_copy(deep=True)
+    bad.pages[0].sentences[0].citations[0].source_chunk_id = "c99"
+    seen = []
+
+    def capture_repair(messages, schema):
+        seen.append(messages[-1][1])
+        return bad
+
+    monkeypatch.setattr("django.conf.settings.USE_MOCK_LLM", False)
+    monkeypatch.setattr(llm, "invoke_structured", capture_repair)
+    with (
+        caplog.at_level("WARNING", logger="wiki.compiler.service"),
+        pytest.raises(CitationVerificationFailed),
+    ):
+        compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert "unknown_chunk" in caplog.text
+    assert "c1" in seen[0] and "c99" in seen[1]
+
+    # 위조 인용문 원문은 경고 로그에 남지 않는다
+    secret_quote = "비밀원문문장이절대로로그에남으면안된다."
+    forged = output.model_copy(deep=True)
+    forged.pages[0].sentences[0].citations[0].quote_text = secret_quote
+    caplog.clear()
+    _fake_llm(monkeypatch, forged, forged)
+    with (
+        caplog.at_level("WARNING", logger="wiki.compiler.service"),
+        pytest.raises(CitationVerificationFailed),
+    ):
+        compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert "quote_mismatch" in caplog.text
+    assert secret_quote not in caplog.text
 
 
 def test_page_missing_keys_does_not_block_valid_page(demo, monkeypatch):

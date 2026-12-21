@@ -1,6 +1,7 @@
 """컴파일·Dreaming·Compaction 프롬프트 (docs/SPEC.md §8.1·§8.2·§8.3)."""
 
 import json
+import re
 
 from wiki.schema.rules import RulesJson
 from wiki.sentences import split_sections
@@ -10,6 +11,33 @@ RULE_DEFAULTS = {
     name: field.default for name, field in RulesJson.model_fields.items() if not field.is_required()
 }
 
+
+def chunk_aliases(chunks) -> tuple[dict[str, str], dict[str, str]]:
+    """청크 순서대로 짧은 별칭(c1, c2, ...)과 실제 UUID 사이의 양방향 맵을 만든다."""
+    id_to_alias: dict[str, str] = {}
+    alias_to_id: dict[str, str] = {}
+    for chunk in chunks:
+        cid = str(chunk.id)
+        if cid in id_to_alias:
+            continue
+        alias = f"c{len(id_to_alias) + 1}"
+        id_to_alias[cid] = alias
+        alias_to_id[alias] = cid
+    return id_to_alias, alias_to_id
+
+
+def resolve_chunk_id(raw_id: str, alias_to_id: dict[str, str] | None) -> str:
+    """LLM이 반환한 짧은 별칭(c1, `[chunk c1]` 등)을 실제 청크 UUID로 되돌린다."""
+    cleaned = str(raw_id).strip()
+    if not alias_to_id:
+        return cleaned
+    key = cleaned.lower()
+    if key in alias_to_id:
+        return alias_to_id[key]
+    stripped = re.sub(r"^\[?\s*chunk\s+([^\s\]]+)\s*\]?$", r"\1", key)
+    return alias_to_id.get(stripped, cleaned)
+
+
 # 컴파일·Compaction이 같은 문구를 쓰도록 한곳에 둔다
 SCHEMA_STYLE = """- body_md 소제목은 스키마 section_mode를 따른다.
   fixed면 sections를 순서대로 H2(`## `) 소제목으로 쓰고, auto_keywords면 원문과 focus_keywords에서
@@ -18,7 +46,7 @@ SCHEMA_STYLE = """- body_md 소제목은 스키마 section_mode를 따른다.
 - summary_depth에 따라 분량을 정한다. concise는 핵심 사실만 간결히, balanced는 핵심과 주요 근거를
   균형 있게(기본), detailed는 세부 수치·조건·예시를 보존한다.
 - 어떤 summary_depth에서도 출처 규칙은 같다. quote_text는 청크 본문에서 10자 이상을 글자 그대로
-  복사한다.
+  복사한다(청크가 10자 미만이면 청크 전체).
 """
 
 SYSTEM = (
@@ -32,8 +60,9 @@ SYSTEM = (
   sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을, citations에는 근거를 넣는다.
 - 근거가 여럿이면 citations에 여러 개를 넣는다.
 - 마커는 `]` 바로 뒤에 쓰지 않는다([1][2]나 [[slug]][1] 금지).
-- source_chunk_id는 아래 청크 id 중 하나만 쓴다. quote_text는 그 청크 본문에서 10자 이상을
-  글자 그대로 복사한다. 원문에 없는 내용은 쓰지 않는다.
+- source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
+  quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
+  원문에 없는 내용은 쓰지 않는다.
 - slug는 영문 소문자·숫자를 하이픈으로 이은 문자열이다(예: hybrid-search).
   기존 문서와 같은 개념이면 그 slug를 그대로 쓰고, 기존 본문을 바탕으로 새 내용을 더해 다시 쓴다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
@@ -42,8 +71,16 @@ SYSTEM = (
 )
 
 
-def build_messages(rules: dict, sources, pages, related_bodies: dict[str, str]):
+def build_messages(
+    rules: dict,
+    sources,
+    pages,
+    related_bodies: dict[str, str],
+    id_to_alias: dict[str, str] | None = None,
+):
     """`sources`는 (원문 문서, 청크 목록) 쌍, `pages`는 기존 WikiPage 목록이다."""
+    if id_to_alias is None:
+        id_to_alias, _ = chunk_aliases([c for _, chunks in sources for c in chunks])
     parts = [
         "## 스키마 규칙\n" + json.dumps({**RULE_DEFAULTS, **rules}, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
@@ -52,7 +89,7 @@ def build_messages(rules: dict, sources, pages, related_bodies: dict[str, str]):
     for slug, body in related_bodies.items():
         parts.append(f"## 기존 문서 본문: {slug}\n{body}")
     for document, chunks in sources:
-        chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
+        chunk_lines = "\n".join(f"[chunk {id_to_alias[str(c.id)]}]\n{c.body_text}" for c in chunks)
         parts.append(f"## 원문: {document.title}\n{chunk_lines}")
     return [("system", SYSTEM), ("human", "\n\n".join(parts))]
 
@@ -77,13 +114,17 @@ def build_repair_messages(
 
 DREAMING_SYSTEM = """너는 기존 위키를 새 원문으로 갱신하는 편집자다. 아래 규칙을 지켜 답한다.
 - 새 원문이 위키 주제와 관계없으면 relevant=false, updates와 new_pages는 빈 목록으로 답한다.
-- updates: 후보 문서마다 바꿀 점을 ops로 낸다. 기존 문장을 바꿔 말하기만 하는 수정은 하지 않는다.
+- updates: 반드시 `## 후보 문서:` 섹션에 나온 slug만 대상으로 ops를 낸다.
+  후보 문서가 없으면 updates는 빈 목록이다. `## 기존 위키 문서` 목록은 [[slug|제목]] 링크 작성과
+  new_pages 중복 방지용이며 updates 대상으로 쓰지 않는다.
+  기존 문장을 바꿔 말하기만 하는 수정은 하지 않는다.
   - add: 기존 내용과 모순되지 않는 새 사실·예시. section_title에 넣을 소제목을 쓴다.
-  - replace: 원문과 충돌하는 기존 문장. sentence_id와 바꿀 text를 쓴다.
-  - delete: 원문에 비춰 틀렸거나 낡은 기존 문장. sentence_id를 쓴다.
-- text는 줄바꿈과 [n] 마커가 없는 한 문장이다. add·replace는 citations가 1개 이상 필요하다.
-- source_chunk_id는 아래 청크 id 중 하나만 쓴다. quote_text는 그 청크 본문에서 10자 이상을
-  글자 그대로 복사한다.
+  - replace: 원문과 충돌하는 기존 문장. 후보 문서에 표시된 sentence_id(s{n})와 text를 쓴다.
+  - delete: 원문에 비춰 틀렸거나 낡은 기존 문장. 해당 후보 문서에 표시된 sentence_id(s{n})를 쓴다.
+- text는 줄바꿈과 [n] 마커가 없는 한 문장이며 `]`나 `\\`로 끝나지 않게 마침표 등으로 마무리한다.
+  add·replace는 citations가 1개 이상 필요하다.
+- source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
+  quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
 - new_pages: 어떤 기존 문서에도 맞지 않는 새 개념만 컴파일 형식으로 만든다.
   출처 마커 [n]과 sentences s{n}은 1:1이고, 마커는 `]` 바로 뒤에 쓰지 않는다."""
 
@@ -146,8 +187,11 @@ def build_dreaming_messages(
     pages,
     matched_sections: dict[str, list[str]] | None = None,
     max_candidate_chars: int = 2000,
+    id_to_alias: dict[str, str] | None = None,
 ):
     """`candidates`는 (WikiPage, 현재 WikiVersion) 목록, `pages`는 전체 WikiPage 목록이다."""
+    if id_to_alias is None:
+        id_to_alias, _ = chunk_aliases(chunks)
     parts = [
         "## 새 문서용 스키마 규칙\n" + json.dumps(rules, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
@@ -160,7 +204,7 @@ def build_dreaming_messages(
                 page, version, matched_sections.get(str(page.pk)), max_candidate_chars
             )
         )
-    chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
+    chunk_lines = "\n".join(f"[chunk {id_to_alias[str(c.id)]}]\n{c.body_text}" for c in chunks)
     parts.append(f"## 새 원문: {document.title}\n{chunk_lines}")
     return [("system", DREAMING_SYSTEM), ("human", "\n\n".join(parts))]
 
@@ -181,8 +225,9 @@ COMPACT_SYSTEM = (
 - 마커 [n]마다 sentences에 sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을,
   citations에는 근거를 넣는다.
 - 마커는 `]` 바로 뒤에 쓰지 않는다([1][2]나 [[slug]][1] 금지).
-- source_chunk_id는 아래 연결된 원문 청크 id 중 하나만 쓴다. quote_text는 그 청크 본문에서
-  10자 이상을 글자 그대로 복사한다. 원문에 없는 내용은 쓰지 않는다.
+- source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
+  quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
+  원문에 없는 내용은 쓰지 않는다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
 - category는 스키마 categories의 name 중 하나이거나 null이다."""
 )
@@ -193,11 +238,21 @@ COMPACT_REPAIR = (
 )
 
 
-def build_compaction_messages(rules: dict, page, current, sources, pages, protected=()):
+def build_compaction_messages(
+    rules: dict,
+    page,
+    current,
+    sources,
+    pages,
+    protected=(),
+    id_to_alias: dict[str, str] | None = None,
+):
     """문서 다듬기(Compaction)용 프롬프트: 현재 위키 본문과 연결된 원문 청크만 전달한다.
 
     `protected`는 글자 그대로 남겨야 하는 사용자 수정 문장(`{"text", "citations"}`) 목록이다.
     """
+    if id_to_alias is None:
+        id_to_alias, _ = chunk_aliases([c for _, chunks in sources for c in chunks])
     parts = [
         "## 스키마 규칙\n" + json.dumps({**RULE_DEFAULTS, **rules}, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
@@ -206,11 +261,26 @@ def build_compaction_messages(rules: dict, page, current, sources, pages, protec
         f"{current.body_md}",
     ]
     if protected:
+
+        def _aliased(item):
+            return {
+                **item,
+                "citations": [
+                    {
+                        **c,
+                        "source_chunk_id": id_to_alias.get(
+                            str(c["source_chunk_id"]), c["source_chunk_id"]
+                        ),
+                    }
+                    for c in item.get("citations", [])
+                ],
+            }
+
         parts.append(
             "## 사용자가 직접 고친 문장\n"
-            + "\n".join(json.dumps(p, ensure_ascii=False) for p in protected)
+            + "\n".join(json.dumps(_aliased(p), ensure_ascii=False) for p in protected)
         )
     for document, chunks in sources:
-        chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
+        chunk_lines = "\n".join(f"[chunk {id_to_alias[str(c.id)]}]\n{c.body_text}" for c in chunks)
         parts.append(f"## 연결된 원문: {document.title}\n{chunk_lines}")
     return [("system", COMPACT_SYSTEM), ("human", "\n\n".join(parts))]

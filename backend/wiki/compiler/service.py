@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
@@ -18,7 +19,7 @@ from wiki.errors import CitationVerificationFailed, LlmOutputInvalid, VersionCon
 from wiki.jobs import start_job_once
 from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
 from wiki.sentences import build_sentences
-from wiki.validator.citations import uncited_lines, verify_page
+from wiki.validator.citations import summarize_errors, uncited_lines, verify_page
 from wiki.versions import create_version, current_version, visible_pages
 
 logger = logging.getLogger(__name__)
@@ -60,17 +61,32 @@ def compile_sources(source_document_ids: list[str], schema_id: str, expected=Non
         and sorted(str(chunks[0].source_version_id) for _, chunks in sources if chunks) != expected
     ):
         raise VersionConflict()
-    chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
+    chunks_flat = [c for _, chunks in sources for c in chunks]
+    chunk_texts = {str(c.id): c.body_text for c in chunks_flat}
+    id_to_alias, alias_to_id = prompt.chunk_aliases(chunks_flat)
     pages = list(WikiPage.objects.order_by("title", "id"))
     # LLM을 기다리는 동안 들어온 직접 편집을 덮어쓰지 않도록 호출 전 버전을 기억한다
     snapshot = {p.slug: p.current_version_no for p in pages}
-    messages = prompt.build_messages(rules, sources, pages, _related_bodies(pages, chunk_texts))
+    messages = prompt.build_messages(
+        rules, sources, pages, _related_bodies(pages, chunk_texts), id_to_alias=id_to_alias
+    )
 
     passed: dict[str, CompileOutput] = {}
-    failed = check_pages(_generate(messages, sources, rules), chunk_texts, passed)
+    failed = check_pages(
+        _generate(messages, sources, rules),
+        chunk_texts,
+        passed,
+        alias_to_id=alias_to_id,
+        id_to_alias=id_to_alias,
+    )
     first_pass = len(passed)
     retry = {slug: (raw, errors) for slug, raw, errors, _ in failed if slug not in passed}
     if retry:
+        logger.info(
+            "Compile verification failed on first pass, repairing slugs=%d reasons=%s",
+            len(retry),
+            summarize_errors([e for _, errs in retry.values() for e in errs]),
+        )
         repair = prompt.build_repair_messages(messages, list(retry.values()))
         try:
             # 수리는 1번만 부른다. 실패해도 이미 통과한 문서는 저장한다
@@ -79,10 +95,28 @@ def compile_sources(source_document_ids: list[str], schema_id: str, expected=Non
             repaired = LlmCompileResult(pages=[])
         repaired.pages = [raw for raw in repaired.pages if raw.slug in retry]
         repaired.invalid_pages = []
-        failed += check_pages(repaired, chunk_texts, passed)
+        failed += check_pages(
+            repaired,
+            chunk_texts,
+            passed,
+            alias_to_id=alias_to_id,
+            id_to_alias=id_to_alias,
+        )
+    codes: dict[str, str] = {}
+    unresolved_errors: dict[str, list[str]] = {}
+    for slug, _, errors, code in failed:
+        if slug not in passed:
+            codes[slug] = code
+            unresolved_errors[slug] = errors
+    for slug, code in codes.items():
+        logger.warning(
+            "Compile verification failed slug=%s code=%s reasons=%s",
+            slug,
+            code,
+            summarize_errors(unresolved_errors[slug]),
+        )
     if not passed:
         raise CitationVerificationFailed()
-    codes = {slug: code for slug, _, _, code in failed if slug not in passed}
     summary = save_pages(passed, snapshot, schema, codes)
     logger.info(
         "Compile verification first_pass=%d repaired=%d failed=%d",
@@ -128,7 +162,21 @@ def _generate(messages, sources, rules: dict, retry: bool = True) -> LlmCompileR
         return llm.invoke_structured(messages, LlmCompileResult)
 
 
-def check_pages(result: LlmCompileResult, chunk_texts, passed) -> list[tuple]:
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def check_pages(
+    result: LlmCompileResult,
+    chunk_texts,
+    passed,
+    alias_to_id: dict[str, str] | None = None,
+    id_to_alias: dict[str, str] | None = None,
+) -> list[tuple]:
     """통과한 문서는 `passed`에 넣는다. 실패한 문서는 (slug, 원본, 오류 목록, 에러 코드)로 낸다."""
     failed = []
     seen = set()
@@ -145,13 +193,28 @@ def check_pages(result: LlmCompileResult, chunk_texts, passed) -> list[tuple]:
                 failed.append((raw.slug, raw.model_dump(), errors, INVALID))
             continue
         seen.add(raw.slug)
+        payload = raw.model_dump()
+        unknown_errors = []
+        for sentence in payload.get("sentences") or []:
+            for citation in sentence.get("citations") or []:
+                raw_cid = str(citation.get("source_chunk_id", ""))
+                resolved = prompt.resolve_chunk_id(raw_cid, alias_to_id)
+                if resolved in chunk_texts:
+                    citation["source_chunk_id"] = resolved
+                elif not _is_uuid(resolved):
+                    unknown_errors.append(
+                        f"{sentence.get('sentence_id')}: 입력 원문에 없는 source_chunk_id {raw_cid}"
+                    )
+        if unknown_errors:
+            failed.append((raw.slug, raw.model_dump(), unknown_errors, UNVERIFIED))
+            continue
         try:
-            page = CompileOutput.model_validate(raw.model_dump())
+            page = CompileOutput.model_validate(payload)
         except ValidationError as exc:
             errors = [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
             failed.append((raw.slug, raw.model_dump(), errors, INVALID))
             continue
-        errors = verify_page(page, chunk_texts)
+        errors = verify_page(page, chunk_texts, id_to_alias=id_to_alias)
         if errors:
             failed.append((raw.slug, raw.model_dump(), errors, UNVERIFIED))
         else:
@@ -180,6 +243,9 @@ def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, st
         if not broken:
             return bodies
         for slug in broken:
+            logger.warning(
+                "Post-link verification failed slug=%s reason=post_link_marker_broken", slug
+            )
             codes[slug] = UNVERIFIED
             del keep[slug]
 
