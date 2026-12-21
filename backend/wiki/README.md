@@ -10,10 +10,10 @@
 | `compiler/` | 스키마 기반 컴파일 서비스(`service.py`), 프롬프트(`prompt.py`), Pydantic 출력 모델(`output.py`), 내부 링크(`links.py`) |
 | `validator/citations.py` | 코드 기반 출처 4단 검증 (`[n]` 마커 누락·매핑·청크 실존·NFC 정규화 원문 구간 일치) |
 | `services.py` | 직접 편집 `409` 보호(`save_user_edit`) 및 Dreaming 증분 갱신(`run_dreaming`: `add` 자동 / `replace·delete·user_edited` Proposal 분기) |
-| `compaction.py` | 패치 누적·장문 문서 재구성(Compaction) 후 검증된 `Proposal(reason="compaction")` 생성 |
+| `compaction.py` | 패치 누적·장문 문서 재구성(Compaction) 후 검증된 `Proposal(reason="compaction")` 생성. 원문 삭제 시 숨긴 원문을 뺀 재구성 제안(`recompact_without_archived_sources`)도 여기서 만듦 |
 | `proposals.py` | `Proposal.candidate_json` Pydantic v2 discriminated union (`SentencePatchCandidate` \| `CompactionCandidate`) |
 | `versions.py` | 위키 새 버전 단일 쓰기 경로(`create_version`), 행 잠금 + `transaction.on_commit` 검색 색인 갱신(`contracts.reindex_wiki_page`) |
-| `review/` | 제안 수락·거절(문장 단위 재검증/`409`), 버전 롤백, 모닝 브리핑, 이슈 타임라인 |
+| `review/` | 제안 수락·거절(문장 단위 재검증/`409`), 버전 롤백(숨긴 원문 인용 버전은 `409`), 삭제 원문에서 나온 대기 제안 정리, 모닝 브리핑, 이슈 타임라인 |
 | `credentials.py` | `.env` 키 접두사(`S16`=GMS, `sk-ant-`, `AIza`, `sk-proj-`) 기반 공급자·URL·모델 해석 |
 | `jobs.py` · `locks.py` | `ThreadPoolExecutor` + `Job` 영속화, 중복 실행 차단(PG는 advisory lock, SQLite는 `transaction_mode="IMMEDIATE"` 쓰기 잠금), 고아 Job 정리 |
 

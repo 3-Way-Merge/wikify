@@ -53,6 +53,19 @@ def start_job_once(job_type: str, input_hash: str, func: Callable[[], dict | Non
         return active or start_job(job_type, input_hash, func)
 
 
+def has_active_job(job_types) -> bool:
+    """대기·실행 중인 Job이 있는지. 버려진 Job(위 기준 시간 초과)은 세지 않는다."""
+    now = timezone.now()
+    return (
+        Job.objects.filter(job_type__in=job_types)
+        .filter(
+            Q(status=Job.Status.QUEUED, created_at__gte=now - QUEUED_ORPHAN_AFTER)
+            | Q(status=Job.Status.RUNNING, started_at__gte=now - RUNNING_ORPHAN_AFTER)
+        )
+        .exists()
+    )
+
+
 def _failure_message(exc: Exception) -> str:
     # 도메인 에러는 클래스에 고정된 코드·문구만 쓴다. 예외 인스턴스의 문구는 쓰지 않는다
     if isinstance(exc, ApiError) and type(exc) is not ApiError:

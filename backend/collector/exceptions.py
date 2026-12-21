@@ -9,6 +9,24 @@ class DuplicateSourceError(ApiError):
     default_detail = "이미 동일한 내용의 원문이 수집되어 있습니다."
 
 
+class SourceArchivedError(ApiError):
+    """사용자가 삭제해 숨긴 원문 (docs/SPEC.md §4.4). 복원은 지원하지 않는다."""
+
+    status_code = 409
+    default_code = "source_archived"
+    default_detail = "삭제한 원문은 다시 수집할 수 없습니다."
+
+
+class SourceDeleteBlockedError(ApiError):
+    """위키 작업이 원문 청크를 읽고 있을 수 있어 원문을 삭제할 수 없음 (docs/SPEC.md §4.4)."""
+
+    status_code = 409
+    default_code = "job_in_progress"
+    default_detail = (
+        "위키 작업이 진행 중이라 원문을 삭제할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요."
+    )
+
+
 class NotionAuthError(ApiError):
     status_code = 400
     default_code = "notion_auth_error"

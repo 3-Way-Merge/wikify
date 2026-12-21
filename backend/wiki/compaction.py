@@ -7,12 +7,14 @@
 
 import hashlib
 import json
+import logging
 
 from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceDocument
+from config.exceptions import ApiError
 from wiki import credentials, llm
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import CompileOutput, LlmCompileResult
@@ -29,9 +31,14 @@ from wiki.proposals import CompactionCandidate
 from wiki.sentences import build_sentences
 from wiki.versions import citations_of, current_version
 
+logger = logging.getLogger(__name__)
+
 
 def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, list[SourceChunk]]]:
-    """현재 위키 버전의 `WikiCitation`에 연결된 원문 청크를 원문 문서별로 모아 돌려준다."""
+    """현재 위키 버전의 `WikiCitation`에 연결된 원문 청크를 원문 문서별로 모아 돌려준다.
+
+    삭제해 숨긴 원문(`archived_at`)의 청크는 뺀다. 재구성 결과가 그 원문을 다시 인용하지 않게 한다.
+    """
     chunk_ids = list(
         WikiCitation.objects.filter(wiki_version=version)
         .values_list("source_chunk_id", flat=True)
@@ -40,7 +47,9 @@ def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, lis
     if not chunk_ids:
         return []
     chunks = (
-        SourceChunk.objects.filter(pk__in=chunk_ids)
+        SourceChunk.objects.filter(
+            pk__in=chunk_ids, source_version__document__archived_at__isnull=True
+        )
         .select_related("source_version__document")
         .order_by("source_version__document__collected_at", "source_version__version_no", "ordinal")
     )
@@ -85,7 +94,8 @@ def start_compaction(page_id, schema_id=None) -> Job:
     """문서 다듬기(Compaction) 비동기 Job을 시작한다. 같은 기준 버전의 활성 Job은 재사용한다."""
     page = get_object_or_404(WikiPage, pk=page_id)
     current = current_version(page)
-    if not linked_source_chunks(current):
+    # 인용한 원문이 모두 삭제(숨김)된 문서도 받는다. compact_page가 빈 본문 제안을 만든다
+    if not WikiCitation.objects.filter(wiki_version=current).exists():
         raise CompactionNotReady()
     resolved_schema_id = str(schema_id or current.schema_id)
     key = [
@@ -140,13 +150,21 @@ def _validate_single(
     return None, errors_for_repair
 
 
-def compact_page(page_id, schema_id=None) -> dict:
-    """연결된 원문 청크로 문서 하나를 재구성하고 출처 검증 뒤 compaction Proposal을 만든다."""
+def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> dict:
+    """연결된 원문 청크로 문서 하나를 재구성하고 출처 검증 뒤 compaction Proposal을 만든다.
+
+    `change_summary`를 주면 LLM이 쓴 요약 대신 제안에 싣는다(원문 삭제에 따른 재구성 사유).
+    인용한 원문이 모두 삭제(숨김)되어 남은 청크가 없으면 LLM 없이 빈 본문 제안을 만든다.
+    """
     page = get_object_or_404(WikiPage, pk=page_id)
     current = current_version(page)
     sources = linked_source_chunks(current)
     if not sources:
-        raise CompactionNotReady()
+        if not WikiCitation.objects.filter(wiki_version=current).exists():
+            raise CompactionNotReady()
+        return _propose_empty_page(
+            page, current, change_summary or "인용한 원문이 모두 삭제되어 본문을 비움"
+        )
     schema = WikiSchema.objects.get(pk=schema_id or current.schema_id)
     rules = schema.rules_json
     chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
@@ -204,32 +222,94 @@ def compact_page(page_id, schema_id=None) -> dict:
                 "chunks_used": len(chunk_texts),
                 "unchanged": True,
             }
-        # 같은 문서에 대기 중인 이전 compaction 제안이 있으면 최신 재구성으로 대체한다
-        Proposal.objects.filter(
-            wiki_page=locked,
-            status=Proposal.Status.PENDING,
-            reason=Proposal.Reason.COMPACTION,
-        ).update(status=Proposal.Status.REJECTED)
-        candidate = CompactionCandidate(
-            before_body_md=latest.body_md,
+        proposal = _replace_pending_proposal(
+            locked,
+            latest,
             after_body_md=final_body,
             sentences=sentences,
             citations=citations,
             metadata=metadata,
             schema_id=str(schema.id),
-            change_summary=compiled.change_summary or f"{locked.title} 문서 다듬기",
-            versions_since_compaction=versions_since_compaction(locked, latest),
-        )
-        proposal = Proposal.objects.create(
-            wiki_page=locked,
-            base_version=latest,
-            reason=Proposal.Reason.COMPACTION,
-            candidate_json=candidate.model_dump(),
+            change_summary=change_summary
+            or compiled.change_summary
+            or f"{locked.title} 문서 다듬기",
         )
     return {
         "wiki_page_id": str(page.id),
         "base_version_no": current.version_no,
         "proposal_id": str(proposal.id),
         "chunks_used": len(chunk_texts),
+        "unchanged": False,
+    }
+
+
+def _replace_pending_proposal(page: WikiPage, base: WikiVersion, **candidate) -> Proposal:
+    """compaction 제안을 만든다. 같은 문서의 대기 중인 이전 compaction 제안은 거절로 대체한다."""
+    Proposal.objects.filter(
+        wiki_page=page,
+        status=Proposal.Status.PENDING,
+        reason=Proposal.Reason.COMPACTION,
+    ).update(status=Proposal.Status.REJECTED)
+    return Proposal.objects.create(
+        wiki_page=page,
+        base_version=base,
+        reason=Proposal.Reason.COMPACTION,
+        candidate_json=CompactionCandidate(
+            before_body_md=base.body_md,
+            versions_since_compaction=versions_since_compaction(page, base),
+            **candidate,
+        ).model_dump(),
+    )
+
+
+def recompact_without_archived_sources(page_ids: list[str], source_title: str) -> dict:
+    """원문 삭제로 근거가 줄어든 문서마다 남은 원문 청크로 재구성 제안을 만든다 (docs/SPEC.md §4.4).
+
+    남은 청크가 없는 문서는 LLM 없이 빈 본문 제안을 만든다. 자동 반영하지 않으므로 위키와 검색은
+    사용자가 제안을 수락할 때 바뀐다. 실패한 문서는 `failed_pages`에 남기고 나머지는 계속한다.
+    """
+    change_summary = f"삭제한 원문 「{source_title}」을 빼고 남은 원문으로 다시 구성"
+    summary = {"wiki_page_ids": [], "proposals_created": 0, "failed_pages": []}
+    for page in WikiPage.objects.filter(pk__in=page_ids).order_by("title", "id"):
+        try:
+            created = compact_page(page.id, change_summary=change_summary)["proposal_id"]
+        except Exception as exc:
+            logger.warning(
+                "Recompaction after source delete failed for page %s with %s",
+                page.id,
+                type(exc).__name__,
+            )
+            code = exc.default_code if isinstance(exc, ApiError) else "internal_error"
+            summary["failed_pages"].append({"slug": page.slug, "error_code": code.upper()})
+            continue
+        if created:
+            summary["wiki_page_ids"].append(str(page.id))
+            summary["proposals_created"] += 1
+    return summary
+
+
+def _propose_empty_page(page: WikiPage, current: WikiVersion, change_summary: str) -> dict:
+    """남은 근거가 없는 문서를 빈 본문으로 바꾸는 compaction 제안. 수락 경로는 다른 제안과 같다."""
+    with transaction.atomic():
+        locked = WikiPage.objects.select_for_update().get(pk=page.pk)
+        if current_version(locked).id != current.id:
+            raise VersionConflict()
+        category = (current.metadata_json or {}).get("category")
+        proposal = _replace_pending_proposal(
+            locked,
+            current,
+            # 본문에는 H1을 쓰지 않는다. 제목은 WikiPage.title이 따로 갖는다
+            after_body_md="",
+            sentences=[],
+            citations=[],
+            metadata={"category": category} if category else {},
+            schema_id=str(current.schema_id),
+            change_summary=change_summary,
+        )
+    return {
+        "wiki_page_id": str(page.id),
+        "base_version_no": current.version_no,
+        "proposal_id": str(proposal.id),
+        "chunks_used": 0,
         "unchanged": False,
     }

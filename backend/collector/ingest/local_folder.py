@@ -142,6 +142,8 @@ def _import_file(
         source_type=SourceDocument.SourceType.LOCAL_FILE, external_id=external_id
     ).first()
     if existing is not None:
+        if existing.archived_at is not None:
+            return "excluded", "archived", None
         latest = SourceVersion.objects.filter(document=existing).order_by("-version_no").first()
         if latest is not None and latest.content_hash == content_hash:
             return "unchanged", None, None

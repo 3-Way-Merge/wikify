@@ -5,6 +5,7 @@ from collections import defaultdict
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
+from collector.exceptions import SourceArchivedError
 from wiki.errors import ProposalNotPending, VersionConflict
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
@@ -33,6 +34,11 @@ def rollback(page_id, version_no: int) -> WikiPage:
     with transaction.atomic():
         page = get_object_or_404(WikiPage.objects.select_for_update(), pk=page_id)
         target = get_object_or_404(WikiVersion, wiki_page=page, version_no=version_no)
+        if WikiCitation.objects.filter(
+            wiki_version=target, source_chunk__source_version__document__archived_at__isnull=False
+        ).exists():
+            # 되돌리면 삭제한 원문의 문장과 인용이 현재 버전으로 돌아온다
+            raise SourceArchivedError("삭제한 원문을 인용한 버전으로는 되돌릴 수 없습니다.")
         page.user_edited = target.author_type == WikiVersion.AuthorType.USER or any(
             s.get("user_edited") for s in target.sentences_json
         )
@@ -52,6 +58,20 @@ def rollback(page_id, version_no: int) -> WikiPage:
             skip_unchanged=False,
         )
     return page
+
+
+def reject_proposals_citing(chunk_ids: set[str], source_version_ids: set[str]) -> int:
+    """삭제하는 원문에서 나온 대기 제안을 거절로 닫는다. 수락되면 그 원문을 다시 인용하게 된다.
+
+    `candidate_json`에는 원문 FK가 없어, 대기 제안의 인용 청크와 출처 원문 버전을 읽어 가며 고른다.
+    """
+    stale = []
+    for proposal in Proposal.objects.select_for_update().filter(status=Proposal.Status.PENDING):
+        candidate = proposal.candidate_json
+        cited = {str(c["source_chunk_id"]) for c in candidate.get("citations") or []}
+        if cited & chunk_ids or candidate.get("source_version_id") in source_version_ids:
+            stale.append(proposal.pk)
+    return Proposal.objects.filter(pk__in=stale).update(status=Proposal.Status.REJECTED)
 
 
 def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:

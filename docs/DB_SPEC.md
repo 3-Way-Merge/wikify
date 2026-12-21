@@ -9,6 +9,7 @@
 - **PK**: 전 테이블 `UUID`
 - **시간**: 전 테이블 `TIMESTAMPTZ` (UTC 저장/전송, 프론트엔드만 KST 변환)
 - **불변 테이블**: `source_version`, `wiki_version`, `wiki_citation`은 `UPDATE` 금지(변경 시 항상 새 `version_no` 추가)
+- **원문 삭제**: 어떤 `wiki_citation`도 가리키지 않는 원문만 `source_chunk` → `source_version` → `source_document` 순으로 행을 지웁니다. 인용된 원문은 `source_document.archived_at`으로 숨기고 버전·청크·인용 행은 그대로 둡니다(`docs/SPEC.md` §4.4).
 - **쓰기 잠금**: PostgreSQL은 행 잠금(`select_for_update`)과 `pg_advisory_xact_lock`, SQLite는 모든 쓰기 트랜잭션을 `BEGIN IMMEDIATE`로 시작해 DB 쓰기 잠금으로 직렬화합니다(SQLite는 `select_for_update`를 무시하므로 이것이 `409` 동시 편집 보호와 Job 중복 방지를 맡습니다).
 - **검색 색인 별도 관리**: 최신 `wiki_page` 소제목(H2/H3) 단위 색인(SQLite `search.sqlite3` FTS5 + 768차원 float32 BLOB 기본, 또는 ES Nori + `dense_vector`)은 SoT에서 언제든 재구축 가능한 파생 저장소입니다(`docs/SPEC.md` §3).
 
@@ -34,6 +35,7 @@
 | `title` | `TEXT` | NO | - | 원문 제목 |
 | `original_url` | `TEXT` | YES | - | 원본 URL (`local_file`·`text`는 NULL 가능) |
 | `collected_at` | `TIMESTAMPTZ` | NO | - | 최초 수집 시각 (UTC) |
+| `archived_at` | `TIMESTAMPTZ` | YES | - | 사용자가 삭제한 시각. 위키가 인용한 원문은 행을 지우지 않고 이 값으로 숨김 (`docs/SPEC.md` §4.4) |
 
 ## 3. `source_version` *(불변 원문 버전 · UPDATE 금지)*
 | 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
@@ -115,7 +117,7 @@
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `compact`, `reindex`, `topic` |
 | `input_hash` | `VARCHAR(64)` | NO | - | 중복 실행 방지 키 (PG `advisory_xact_lock`, SQLite `BEGIN IMMEDIATE`) |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
-| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id` 등) |
+| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id`, 원문 삭제 재구성의 `wiki_page_ids`·`failed_pages` 등) |
 | `error_message` | `TEXT` | YES | - | `<CODE>: <default_detail>` 형식 (**자격정보 금지**) |
 | `started_at` | `TIMESTAMPTZ` | YES | - | 작업 시작 시각 (UTC) |
 | `finished_at` | `TIMESTAMPTZ` | YES | - | 작업 종료 시각 (UTC) |

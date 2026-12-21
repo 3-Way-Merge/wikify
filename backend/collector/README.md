@@ -7,6 +7,7 @@
 | 엔드포인트 | 위치 | 비고 |
 | --- | --- | --- |
 | `GET /api/sources/` | `views.SourceListView` | 등록순(`collected_at`, `id`), `latest_version_no`는 annotation(쿼리 수 일정) |
+| `DELETE /api/sources/{source_document_id}/` | `views.SourceDetailView`, `services.delete_source` | 미인용 원문은 행 삭제, 인용된 원문은 `archived_at` 숨김 + 관련 위키 재구성 제안 Job(`docs/SPEC.md` §4.4). 숨긴 원문은 목록에서 빠지고 다시 수집되지 않음 |
 | `GET /api/chunks/{chunk_id}/` | `views.ChunkDetailView` | `version_collected_at` = 그 청크가 속한 `source_version.created_at` |
 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정) |
 | `POST /api/auth/google/` | `auth/views.py`, `auth/google.py` | 코드 교환 → id_token 클레임 확인 → 허용 이메일 확인 → 서명 토큰 발급 |
@@ -53,7 +54,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 - 클라이언트는 서버가 내려준 폴더 ID만 보냅니다. 등록되지 않은 ID, 경로 문자열, 꺼진 상태는 모두 `400 INVALID_SOURCE_INPUT`("등록되지 않은 로컬 폴더입니다.", `detail: {}`)이고 입력값을 되싣지 않습니다. 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따릅니다.
 - 가져오기는 `202` + 수집 Job입니다. `result_summary.counts`는 `scanned = created + updated + unchanged + restored_unsupported + excluded + failed`가 언제나 성립합니다. `source_document_ids`에는 이번 Job이 새 버전을 만든 문서만 들어가고, 화면은 이것을 컴파일 후보로 미리 고릅니다.
 - **파일 정체성:** `external_id = "local:" + sha256("<폴더ID>/<NFC로 정규화한 상대 경로>")`. 파일 이름을 바꾸거나 옮기면 다른 문서가 됩니다. 내용 변경은 기존 `content_hash`로 판정하고 같은 문서에 새 `version_no`를 만듭니다(`ingest/storage.save_source_version` 재사용).
-- **제외·실패:** 심볼릭 링크, UTF-8로 디코딩되지 않는 이름(`invalid_name`), 일반 파일이 아닌 항목, 숨김 파일·디렉터리, `.md`가 아닌 파일, 1MiB 초과, NFC 상대 경로가 같은 파일들(`name_conflict`), 스캔 상한 초과는 내용을 읽기 전에 "제외"합니다. UTF-8이 아님, 빈 본문, 읽기·저장 오류는 "실패"입니다.
+- **제외·실패:** 심볼릭 링크, UTF-8로 디코딩되지 않는 이름(`invalid_name`), 일반 파일이 아닌 항목, 숨김 파일·디렉터리, `.md`가 아닌 파일, 1MiB 초과, NFC 상대 경로가 같은 파일들(`name_conflict`), 스캔 상한 초과는 내용을 읽기 전에 "제외"합니다. 삭제해 숨긴 문서의 파일도 "제외"(`archived`)로 세고 새 버전을 만들지 않습니다. UTF-8이 아님, 빈 본문, 읽기·저장 오류는 "실패"입니다.
 - **노출 금지:** 절대 경로와 파일 본문은 목록·가져오기 응답, `result_summary`, `error_message`, 오류 메시지, 로그 어디에도 싣지 않습니다. 항목은 상대 경로로만 가리킵니다. `original_url`은 `null`이고 `file://` 링크를 만들지 않습니다.
 - **동의 없는 전송 없음:** 가져오기는 컴파일 Job을 만들지 않고 LLM·임베딩을 부르지 않습니다. 예약 Dreaming은 `local_file`을 고르지 않습니다. 로컬 문서는 사용자가 골라 시작한 컴파일로만 LLM에 갑니다.
 

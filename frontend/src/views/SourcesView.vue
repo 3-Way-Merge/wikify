@@ -42,6 +42,16 @@ const openPath = ref("");
 // 원문 추가 패널. 원문이 하나도 없으면 처음부터 열어 둔다 (onMounted)
 const adding = ref(false);
 
+// 원문 삭제: 확인 단계 → 한 건씩 삭제 → 인용된 원문은 관련 위키 재구성 Job을 기다린다
+const confirming = ref(false);
+const removing = ref(false);
+const removeJob = ref(null);
+const removeNote = ref("");
+const removeError = ref("");
+const hasProposals = ref(false);
+// 삭제 확인이 열리면 누른 버튼 대신 [취소]로 포커스를 옮긴다
+const vFocus = { mounted: (el) => el.focus() };
+
 // 화면을 떠나면 폴링을 멈추고, 끝난 컴파일이 사용자를 끌고 가지 않게 한다
 const leaving = new AbortController();
 onUnmounted(() => leaving.abort());
@@ -119,12 +129,64 @@ async function compile() {
   }
 }
 
+async function removeSelected() {
+  confirming.value = false;
+  removing.value = true;
+  removeJob.value = null;
+  removeNote.value = "";
+  removeError.value = "";
+  hasProposals.value = false;
+  const gone = [];
+  const failed = [];
+  let archived = 0;
+  try {
+    // 원문 삭제는 위키 작업 중에 막히므로(409), 한 건씩 보내고 재구성 Job이 끝난 뒤 다음으로 간다
+    for (const id of [...selected.value]) {
+      const res = await api(`/sources/${id}/`, { method: "DELETE" });
+      gone.push(id);
+      if (res.result === "archived") archived += 1;
+      if (!res.job_id) continue;
+      removeJob.value = res;
+      const done = await waitForJob(res.job_id, (j) => (removeJob.value = j));
+      if (done.status === "failed") {
+        removeError.value = `관련 위키를 다시 구성하지 못했습니다. ${done.error_message.replace(/^[A-Z_]+: /, "")}`;
+        break;
+      }
+      if (done.result_summary.proposals_created) hasProposals.value = true;
+      failed.push(...done.result_summary.failed_pages);
+    }
+  } catch (e) {
+    removeError.value = errorText(e);
+  } finally {
+    removing.value = false;
+  }
+  if (gone.length) pages.load().catch(() => {});
+  if (leaving.signal.aborted) return;
+  selected.value = selected.value.filter((id) => !gone.includes(id));
+  fresh.value = fresh.value.filter((id) => !gone.includes(id));
+  sessionRows.value = sessionRows.value.filter((r) => !gone.includes(r.id));
+  sources.value = sources.value.filter((r) => !gone.includes(r.id));
+  if (!gone.length) return;
+  const notes = [`${gone.length}건을 삭제했습니다.`];
+  if (archived) notes.push(`${archived}건은 위키가 인용한 원문이라 숨겼습니다.`);
+  if (hasProposals.value)
+    notes.push("관련 문서의 재구성 제안을 수락해야 위키와 검색에 반영됩니다.");
+  if (failed.length)
+    notes.push(
+      `${failed.length}개 문서는 다시 구성하지 못했습니다: ${failed.map((f) => `${f.slug}(${f.error_code})`).join(", ")}. 해당 문서에서 문서 다듬기를 실행하면 다시 시도합니다.`
+    );
+  removeNote.value = notes.join(" ");
+}
+
 onMounted(async () => {
   loadSchemas();
   await loadSources();
   // 첫 실행 안내에서 방금 가져온 원문은 골라 둔 채로 연다
-  const picked = history.state?.picked;
-  if (picked?.length) {
+  const listed = new Set(sources.value.map((s) => s.id));
+  const picked = (history.state?.picked ?? []).filter(
+    (id) => listState.value !== "ok" || listed.has(id)
+  );
+  if (picked.length) {
     selected.value = [...picked];
     fresh.value = [...picked];
   } else if (listState.value === "ok" && !sources.value.length) adding.value = true;
@@ -220,12 +282,30 @@ onMounted(async () => {
     </main>
 
     <footer class="compile" aria-label="위키 만들기">
-      <div v-if="compileJob || compileError" class="compile-status">
+      <div
+        v-if="compileJob || compileError || confirming || removeJob || removeNote || removeError"
+        class="compile-status"
+      >
         <SourceJobProgress v-if="compileJob" label="위키 만들기 작업" :status="compileJob.status">
           <p v-if="compileNote" class="notice">{{ compileNote }}</p>
           <RouterLink v-if="openPath" class="link" :to="openPath">위키 열기</RouterLink>
         </SourceJobProgress>
         <p v-if="compileError" class="save-error" role="alert">{{ compileError }}</p>
+        <p v-if="confirming" class="notice">
+          위키가 인용한 원문은 숨기고, 현재 인용 중인 문서마다 재구성 제안을 만듭니다. 제안을
+          수락해야 위키와 검색에 반영됩니다. 인용되지 않은 원문은 바로 지워집니다. 숨긴 원문은 다시
+          수집할 수 없습니다.
+        </p>
+        <SourceJobProgress
+          v-if="removeJob"
+          label="관련 위키 재구성 작업"
+          :status="removeJob.status"
+        />
+        <p v-if="removeNote" class="notice" role="status">
+          {{ removeNote }}
+          <RouterLink v-if="hasProposals" class="link" to="/proposals">제안 검토하기</RouterLink>
+        </p>
+        <p v-if="removeError" class="save-error" role="alert">{{ removeError }}</p>
       </div>
       <div class="form bare compile-row">
         <p v-if="schemas && !schemas.length" class="save-error">
@@ -244,14 +324,29 @@ onMounted(async () => {
             {{ schema.rules_json.sections.join(" / ") }}
           </template>
         </p>
-        <button
-          class="btn btn-primary"
-          type="button"
-          :disabled="!selected.length || !schemaId || compiling"
-          @click="compile"
-        >
-          {{ selected.length ? `${selected.length}건으로 위키 만들기` : "위키 만들기" }}
-        </button>
+        <div v-if="confirming" class="confirm" role="group" aria-label="원문 삭제 확인">
+          <span>{{ selected.length }}건을 삭제할까요?</span>
+          <button type="button" class="btn btn-danger" @click="removeSelected">삭제</button>
+          <button v-focus type="button" class="btn" @click="confirming = false">취소</button>
+        </div>
+        <template v-else>
+          <button
+            type="button"
+            class="btn"
+            :disabled="!selected.length || compiling || removing"
+            @click="confirming = true"
+          >
+            삭제
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="!selected.length || !schemaId || compiling || removing"
+            @click="compile"
+          >
+            {{ selected.length ? `${selected.length}건으로 위키 만들기` : "위키 만들기" }}
+          </button>
+        </template>
       </div>
     </footer>
 
@@ -373,5 +468,14 @@ tr.fresh {
 }
 .compile-row .save-error {
   flex: 1;
+}
+.confirm {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.confirm span {
+  margin-right: 4px;
 }
 </style>

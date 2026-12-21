@@ -44,6 +44,8 @@ class SourceDocument(models.Model):
     title = models.TextField()
     original_url = models.TextField(null=True, blank=True)
     collected_at = models.DateTimeField(auto_now_add=True)
+    # 위키가 인용한 원문은 행을 지울 수 없어(WikiCitation PROTECT) 삭제 시각만 남겨 숨긴다.
+    archived_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "source_document"

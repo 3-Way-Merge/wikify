@@ -7,6 +7,7 @@ from typing import Any
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 
+from collector.exceptions import SourceArchivedError
 from collector.ingest.types import SaveSourceResult, SourceIngestDraft
 from collector.models import SourceChunk, SourceDocument, SourceVersion
 
@@ -35,6 +36,7 @@ def save_source_version(draft: SourceIngestDraft) -> SaveSourceResult:
     - 네트워크·이미지 다운로드 등 외부 I/O는 반드시 이 함수 호출 전에 끝내야 한다.
     - SourceVersion은 절대 UPDATE하지 않으며, 동일 (document, content_hash)가 이미
       존재하면 새 버전을 만들지 않고 created_version=False로 멱등 반환한다.
+    - 삭제해 숨긴 문서(`archived_at`)에는 버전을 붙이지 않고 SourceArchivedError를 낸다.
     """
     with transaction.atomic():
         doc = (
@@ -56,6 +58,10 @@ def save_source_version(draft: SourceIngestDraft) -> SaveSourceResult:
                     source_type=draft.source_type,
                     external_id=draft.external_id,
                 )
+
+        if doc.archived_at is not None:
+            # 삭제한 원문은 상위 페이지·폴더를 다시 수집해도 되살리지 않는다
+            raise SourceArchivedError()
 
         existing = SourceVersion.objects.filter(
             document=doc,

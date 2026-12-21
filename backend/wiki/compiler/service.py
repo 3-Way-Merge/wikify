@@ -94,11 +94,11 @@ def compile_sources(source_document_ids: list[str], schema_id: str, expected=Non
 
 
 def load_sources(document_ids) -> list[tuple[SourceDocument, list[SourceChunk]]]:
-    """원문 문서마다 최신 SourceVersion의 청크. 버전이 없는 문서는 뺀다."""
+    """원문 문서마다 최신 SourceVersion의 청크. 버전이 없거나 삭제해 숨긴 문서는 뺀다."""
     result = []
-    for document in SourceDocument.objects.filter(pk__in=document_ids).order_by(
-        "collected_at", "id"
-    ):
+    for document in SourceDocument.objects.filter(
+        pk__in=document_ids, archived_at__isnull=True
+    ).order_by("collected_at", "id"):
         version = SourceVersion.objects.filter(document=document).order_by("-version_no").first()
         if version is not None:
             chunks = SourceChunk.objects.filter(source_version=version).order_by("ordinal")

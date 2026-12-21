@@ -1,6 +1,7 @@
 import pytest
+from django.utils import timezone
 
-from collector.models import SourceChunk
+from collector.models import SourceChunk, SourceDocument
 from search_rag import chatbot
 from search_rag.chatbot import HOLD_ANSWER
 from search_rag.models import ChatLog
@@ -67,6 +68,22 @@ def test_drilldown_answers_from_linked_chunk(api, fake_llm, evidence):
         }
     ]
     assert ChatLog.objects.get(pk=body["chat_log_id"]).citations_json == body["citations"]
+
+
+def test_drilldown_never_reads_chunks_of_an_archived_source(api, fake_llm, evidence):
+    chunk_id = evidence[0]["citations"][0]["source_chunk_id"]
+    SourceDocument.objects.filter(sourceversion__sourcechunk__pk=chunk_id).update(
+        archived_at=timezone.now()
+    )
+    output = _drilldown_output(chunk_id, _quote(chunk_id))
+    calls = fake_llm({"LlmChatAnswer": INSUFFICIENT, "LlmDrilldownAnswer": output})
+
+    body = api.post("/api/chat/", {"question": ANSWERABLE}, format="json").json()
+
+    # 숨긴 원문의 본문은 LLM 입력에 싣지 않고, 그 청크를 인용한 답도 통과시키지 않는다
+    drilldown = [messages for schema, messages in calls if schema is chatbot.LlmDrilldownAnswer]
+    assert all(f'<chunk id="{chunk_id}">' not in m[1][1] for m in drilldown)
+    assert body["answer"] == HOLD_ANSWER and body["citations"] == []
 
 
 def test_drilldown_quote_mismatch_is_held(api, fake_llm, evidence):

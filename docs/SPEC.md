@@ -33,7 +33,8 @@
 | --- | --- | --- | --- |
 | 상태 | `GET /api/health/` | 데스크톱 sidecar 기동 확인 (`{"status": "ok"}`, 인증·DB 조회 없음) | 동기 |
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
-| 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순) | 동기 |
+| 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순). 삭제해 숨긴 원문(`archived_at`)은 싣지 않음 | 동기 |
+| 수집 | `DELETE /api/sources/{source_document_id}/` | 원문 삭제(§4.4). 미인용 원문은 행 삭제(`result: "deleted"`), 인용된 원문은 숨김(`result: "archived"`). 현재 위키가 인용 중이면 재구성 제안 Job의 `job_id`·`job_type`·`status`를 함께 반환. 위키 작업(`compile`·`dreaming`·`compact` Job) 중에는 `409 JOB_IN_PROGRESS` | 동기 / `202` |
 | 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 30초, 깊이 0~3, 50개, DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
 | 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1~50개, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
@@ -49,7 +50,7 @@
 | Dreaming | `POST /api/wiki/dreaming/run/` | 미처리 원문 증분 갱신·제안 생성 (+ `/api/internal/dreaming/run/` 내부 토큰 호환) | `202` |
 | Compaction | `POST /api/wiki/pages/{page_id}/compact/` | 연결된 원문 청크 기반 문서 전체 재구성 제안 생성 | `202` |
 | 위키 | `GET /api/wiki/pages/`, `GET·PUT /api/wiki/pages/{page_id}/` | 위키 목록·상세(출처 포함)·직접 편집(`base_version_no` 불일치 시 `409`) | 동기 |
-| 이력 | `GET /api/wiki/pages/{page_id}/versions/`, `POST .../rollback/` | 버전별 변천사·신규 인용 원문 타임라인, 롤백(새 버전 생성) | 동기 |
+| 이력 | `GET /api/wiki/pages/{page_id}/versions/`, `POST .../rollback/` | 버전별 변천사·신규 인용 원문 타임라인, 롤백(새 버전 생성). 삭제해 숨긴 원문을 인용한 버전으로의 롤백은 `409 SOURCE_ARCHIVED` | 동기 |
 | 검수 | `GET /api/proposals/`, `POST /api/proposals/{id}/decision/` | 대기 제안 목록, 수락(`accept`)/거절(`reject`) | 동기 |
 | 브리핑 | `GET /api/briefing/latest/` | 최근 성공 Dreaming 요약 및 대기 제안 수 | 동기 |
 | RAG | `POST /api/chat/`, `GET /api/chat/logs/` | 위키 기반 하이브리드 RAG 질문(보류 관문) 및 기록 조회. 질문 요청의 선택 필드: `session_id`(UUID 또는 `null`, 대화 세션 표시로 `chat_log.session_id`에 저장만 하고 응답·기록 조회에는 싣지 않음) | 동기 |
@@ -103,4 +104,13 @@
 ### 4.3 RAG 챗봇 보류 관문 (`search_rag/chatbot.py`)
 1. **1차 관문(`_passes_score_gate`)**: `keyword` 또는 폴백 시 `keyword_score >= RAG_SCORE_THRESHOLD_KEYWORD`; `vector`/`hybrid` 시 상위 3건의 최대 `vector_score >= RAG_SCORE_THRESHOLD_VECTOR`(또는 `hybrid`에서 `keyword_score >= 1.5 * RAG_SCORE_THRESHOLD_KEYWORD`).
 2. **2차 관문**: 답변 LLM(`LlmChatAnswer`)이 본문에 유효한 `[n]` 인용 번호를 하나도 달지 않으면 보류 문구(`"현재 위키에서 근거를 찾지 못했습니다."`)와 빈 `citations`를 저장·반환합니다. `insufficient=true`이면 아래 원문 드릴다운을 한 번 거치고, 드릴다운도 통과하지 못하면 같은 보류입니다.
-3. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름).
+3. **원문 드릴다운(`_drilldown`)**: 1차 관문을 통과하고 답변 LLM이 `insufficient=true`를 냈을 때 한 번만 실행합니다. 근거 섹션 중 현재 버전(`version_no == current_version_no`)인 hit의 `WikiCitation`에 연결된 원문 청크를 `id` 순서로 중복 없이 모아, 본문 합계가 4,000자를 넘는 청크에서 멈춥니다. 첫 청크가 4,000자를 넘거나 청크가 없으면 보류합니다. LLM(`LlmDrilldownAnswer`)은 청크 id와 인용 구간(`source_chunk_id`, `quote_text`)을 내고, 답에 쓰인 `[n]`마다 그 인용의 청크가 이번에 보낸 청크인지와 `quote_text`가 §4.1-2와 같은 정규화로 청크 본문에 있는지(`match_quote`)를 다시 검증해 원문 슬라이스로 바꿔 싣습니다. `insufficient=true`, 유효한 `[n]` 없음, 모르는 청크 id, 인용 불일치 중 하나라도 있으면 보류합니다. 드릴다운은 위키가 인용한 원문 청크 본문을 질문 시점에 LLM 공급자로 보냅니다(위키 섹션만 보내는 일반 답변과 다름). 삭제해 숨긴 원문(`archived_at`)의 청크는 재구성 제안을 수락하기 전이라도 읽지 않습니다(§4.4).
+
+### 4.4 원문 삭제 (`collector/services.py` `delete_source` · `wiki/compaction.py`)
+과거 `SourceVersion`·`SourceChunk`·`WikiVersion`·`WikiCitation`은 고치거나 지우지 않고, `WikiCitation.source_chunk`의 `NOT NULL` + `PROTECT`도 그대로 둡니다. 그래서 위키가 한 번이라도 인용한 원문은 행을 지우지 않고 `source_document.archived_at`으로 숨깁니다. 대기·실행 중인 `compile`·`dreaming`·`compact` Job이 있으면 인용 여부와 관계없이 `409 JOB_IN_PROGRESS`입니다(버려진 Job은 `wiki/jobs.py`의 기준 시간으로 걸러 세지 않음). 실행 중인 작업은 시작할 때 읽은 청크로 인용을 쓰므로, 그 사이에 지우면 저장이 실패하고 숨기면 숨긴 원문이 새 현재 버전에 다시 인용됩니다.
+1. **미인용 원문(어떤 `WikiCitation`도 가리키지 않음)**: 이 원문의 청크를 인용하거나 이 원문 버전에서 나온 `pending` 제안(`SentencePatchCandidate`·`CompactionCandidate`)을 `rejected`로 닫고 `SourceChunk` → `SourceVersion` → `SourceDocument`를 지운 뒤 `200 {"result": "deleted"}`를 반환합니다.
+2. **인용된 원문**: 같은 `pending` 제안을 `rejected`로 닫고 `archived_at`을 찍습니다. 현재 버전(`current_version_no`)이 이 원문을 인용하는 위키 문서가 없으면 `200 {"result": "archived"}`로 끝납니다(LLM 호출 없음).
+3. **현재 위키가 인용 중**: `202 {"result": "archived", "job_id", "job_type": "compact", "status"}`를 반환하고, Job이 영향 문서마다 `Proposal(reason="compaction", op="compact")` 1건을 만듭니다. 숨긴 원문을 뺀 연결 청크가 남은 문서는 §4.2-4의 Compaction을 그대로 거치고(출처 검증 포함), 남은 청크가 없는 문서는 LLM 없이 본문이 빈(`after_body_md: ""`, `sentences: []`, `citations: []`) 제안을 만듭니다. `result_summary`는 `{"wiki_page_ids", "proposals_created", "failed_pages": [{"slug", "error_code"}]}`이고, 실패한 문서는 `failed_pages`에 남긴 채 나머지를 계속합니다. 실패했거나 제안이 거절·기준 버전 불일치로 쓸 수 없게 된 문서는 해당 문서에서 Compaction(`POST /api/wiki/pages/{page_id}/compact/`)을 다시 실행하면 같은 규칙으로 제안을 다시 만듭니다(현재 버전의 인용이 모두 숨긴 원문이면 빈 본문 제안).
+4. **제안 수락 후 최종 반영**: 재구성 제안은 자동 반영하지 않습니다(§4.2-4, `user_edited` 보호 포함). 위키 본문과 검색 색인은 사용자가 제안을 수락해 새 `WikiVersion`이 생길 때 함께 바뀌며, 그 전까지 현재 위키와 검색 결과에는 숨긴 원문에서 나온 문장이 남습니다.
+5. **숨김 원문 가드**: 원문 목록, 컴파일 입력(`load_sources`, 요청 검증은 `400 INVALID`), Dreaming 대상 선정, Compaction 입력(`linked_source_chunks`), 원문 드릴다운에서 뺍니다. 숨긴 원문을 인용한 버전으로의 롤백은 `409 SOURCE_ARCHIVED`입니다.
+6. **재수집**: 숨긴 원문은 되살리지 않습니다(복원 기능 없음). Notion은 그 페이지를 저장하지 않되 하위 페이지 탐색은 계속하고, 선택 수집에서는 `skipped_page_ids`에 포함합니다. 재귀 수집에서 하위가 없는 루트면 Job이 `SOURCE_ARCHIVED`로 실패합니다. 로컬 폴더는 `excluded`(`reason: "archived"`)로 세고, 단건 업로드는 `409 SOURCE_ARCHIVED`입니다. 행을 지운 미인용 원문은 기록이 남지 않아 다시 수집하면 새 원문으로 들어옵니다.

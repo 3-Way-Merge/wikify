@@ -3,6 +3,7 @@
 import hashlib
 
 import pytest
+from django.utils import timezone
 
 from collector.ingest.local_folder import LocalFolder, collect_local_folder
 from collector.models import SourceChunk, SourceDocument, SourceVersion
@@ -40,6 +41,26 @@ def test_first_collect_creates_documents_and_rescan_is_unchanged(tmp_path):
     assert second["counts"]["unchanged"] == 2
     assert second["documents_collected"] == 0
     assert second["source_document_ids"] == []
+
+
+@pytest.mark.django_db
+def test_archived_file_stays_hidden_when_the_folder_is_collected_again(tmp_path):
+    folder = _folder(tmp_path)
+    md = tmp_path / "inbox" / "note.md"
+    md.write_text("# v1\n\n첫 번째 내용.", encoding="utf-8")
+    collect_local_folder(folder)
+    SourceDocument.objects.update(archived_at=timezone.now())
+
+    md.write_text("# v2\n\n두 번째 내용.", encoding="utf-8")
+    again = collect_local_folder(folder)
+
+    assert again["counts"]["excluded"] == 1 and again["counts"]["updated"] == 0
+    assert again["source_document_ids"] == []
+    assert again["issues"] == [
+        {"relative_path": "note.md", "outcome": "excluded", "reason": "archived"}
+    ]
+    assert SourceVersion.objects.count() == 1
+    assert SourceDocument.objects.get().archived_at is not None
 
 
 @pytest.mark.django_db
