@@ -8,7 +8,6 @@
 import hashlib
 import json
 import logging
-import re
 from difflib import SequenceMatcher
 from functools import partial
 
@@ -34,7 +33,7 @@ from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
 from wiki.sentences import FENCE, HEADING, build_sentences, mask_code, parse_markers
-from wiki.validator.citations import SKIPPED_LINE, match_quote, summarize_errors
+from wiki.validator.citations import SKIPPED_LINE, TABLE_SEP, match_quote, summarize_errors
 from wiki.versions import _reindex, citations_of, create_version, current_version
 
 logger = logging.getLogger(__name__)
@@ -215,9 +214,6 @@ def _plain(text: str) -> str:
     return " ".join(LINK.sub(lambda m: m.group(2) or m.group(1), text).split())
 
 
-_TABLE_SEP = re.compile(r"\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*")
-
-
 def _extract_user_blocks(current: WikiVersion) -> list[tuple[str | None, str]]:
     """직전 비-사용자 버전 이후 남은 미인용 사용자 메모·코드 블록을 소제목별로 뽑는다."""
     user_ver = (
@@ -275,7 +271,7 @@ def _extract_user_blocks(current: WikiVersion) -> list[tuple[str | None, str]]:
         else:
             content_end = offset + len(line.rstrip(" \t|"))
             is_table_header = (
-                "|" in line and idx + 1 < len(lines) and bool(_TABLE_SEP.fullmatch(lines[idx + 1]))
+                "|" in line and idx + 1 < len(lines) and bool(TABLE_SEP.fullmatch(lines[idx + 1]))
             )
             if SKIPPED_LINE.fullmatch(line) or is_table_header or content_end in ends:
                 flush()
