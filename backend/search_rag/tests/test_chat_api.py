@@ -1,10 +1,13 @@
+import io
 import re
 
 import pytest
+from django.core.management import call_command
 from django.urls import resolve
+from rest_framework.test import APIClient
 
 from config.exceptions import ServiceUnavailable
-from search_rag import chatbot
+from search_rag import chatbot, contracts
 from search_rag.chatbot import HOLD_ANSWER
 from search_rag.models import ChatLog
 from search_rag.views import ChatLogListView, ChatView
@@ -173,3 +176,33 @@ def test_chat_logs_are_listed_newest_first(api):
     assert [r["question"] for r in body["results"]] == [UNRELATED, ANSWERABLE]
     assert [r["retrieval_mode"] for r in body["results"]] == ["keyword", "hybrid"]
     assert body["results"][0]["citations_json"] == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("orphans", ["hide", "purge"])
+@pytest.mark.parametrize("backend", ["db", "sqlite"])
+def test_orphan_pages_leave_list_search_and_chat(settings, tmp_path, backend, orphans):
+    hybrid_search = "00000006-0000-4000-8000-000000000004"
+    search_doc = "00000002-0000-4000-8000-000000000002"  # bm25·hybrid-search만 인용
+    settings.DEV_BYPASS_AUTH = True
+    settings.USE_MOCK_LLM = True
+    settings.SEARCH_BACKEND = backend
+    settings.SEARCH_SQLITE_PATH = tmp_path / "search.sqlite3"
+    settings.RAG_SCORE_THRESHOLD_KEYWORD = 1.0
+    call_command("loaddata", "demo", verbosity=0)
+    call_command("reindex_wiki", stdout=io.StringIO())
+    api = APIClient()
+    question = {"question": ANSWERABLE, "retrieval_mode": "keyword"}
+    before = api.post("/api/chat/", question, format="json").json()
+    assert [c["wiki_page_id"] for c in before["citations"]] == [hybrid_search]
+
+    deleted = api.delete(f"/api/sources/{search_doc}/?orphans={orphans}")
+
+    result = "deleted" if orphans == "purge" else "archived"
+    assert deleted.json() == {"result": result, "orphan_pages": 2}
+    listed = {row["id"] for row in api.get("/api/wiki/pages/").json()["results"]}
+    assert hybrid_search not in listed
+    hits = contracts.search_wiki(ANSWERABLE, mode="keyword")
+    assert hybrid_search not in {h["wiki_page_id"] for h in hits}
+    after = api.post("/api/chat/", question, format="json").json()
+    assert hybrid_search not in {c["wiki_page_id"] for c in after["citations"]}

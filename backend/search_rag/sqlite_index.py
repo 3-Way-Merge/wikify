@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from contextlib import closing, suppress
 from typing import Any
 
@@ -84,9 +85,28 @@ def index_sections(page_id: str, sections: list[dict[str, Any]]) -> int:
                 )
             )
         with conn:
-            conn.execute("DELETE FROM sections WHERE wiki_page_id = ?", [page_id])
+            deleted = conn.execute("DELETE FROM sections WHERE wiki_page_id = ?", [page_id])
+            removed = deleted.rowcount
             conn.executemany("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        if removed and not rows:
+            _erase_removed(conn)
     return len(rows)
+
+
+def _erase_removed(conn: sqlite3.Connection) -> None:
+    """문서가 색인에서 빠지면 지운 섹션의 흔적을 파일에서 없앤다 (SPEC §4.4 완전 삭제, 실측).
+
+    FTS5 DELETE는 토큰을 담은 삭제 표시 세그먼트를 새로 쓰므로 `optimize`로 병합하고, VACUUM으로
+    빈 페이지를 버리고, WAL 프레임의 사본은 TRUNCATE 체크포인트로 비운다(읽는 연결이 있으면 busy=1).
+    """
+    with conn:
+        conn.execute("INSERT INTO sections(sections) VALUES('optimize')")
+    conn.execute("VACUUM")
+    for _ in range(10):
+        if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+            return
+        time.sleep(0.1)
+    logger.warning("Search index WAL checkpoint stayed busy after page removal")
 
 
 def _hit(row: tuple, score: float) -> dict[str, Any]:

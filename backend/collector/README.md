@@ -7,7 +7,7 @@
 | 엔드포인트 | 위치 | 비고 |
 | --- | --- | --- |
 | `GET /api/sources/` | `views.SourceListView` | 등록순(`collected_at`, `id`), `latest_version_no`는 annotation(쿼리 수 일정) |
-| `DELETE /api/sources/{source_document_id}/` | `views.SourceDetailView`, `services.delete_source` | 미인용 원문은 행 삭제, 인용된 원문은 `archived_at` 숨김 + 관련 위키 재구성 제안 Job(`docs/SPEC.md` §4.4). 숨긴 원문은 목록에서 빠지고 다시 수집되지 않음 |
+| `DELETE /api/sources/{source_document_id}/?orphans=hide\|purge` | `views.SourceDetailView`, `services.delete_source` | 미인용 원문은 행 삭제, 인용된 원문은 `archived_at` 숨김 + 관련 위키 재구성 제안 Job. 이 원문만 인용한 문서는 숨기거나 이력째 지움(`docs/SPEC.md` §4.4). 숨긴 원문은 목록에서 빠지고 다시 수집되지 않음 |
 | `GET /api/chunks/{chunk_id}/` | `views.ChunkDetailView` | `version_collected_at` = 그 청크가 속한 `source_version.created_at` |
 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정) |
 | `POST /api/auth/google/` | `auth/views.py`, `auth/google.py` | 코드 교환 → id_token 클레임 확인 → 허용 이메일 확인 → 서명 토큰 발급 |

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import deque
 from datetime import timedelta
 from uuid import UUID
 
 import httpx
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -42,11 +43,18 @@ from collector.ingest.storage import (
 )
 from collector.ingest.types import NotionPageMeta, SaveSourceResult
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
-from wiki.compaction import recompact_without_archived_sources
+from wiki.compaction import (
+    linked_source_chunks,
+    recompact_without_archived_sources,
+    remove_orphan_pages,
+)
 from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job, start_job, start_job_once
 from wiki.locks import advisory_xact_lock
-from wiki.models import Job, WikiCitation
-from wiki.review.services import reject_proposals_citing
+from wiki.models import Job, WikiCitation, WikiPage
+from wiki.review.services import delete_proposals_citing, reject_proposals_citing
+from wiki.versions import current_version
+
+logger = logging.getLogger(__name__)
 
 MAX_NOTION_PAGE_DEPTH = 3
 
@@ -336,54 +344,111 @@ def start_local_folder_collect(*, folder_id: str) -> Job:
     return start_job_once(Job.JobType.COLLECT, input_hash, lambda: collect_local_folder(folder))
 
 
-def delete_source(document_id) -> tuple[str, Job | None]:
-    """원문을 삭제한다. 돌려주는 값은 (`"deleted"` | `"archived"`, 재구성 Job 또는 None).
+def compact_database() -> None:
+    """완전 삭제 뒤 DB 파일에서 지운 행의 흔적을 없앤다(SQLite, 실측).
+
+    VACUUM은 빈 페이지(이 기능 전에 지운 행 포함)를 버리고 파일을 새로 쓰고, TRUNCATE 체크포인트는
+    WAL 프레임에 남은 사본을 비운다. 다른 연결이 읽고 있으면 busy=1이라 잠시 뒤 다시 한다.
+    """
+    if connection.vendor != "sqlite":
+        return
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("VACUUM")
+            for _ in range(10):
+                if cursor.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+                    return
+                time.sleep(0.1)
+    except DatabaseError as exc:
+        # 행 삭제는 이미 커밋됐다. 파일 정리 실패로 삭제 응답을 500으로 만들지 않는다
+        logger.warning("Compacting database after source purge failed with %s", type(exc).__name__)
+        return
+    logger.warning("WAL checkpoint stayed busy after source purge")
+
+
+def _row_ids(document: SourceDocument) -> tuple[set[str], set[str]]:
+    """원문의 (청크 id, 버전 id). 제안의 `candidate_json`은 이 id로만 원문을 가리킨다."""
+    chunks = SourceChunk.objects.filter(source_version__document=document)
+    versions = SourceVersion.objects.filter(document=document)
+    return (
+        {str(pk) for pk in chunks.values_list("pk", flat=True)},
+        {str(pk) for pk in versions.values_list("pk", flat=True)},
+    )
+
+
+def _drop_rows(document: SourceDocument, *, purge: bool) -> None:
+    """인용이 하나도 없는 원문의 행(청크 → 버전 → 문서)을 지운다.
+
+    그 원문에서 나온 제안은 닫는다. 완전 삭제면 거절된 제안에도 원문 문장이 남으므로 지운다.
+    """
+    (delete_proposals_citing if purge else reject_proposals_citing)(*_row_ids(document))
+    SourceChunk.objects.filter(source_version__document=document).delete()
+    SourceVersion.objects.filter(document=document).delete()
+    document.delete()
+
+
+def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, int]:
+    """원문을 삭제한다. 돌려주는 값은 (`"deleted"`|`"archived"`, 재구성 Job|None, 고아 문서 수).
 
     위키가 한 번도 인용하지 않은 원문은 행을 지운다. 인용된 원문은 과거 버전의 출처가 가리키고
-    있어(`WikiCitation` PROTECT) `archived_at`만 찍어 숨기고, 현재 버전이 인용하는 위키 문서가
-    있으면 남은 원문으로 다시 구성하는 제안 Job을 시작한다 (docs/SPEC.md §4.4).
+    있어(`WikiCitation` PROTECT) `archived_at`만 찍어 숨긴다. 현재 버전이 이 원문을 인용하는 문서 중
+    남은 원문이 없는 문서(고아)는 `orphans`대로 숨기거나(`hide`) 이력째 지우고(`purge`), 남은 원문이
+    있는 문서는 다시 구성하는 제안 Job을 시작한다. `purge`로 인용이 모두 사라진 숨긴 원문(이 원문과,
+    고아의 이력이 인용하던 앞서 숨긴 원문)은 행도 지운다 (docs/SPEC.md §4.4).
     """
+    purge = orphans == "purge"
     with transaction.atomic():
         advisory_xact_lock(SOURCE_LOCK)
         document = get_object_or_404(
             SourceDocument.objects.select_for_update(), pk=document_id, archived_at__isnull=True
         )
-        versions = SourceVersion.objects.filter(document=document)
-        chunks = SourceChunk.objects.filter(source_version__document=document)
         citations = WikiCitation.objects.filter(source_chunk__source_version__document=document)
         if has_active_job(WIKI_WRITE_JOB_TYPES):
             # 실행 중인 작업은 시작할 때 읽은 청크로 인용을 쓴다. 그 사이에 지우면 저장이 실패하고,
             # 숨기면 작업이 끝나며 숨긴 원문을 현재 버전에 다시 인용한다
             raise SourceDeleteBlockedError()
-        reject_proposals_citing(
-            {str(pk) for pk in chunks.values_list("pk", flat=True)},
-            {str(pk) for pk in versions.values_list("pk", flat=True)},
-        )
+        if purge:
+            transaction.on_commit(compact_database)
         if not citations.exists():
-            chunks.delete()
-            versions.delete()
-            document.delete()
-            return "deleted", None
+            _drop_rows(document, purge=purge)
+            return "deleted", None, 0
 
+        reject_proposals_citing(*_row_ids(document))
         document.archived_at = timezone.now()
         document.save(update_fields=["archived_at"])
-        page_ids = sorted(
-            {
-                str(pk)
-                for pk in citations.filter(
+        pages = list(
+            WikiPage.objects.filter(
+                pk__in=citations.filter(
                     wiki_version__version_no=F("wiki_version__wiki_page__current_version_no")
-                ).values_list("wiki_version__wiki_page_id", flat=True)
-            }
+                ).values("wiki_version__wiki_page_id")
+            ).order_by("title", "id")
         )
-        if not page_ids:
-            return "archived", None
+        # 숨긴 원문은 linked_source_chunks에서 빠지므로, 남은 청크가 없으면 고아다
+        orphan_ids = [str(p.pk) for p in pages if not linked_source_chunks(current_version(p))]
+        page_ids = [str(p.pk) for p in pages if str(p.pk) not in orphan_ids]
         title = document.title
+        held = set(
+            WikiCitation.objects.filter(
+                wiki_version__wiki_page_id__in=orphan_ids,
+                source_chunk__source_version__document__archived_at__isnull=False,
+            ).values_list("source_chunk__source_version__document_id", flat=True)
+        )
+        remove_orphan_pages(orphan_ids, orphans, title)
+        if purge:
+            for archived in SourceDocument.objects.filter(pk__in=held):
+                cited = WikiCitation.objects.filter(source_chunk__source_version__document=archived)
+                if not cited.exists():
+                    _drop_rows(archived, purge=True)
+            if not SourceDocument.objects.filter(pk=document.pk).exists():
+                return "deleted", None, len(orphan_ids)
+        if not page_ids:
+            return "archived", None, len(orphan_ids)
         job = start_job(
             Job.JobType.COMPACT,
             compute_job_input_hash("source_delete", str(document.id)),
             lambda: recompact_without_archived_sources(page_ids, title),
         )
-        return "archived", job
+        return "archived", job, len(orphan_ids)
 
 
 def create_topic(*, keyword: str, channel: str, exclude_rules: str | None = None) -> Topic:

@@ -19,7 +19,7 @@ from wiki.jobs import start_job_once
 from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
 from wiki.sentences import build_sentences
 from wiki.validator.citations import uncited_lines, verify_page
-from wiki.versions import create_version, current_version
+from wiki.versions import create_version, current_version, visible_pages
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +165,8 @@ def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, st
     예: 없는 slug 링크 `[[[ghost|7]]]`를 표시제목으로 풀면 검증하지 않은 마커 `[7]`이 생긴다.
     """
     keep = dict(passed)
-    existing = dict(WikiPage.objects.values_list("slug", "title"))
+    # 원문 삭제로 비운 문서에는 새 링크를 걸지 않는다(목록에 없어 열 수 없다)
+    existing = dict(visible_pages().values_list("slug", "title"))
     while True:
         titles = {**{slug: out.title for slug, out in keep.items()}, **existing}
         bodies = {slug: link_titles(out.body_md, titles, slug) for slug, out in keep.items()}

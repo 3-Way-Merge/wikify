@@ -71,6 +71,11 @@ class LocalFolderSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class SourceDeleteQuerySerializer(serializers.Serializer):
+    # 삭제하는 원문 말고는 인용한 원문이 없는 위키 문서(고아)를 숨길지, 이력째 지울지 (SPEC §4.4)
+    orphans = serializers.ChoiceField(choices=["hide", "purge"], default="hide")
+
+
 class JobAcceptedResponseSerializer(serializers.Serializer):
     job_id = serializers.CharField(source="id")
     job_type = serializers.CharField()

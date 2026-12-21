@@ -8,12 +8,21 @@ import logging
 from functools import partial
 
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 
 from search_rag import contracts
 from wiki.jobs import start_job_once
 from wiki.models import Job, WikiCitation, WikiPage, WikiVersion
 
 logger = logging.getLogger(__name__)
+
+
+def visible_pages():
+    """원문 삭제로 비운 문서(현재 본문이 빈 문서)를 뺀 문서. 이력은 남는다 (docs/SPEC.md §4.4-4)."""
+    emptied = WikiVersion.objects.filter(
+        wiki_page=OuterRef("pk"), version_no=OuterRef("current_version_no"), body_md=""
+    )
+    return WikiPage.objects.exclude(Exists(emptied))
 
 
 def current_version(page: WikiPage) -> WikiVersion | None:

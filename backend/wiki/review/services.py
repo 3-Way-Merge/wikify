@@ -64,18 +64,29 @@ def rollback(page_id, version_no: int) -> WikiPage:
     return page
 
 
-def reject_proposals_citing(chunk_ids: set[str], source_version_ids: set[str]) -> int:
-    """삭제하는 원문에서 나온 대기 제안을 거절로 닫는다. 수락되면 그 원문을 다시 인용하게 된다.
-
-    `candidate_json`에는 원문 FK가 없어, 대기 제안의 인용 청크와 출처 원문 버전을 읽어 가며 고른다.
-    """
-    stale = []
-    for proposal in Proposal.objects.select_for_update().filter(status=Proposal.Status.PENDING):
+def _citing(proposals, chunk_ids: set[str], source_version_ids: set[str]) -> list:
+    """`candidate_json`에는 원문 FK가 없어, 제안의 인용 청크와 출처 원문 버전을 읽어 가며 고른다."""
+    found = []
+    for proposal in proposals:
         candidate = proposal.candidate_json
         cited = {str(c["source_chunk_id"]) for c in candidate.get("citations") or []}
         if cited & chunk_ids or candidate.get("source_version_id") in source_version_ids:
-            stale.append(proposal.pk)
+            found.append(proposal.pk)
+    return found
+
+
+def reject_proposals_citing(chunk_ids: set[str], source_version_ids: set[str]) -> int:
+    """삭제하는 원문에서 나온 대기 제안을 거절로 닫는다. 수락되면 그 원문을 다시 인용하게 된다."""
+    pending = Proposal.objects.select_for_update().filter(status=Proposal.Status.PENDING)
+    stale = _citing(pending, chunk_ids, source_version_ids)
     return Proposal.objects.filter(pk__in=stale).update(status=Proposal.Status.REJECTED)
+
+
+def delete_proposals_citing(chunk_ids: set[str], source_version_ids: set[str]) -> None:
+    """완전 삭제하는 원문에서 나온 제안을 상태와 관계없이 지운다. 거절된 제안에도 문장이 남는다."""
+    Proposal.objects.filter(
+        pk__in=_citing(Proposal.objects.all(), chunk_ids, source_version_ids)
+    ).delete()
 
 
 def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
