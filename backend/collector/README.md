@@ -96,4 +96,4 @@ cd backend && pytest wiki/tests/test_jobs.py   # 이 Run이 더한 2개 포함. 
 
 ## 6. M8 Notion 선택 수집
 
-동기 POST /api/sources/notion/preview/는 30초 안에 루트 포함 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행의 페이지 메타데이터만 돌려준다. Job과 원문을 저장하지 않는다. POST /api/sources/notion/에 selected_page_ids를 주면 해당 페이지만 수집한다. 빈 배열·null은 거절하고 생략 시 기존 재귀 수집을 유지한다(본문·하위 페이지 없는 단순 DB 행 제외). 미변경 스킵은 services.py의 수정 분·동기화 블록·이미지·DB 블록 조건을 따른다.
+동기 POST /api/sources/notion/preview/는 30초 안에 루트 포함 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행의 페이지 메타데이터만 돌려준다. Job과 원문을 저장하지 않는다. POST /api/sources/notion/에 selected_page_ids를 주면 해당 페이지만 수집한다. 빈 배열·null은 거절하고 생략 시 기존 재귀 수집을 유지한다(`child_database` 속성 표는 부모 페이지 본문·청크로 포함하고, 본문·하위 페이지 없는 단순 DB 행은 별도 원문으로 분리하지 않음). 미변경 스킵은 services.py의 수정 분·동기화 블록·이미지·DB 블록 조건을 따른다.

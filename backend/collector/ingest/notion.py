@@ -194,6 +194,9 @@ def fetch_notion_blocks_recursive(
                             if isinstance(row.get("last_edited_time"), str)
                             else None
                         ),
+                        "properties": (
+                            row.get("properties") if isinstance(row.get("properties"), dict) else {}
+                        ),
                     }
                 )
             if not data.get("has_more") or not data.get("next_cursor"):
@@ -412,6 +415,107 @@ def _render_table(table_block: dict[str, Any]) -> tuple[str, str]:
     return markdown, plain
 
 
+def _render_property_value(prop: Any) -> str:
+    if not isinstance(prop, dict):
+        return ""
+    ptype = prop.get("type")
+    val = prop.get(ptype)
+    text = ""
+    if ptype in ("title", "rich_text"):
+        text = render_rich_text(val, preserve_links=False)
+    elif ptype == "number":
+        text = "" if val is None else str(val)
+    elif ptype in ("select", "status", "created_by", "last_edited_by"):
+        text = str(val.get("name") or "") if isinstance(val, dict) else ""
+    elif ptype in ("multi_select", "people", "files"):
+        if isinstance(val, list):
+            text = ", ".join(
+                str(x.get("name") or "").strip()
+                for x in val
+                if isinstance(x, dict) and str(x.get("name") or "").strip()
+            )
+    elif ptype == "date":
+        if isinstance(val, dict):
+            start = str(val.get("start") or "")
+            end = str(val.get("end") or "")
+            text = f"{start} ~ {end}" if start and end else start
+    elif ptype == "checkbox":
+        text = "" if val is None else ("true" if val else "false")
+    elif ptype in ("url", "email", "phone_number", "created_time", "last_edited_time"):
+        text = str(val).strip() if val else ""
+    elif ptype == "unique_id":
+        if isinstance(val, dict) and val.get("number") is not None:
+            prefix = str(val.get("prefix") or "")
+            text = f"{prefix}-{val['number']}" if prefix else str(val["number"])
+    elif ptype == "formula":
+        if isinstance(val, dict):
+            ftype = val.get("type")
+            if ftype == "string":
+                text = str(val.get("string") or "")
+            elif ftype == "boolean":
+                text = "" if val.get("boolean") is None else ("true" if val["boolean"] else "false")
+            elif ftype:
+                text = _render_property_value({"type": ftype, ftype: val.get(ftype)})
+    elif ptype == "rollup" and isinstance(val, dict):
+        rtype = val.get("type")
+        if rtype == "array" and isinstance(val.get("array"), list):
+            items = [_render_property_value(item) for item in val["array"]]
+            text = ", ".join(item for item in items if item)
+        elif rtype:
+            text = _render_property_value({"type": rtype, rtype: val.get(rtype)})
+    return normalize_newlines(text).replace("\n", " ").strip()
+
+
+def _render_database_table(db_block: dict[str, Any]) -> tuple[str, str]:
+    rows = db_block.get("_row_pages") or []
+    if not rows:
+        return "", ""
+
+    title_cols: list[str] = []
+    other_cols: list[str] = []
+    seen_cols: set[str] = set()
+    for row in rows:
+        props = row.get("properties") or {}
+        for col, prop in props.items():
+            if col in seen_cols:
+                continue
+            seen_cols.add(col)
+            if isinstance(prop, dict) and prop.get("type") == "title":
+                title_cols.append(col)
+            else:
+                other_cols.append(col)
+    columns = [*title_cols, *other_cols]
+    if not columns:
+        return "", ""
+
+    matrix = [
+        [_render_property_value((row.get("properties") or {}).get(col)) for col in columns]
+        for row in rows
+    ]
+    kept_indices = [idx for idx in range(len(columns)) if any(r[idx] for r in matrix)]
+    if not kept_indices:
+        return "", ""
+
+    headers = [columns[idx] for idx in kept_indices]
+    data_rows = [[r[idx] for idx in kept_indices] for r in matrix]
+    data_rows = [r for r in data_rows if any(r)]
+    if not data_rows:
+        return "", ""
+
+    db_title = str((db_block.get("child_database") or {}).get("title") or "").strip()
+    plain_lines = [" | ".join(headers), *(" | ".join(r) for r in data_rows)]
+    if db_title:
+        plain_lines.insert(0, db_title)
+    plain = "\n".join(plain_lines)
+
+    table_rows = [headers, ["---"] * len(headers), *data_rows]
+    md_table = "\n".join(
+        "| " + " | ".join(cell.replace("|", r"\|") for cell in row) + " |" for row in table_rows
+    )
+    markdown = f"### {db_title}\n\n{md_table}" if db_title else md_table
+    return markdown, plain
+
+
 def compile_notion_blocks(
     blocks: list[dict[str, Any]],
     *,
@@ -466,7 +570,12 @@ def compile_notion_blocks(
                 child_page_ids.append(UUID(b_id).hex)
                 continue
             if b_type == "child_database":
-                # 행은 하위 페이지 후보로만 넘긴다. 본문이 없는 단순 행은 수집 단계에서 버린다.
+                # 속성 표는 부모 페이지 본문·청크로 포함하고, 본문·하위 페이지가 있는 행은
+                # 별도 원문으로 수집한다.
+                db_md, db_plain = _render_database_table(block)
+                if db_md:
+                    rendered_sections.append(db_md)
+                    _add_chunk(b_id, occ_path, db_plain)
                 child_page_ids.extend(UUID(row["id"]).hex for row in block.get("_row_pages", []))
                 continue
 

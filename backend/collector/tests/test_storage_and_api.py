@@ -1118,3 +1118,109 @@ def test_preview_and_select_collect_includes_database_rows_and_nested_children(
         UUID(leaf).hex,
     }
     assert summary["skipped_page_ids"] == [UUID(nested_row).hex]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_extracts_property_only_database_as_table_chunk(monkeypatch, settings):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    row1, row2 = (str(UUID(int=i)) for i in (1, 2))
+    db_rows = [
+        {
+            "id": row1,
+            "last_edited_time": "2024-01-01T00:00:00Z",
+            "properties": {
+                "이름": {"type": "title", "title": [{"plain_text": "BM25"}]},
+                "분류": {"type": "select", "select": {"name": "검색"}},
+                "태그": {"type": "multi_select", "multi_select": [{"name": "키워드"}]},
+                "점수": {"type": "number", "number": 8},
+                "날짜": {"type": "date", "date": {"start": "2026-12-01"}},
+                "완료": {"type": "checkbox", "checkbox": True},
+                "메모": {"type": "rich_text", "rich_text": [{"plain_text": "희소 검색"}]},
+                "빈열": {"type": "rich_text", "rich_text": []},
+            },
+        },
+        {
+            "id": row2,
+            "last_edited_time": "2024-01-02T00:00:00Z",
+            "properties": {
+                "이름": {"type": "title", "title": [{"plain_text": "RRF"}]},
+                "분류": {"type": "select", "select": {"name": "결합"}},
+                "태그": {"type": "multi_select", "multi_select": [{"name": "랭킹"}]},
+                "점수": {"type": "number", "number": 60},
+                "날짜": {
+                    "type": "date",
+                    "date": {"start": "2026-12-02", "end": "2026-12-03"},
+                },
+                "완료": {"type": "checkbox", "checkbox": False},
+                "메모": {"type": "rich_text", "rich_text": [{"plain_text": "순위|합산"}]},
+                "빈열": {"type": "rich_text", "rich_text": []},
+            },
+        },
+    ]
+
+    def request(_client, method, url, **kwargs):
+        path = url.removeprefix("https://api.notion.com/v1/")
+        if path == "databases/db/query":
+            assert method == "POST"
+            return httpx.Response(200, json={"results": db_rows, "has_more": False})
+        assert method == "GET"
+        if path == f"pages/{NOTION_UUID}":
+            return httpx.Response(
+                200,
+                json={
+                    "properties": {
+                        "title": {"type": "title", "title": [{"plain_text": "학습 허브"}]}
+                    },
+                    "last_edited_time": "2024-01-01T00:00:00Z",
+                },
+            )
+        if path.startswith("pages/"):
+            return httpx.Response(
+                200,
+                json={"properties": {}, "last_edited_time": "2024-01-01T00:00:00Z"},
+            )
+        if path == f"blocks/{NOTION_UUID}/children":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "db",
+                            "type": "child_database",
+                            "child_database": {"title": "학습 용어집"},
+                            "has_children": False,
+                        }
+                    ],
+                    "has_more": False,
+                },
+            )
+        return httpx.Response(200, json={"results": [], "has_more": False})
+
+    monkeypatch.setattr(httpx.Client, "request", request)
+    res = APIClient().post(
+        "/api/sources/notion/",
+        {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+        format="json",
+    )
+    assert res.status_code == 202
+    job = _wait_job(res.json()["job_id"])
+    assert job.status == Job.Status.SUCCEEDED
+    assert SourceDocument.objects.count() == 1
+
+    hub = SourceVersion.objects.get()
+    assert "### 학습 용어집" in hub.body_md
+    assert "| 이름 | 분류 | 태그 | 점수 | 날짜 | 완료 | 메모 |" in hub.body_md
+    assert "| --- | --- | --- | --- | --- | --- | --- |" in hub.body_md
+    assert (
+        "| RRF | 결합 | 랭킹 | 60 | 2026-12-02 ~ 2026-12-03 | false | 순위\\|합산 |" in hub.body_md
+    )
+    assert "빈열" not in hub.body_md
+
+    chunk = SourceChunk.objects.get(source_version=hub)
+    assert chunk.body_text.splitlines() == [
+        "학습 용어집",
+        "이름 | 분류 | 태그 | 점수 | 날짜 | 완료 | 메모",
+        "BM25 | 검색 | 키워드 | 8 | 2026-12-01 | true | 희소 검색",
+        "RRF | 결합 | 랭킹 | 60 | 2026-12-02 ~ 2026-12-03 | false | 순위|합산",
+    ]
