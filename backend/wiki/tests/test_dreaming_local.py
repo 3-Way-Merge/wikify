@@ -1,7 +1,6 @@
-"""완료 기준 13의 Dreaming 부분: 예약 Dreaming은 local_file 원문을 고르지 않는다.
+"""등록된 local_file 원문은 Dreaming에서 기본적으로 변경 감지·증분 처리된다.
 
-수집 엔진 없이 ORM으로 문서·버전·청크를 만든다(DB 열은 source_type 선택지를 강제하지 않는다).
-같은 조건의 text 원문은 지금처럼 골라지는지 한 테스트 안에서 함께 본다.
+삭제해 숨긴(archived) 로컬 원문만 계속 제외한다.
 """
 
 import hashlib
@@ -13,10 +12,12 @@ from django.core.management import call_command
 
 from collector.models import SourceChunk, SourceDocument, SourceVersion
 from wiki import llm
+from wiki.compaction import linked_source_chunks
 from wiki.compiler.output import LlmDreamingResult
 from wiki.compiler.service import compile_sources
-from wiki.models import WikiCitation
+from wiki.models import WikiCitation, WikiPage
 from wiki.services import run_dreaming, select_sources
+from wiki.versions import current_version
 
 SOURCES = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "sources"
 SCHEMA_ID = "00000005-0000-4000-8000-000000000001"
@@ -65,49 +66,63 @@ def _seed(name):
     return (SOURCES / name).read_text(encoding="utf-8")
 
 
-def _assert_skipped(summary, version):
-    assert str(version.id) not in summary["source_version_ids"]
-    assert str(version.id) not in summary["failed_source_version_ids"]
-
-
-def test_13_uncompiled_local_document_is_not_selected_by_dreaming(demo, llm_messages, settings):
-    """완료 기준 13: 컴파일한 적 없는 local_file 원문은 고르지 않고, 같은 text 원문은 고른다."""
+def test_local_document_is_selected_by_dreaming_unless_archived(demo, llm_messages, settings):
+    """등록된 local_file 원문도 기본적으로 Dreaming 대상이며, 숨긴 원문만 빠진다."""
     local = _add("local_file", "rrf.md", _seed("03-reinforce-hybrid-rrf.md") + "\n\nLOCAL_ONLY_V1")
     text = _add("text", "chunk.md", _seed("04-conflict-chunk-size.md"))
+    archived = _add("local_file", "hidden.md", _seed("05-noise-cafe-review.md"))
+    from django.utils import timezone
 
-    assert [v.id for v in select_sources()] == [text.id]
+    SourceDocument.objects.filter(pk=archived.document_id).update(archived_at=timezone.now())
 
-    settings.USE_MOCK_LLM = False  # 컴파일은 Mock, Dreaming은 기록하는 가짜 LLM으로
+    assert {v.id for v in select_sources()} == {local.id, text.id}
+
+    settings.USE_MOCK_LLM = False
     summary = run_dreaming()
 
-    assert summary["source_version_ids"] == [str(text.id)]
-    _assert_skipped(summary, local)
-    assert len(llm_messages) == 1
-    assert all("LOCAL_ONLY_V1" not in message for message in llm_messages)
+    assert set(summary["source_version_ids"]) == {str(local.id), str(text.id)}
+    assert str(archived.id) not in summary["source_version_ids"]
+    assert any("LOCAL_ONLY_V1" in message for message in llm_messages)
 
 
-def test_13_compiled_local_document_v2_is_not_selected_by_dreaming(demo, llm_messages, settings):
-    """완료 기준 13: 컴파일해 인용이 생긴 뒤의 local_file v2도 고르지 않는다. text v2는 고른다."""
+def test_compiled_local_document_v2_is_dreamed_and_remapped_in_compaction(
+    demo, llm_messages, settings
+):
+    """컴파일된 local_file의 v2도 Dreaming 대상이 되고 Compaction에서 v2 청크로 바뀐다."""
     local_text = _seed("03-reinforce-hybrid-rrf.md")
-    plain_text = _seed("04-conflict-chunk-size.md")
     local_v1 = _add("local_file", "rrf.md", local_text)
-    text_v1 = _add("text", "chunk.md", plain_text)
-    compile_sources([str(local_v1.document_id), str(text_v1.document_id)], SCHEMA_ID)
-    # 전제: 두 원문 모두 컴파일돼 v1 청크가 위키에 인용됐다
+    compile_sources([str(local_v1.document_id)], SCHEMA_ID)
+    page = WikiPage.objects.get(slug=f"doc-{local_v1.document_id.hex[-8:]}")
     assert WikiCitation.objects.filter(source_chunk__source_version=local_v1).exists()
-    assert WikiCitation.objects.filter(source_chunk__source_version=text_v1).exists()
 
     local_v2 = _add(
         "local_file", "rrf.md", local_text + "\n\nLOCAL_ONLY_V2 새 문단.", local_v1.document, 2
     )
-    text_v2 = _add("text", "chunk.md", plain_text + "\n\n텍스트 v2 새 문단.", text_v1.document, 2)
+    assert [v.id for v in select_sources()] == [local_v2.id]
 
-    assert [v.id for v in select_sources()] == [text_v2.id]
-
-    settings.USE_MOCK_LLM = False  # 컴파일은 Mock, Dreaming은 기록하는 가짜 LLM으로
+    settings.USE_MOCK_LLM = False
     summary = run_dreaming()
 
-    assert summary["source_version_ids"] == [str(text_v2.id)]
-    _assert_skipped(summary, local_v2)
-    assert len(llm_messages) == 1
-    assert all("LOCAL_ONLY_V2" not in message for message in llm_messages)
+    assert summary["source_version_ids"] == [str(local_v2.id)]
+    assert any("LOCAL_ONLY_V2" in message for message in llm_messages)
+    remapped = linked_source_chunks(current_version(page), processed={str(local_v2.id)})
+    assert {c.source_version_id for _, chunks in remapped for c in chunks} == {local_v2.id}
+
+
+def test_run_dreaming_refreshes_registered_local_folder_before_selecting(
+    demo, tmp_path, settings, monkeypatch
+):
+    md = tmp_path / "inbox.md"
+    md.write_text("# 로컬 노트\n\n첫 버전의 충분한 문장이다.", encoding="utf-8")
+    settings.LOCAL_SOURCE_ROOTS = {"notes": str(tmp_path)}
+    monkeypatch.setattr(
+        "wiki.services.contracts.search_wiki", lambda query, top_k=5, mode="hybrid": []
+    )
+
+    first = run_dreaming()
+    assert len(first["source_version_ids"]) == 1
+
+    md.write_text("# 로컬 노트\n\n수정된 두 번째 버전의 충분한 문장이다.", encoding="utf-8")
+    second = run_dreaming()
+    assert len(second["source_version_ids"]) == 1
+    assert SourceVersion.objects.filter(document__source_type="local_file").count() == 2

@@ -477,3 +477,34 @@ def test_compact_resolves_short_chunk_alias_and_logs_safe_reasons(
         compact_page(HYBRID_ID)
     assert "quote_mismatch" in caplog.text
     assert secret_quote not in caplog.text
+
+
+def test_uncited_user_memo_and_custom_heading_survive_repeated_compaction(api):
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v1 = current_version(page)
+    memo = "개인 메모: 배포 전 임계값 [99] 확인 필요."
+    custom_heading = "## 개인 체크리스트"
+    custom_note = "- 다음 주 회의에서 RRF 가중치 논의"
+    body = f"{v1.body_md}\n\n{memo}\n\n{custom_heading}\n{custom_note}\n"
+    save_user_edit(page.pk, 1, body)
+
+    # 1차 Compaction + API 수락
+    first = compact_page(HYBRID_ID)
+    proposal = Proposal.objects.get(pk=first["proposal_id"])
+    assert memo in proposal.candidate_json["after_body_md"]
+    assert custom_heading in proposal.candidate_json["after_body_md"]
+    assert custom_note in proposal.candidate_json["after_body_md"]
+    # 사용자 메모의 [99]는 sentences/citations에 섞이지 않는다
+    assert all(s["sentence_id"] != "s99" for s in proposal.candidate_json["sentences"])
+    res = api.post(f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json")
+    assert res.status_code == 200
+
+    # 2차 Compaction에서도 그대로 보존된다
+    second = compact_page(HYBRID_ID)
+    if second["proposal_id"]:
+        after = Proposal.objects.get(pk=second["proposal_id"]).candidate_json["after_body_md"]
+    else:
+        after = current_version(WikiPage.objects.get(pk=HYBRID_ID)).body_md
+    assert memo in after
+    assert custom_heading in after
+    assert custom_note in after
