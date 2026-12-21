@@ -4,7 +4,7 @@
 
 - **로컬 단독 실행 (Local-first)**: 개인 원문 수집·저장·컴파일·Dreaming·검색을 사용자 PC 한 대(SQLite 파일 + SQLite FTS5 검색 색인, localhost Django/Vue, Docker 불필요)에서 실행합니다. Markdown 파일이 아니라 SQLite DB가 단일 진실 공급원입니다(비교·개발용으로 Docker PostgreSQL·Elasticsearch도 지원).
 - **LLM Compile**: 수집된 `SourceVersion` 청크를 `WikiSchema` 규칙대로 개념별 위키로 컴파일하고, 문장별 인용을 코드로 검증하는 1차 정제 단계입니다.
-- **Dreaming**: 새로 유입된 미처리 `SourceVersion`의 변경 청크만 검색된 후보 위키와 대조해, 안전한 추가(`add`)는 자동 반영하고 충돌(`replace`)·삭제(`delete`)·직접 편집 문서는 `Proposal`로 격리하는 증분 갱신 단계입니다.
+- **Dreaming**: 새로 유입된 미처리 `SourceVersion`의 변경 청크만 검색된 후보 위키와 대조해, 안전한 추가(`add`)는 직접 편집한 문서에도 자동 반영하고 충돌(`replace`)·삭제(`delete`)는 `Proposal`로 격리하는 증분 갱신 단계입니다. 원문 v2가 이전 버전에서 인용한 문단을 고치거나 지우면 그 문서는 재구성(Compaction) 제안을 받습니다.
 - **Compaction (문서 다듬기·재구성)**: 패치가 누적되거나 문서가 길어졌을 때 현재 위키에 연결된 `SourceChunk`만을 근거로 문서를 다시 통합하고, Diff 검수 승인을 거쳐 새 버전으로 만드는 2차 재구성 단계입니다.
 - **원문 삭제 · 숨김 (`archived_at`)**: 위키가 한 번도 인용하지 않은 원문은 행을 지우고, 인용된 원문은 과거 버전의 출처를 지키려고 `SourceDocument.archived_at`만 찍어 숨깁니다. 숨긴 원문을 인용하던 위키 문서는 남은 원문으로 다시 구성한 Compaction 제안을 수락할 때 바뀝니다.
 - **Gold · Bronze**: 검색·답변 근거의 두 계층입니다. Gold는 현재 승인된 위키 섹션이고, Bronze는 컴파일 전의 원문 청크(`SourceChunk`)입니다. 챗봇은 Gold만 검색하며, Bronze 단독 검색은 비교 실험에만 씁니다.
