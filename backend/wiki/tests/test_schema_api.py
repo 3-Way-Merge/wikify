@@ -8,11 +8,13 @@ import pytest
 from django.db import connection
 from rest_framework.test import APIClient
 
+from wiki.compiler import prompt
 from wiki.models import WikiSchema
 from wiki.schema import services as schema_services
 from wiki.schema.rules import RulesJson
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
+NEW_DEFAULTS = {"summary_depth": "balanced", "section_mode": "fixed", "focus_keywords": []}
 
 SCHEMA_KEYS = {"id", "name", "mode", "revision", "rules_json", "created_at"}
 SAMPLE_REQUEST = {
@@ -62,7 +64,7 @@ def test_schema_create_returns_201_with_first_revision(settings):
     assert response.status_code == 201
     assert set(response.json()) == SCHEMA_KEYS
     assert response.json()["revision"] == 1
-    assert response.json()["rules_json"] == SAMPLE_REQUEST["rules_json"]
+    assert response.json()["rules_json"] == {**SAMPLE_REQUEST["rules_json"], **NEW_DEFAULTS}
 
 
 @pytest.mark.django_db
@@ -186,3 +188,138 @@ def test_unconfirmed_recommendation_does_not_replace_dreaming_schema():
             result_summary=result,
         )
     assert new_page_schema() == schema
+
+
+def test_rules_json_fills_defaults_for_old_rows_and_cleans_focus_keywords():
+    old = {"classification_criteria": "x", "sections": ["개요"]}
+    assert RulesJson.model_validate(old).model_dump().items() >= NEW_DEFAULTS.items()
+
+    rules = RulesJson.model_validate({**old, "focus_keywords": [" RAG ", "", "검색", "RAG", "  "]})
+    assert rules.focus_keywords == ["RAG", "검색"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"focus_keywords": [f"키워드{i}" for i in range(21)]},
+        {"focus_keywords": [1]},
+        {"summary_depth": "long"},
+        {"section_mode": "free"},
+    ],
+)
+def test_schema_create_rejects_invalid_tuning_fields(settings, extra):
+    settings.DEV_BYPASS_AUTH = True
+    request = {**SAMPLE_REQUEST, "rules_json": {**SAMPLE_REQUEST["rules_json"], **extra}}
+
+    response = APIClient().post("/api/schemas/", request, format="json")
+
+    assert response.status_code == 400
+    assert "rules_json" in response.json()["detail"]
+
+
+def test_prompts_carry_tuning_fields_and_keep_quote_rule():
+    old = {"classification_criteria": "x", "sections": ["개요"]}
+    explicit = {
+        **old,
+        "summary_depth": "detailed",
+        "section_mode": "auto_keywords",
+        "focus_keywords": ["RAG"],
+    }
+
+    for rules, expected in [(old, NEW_DEFAULTS), (explicit, explicit)]:
+        for system, human in [
+            prompt.build_messages(rules, [], [], {}),
+            prompt.build_compaction_messages(rules, *_compaction_args()),
+        ]:
+            sent = json.loads(human[1].split("\n")[1])
+            assert {k: sent[k] for k in NEW_DEFAULTS} == {k: expected[k] for k in NEW_DEFAULTS}
+            rules_text = " ".join(system[1].split())
+            assert "어떤 summary_depth에서도 출처 규칙은 같다" in rules_text
+            assert "10자 이상을 글자 그대로 복사한다" in rules_text
+    assert "summary_depth" not in old
+
+
+def _compaction_args():
+    from types import SimpleNamespace
+
+    page = SimpleNamespace(slug="rag", title="RAG")
+    return page, SimpleNamespace(version_no=1, body_md="본문"), [], []
+
+
+def test_preset_tuning_values():
+    presets = json.loads((ROOT / "backend/seeds/schemas.json").read_text(encoding="utf-8"))
+    values = {
+        p["name"]: [p["rules_json"][k] for k in ("summary_depth", "section_mode", "focus_keywords")]
+        for p in presets
+    }
+    assert values == {
+        "개념 위키": ["balanced", "fixed", []],
+        "논문 리서치": ["detailed", "fixed", []],
+        "이슈 브리핑": ["concise", "auto_keywords", []],
+    }
+
+
+@pytest.mark.django_db
+def test_schema_put_creates_new_revision_and_keeps_old_row(settings):
+    from wiki.models import WikiPage, WikiVersion
+
+    settings.DEV_BYPASS_AUTH = True
+    client = APIClient()
+    old = WikiSchema.objects.create(
+        name="편집", mode="preset", revision=1, rules_json=SAMPLE_REQUEST["rules_json"]
+    )
+    page = WikiPage.objects.create(slug="p", title="p", current_version_no=1)
+    version = WikiVersion.objects.create(
+        wiki_page=page,
+        version_no=1,
+        schema=old,
+        body_md="",
+        sentences_json=[],
+        author_type="user",
+    )
+    new_rules = {**SAMPLE_REQUEST["rules_json"], "summary_depth": "concise"}
+
+    response = client.put(
+        f"/api/schemas/{old.id}/",
+        {"name": "다른 이름", "mode": "chat", "rules_json": new_rules},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == SCHEMA_KEYS
+    assert body["id"] != str(old.id)
+    assert (body["name"], body["mode"], body["revision"]) == ("편집", "preset", 2)
+    assert body["rules_json"] == {**new_rules, "section_mode": "fixed", "focus_keywords": []}
+    old.refresh_from_db()
+    assert old.rules_json == SAMPLE_REQUEST["rules_json"]
+    assert WikiVersion.objects.get(pk=version.pk).schema_id == old.id
+
+    listed = client.get("/api/schemas/").json()
+    assert [s["id"] for s in listed["results"] if s["name"] == "편집"] == [body["id"]]
+    assert listed["count"] == 4  # 프리셋 3종 + 편집 최신 1개
+
+
+@pytest.mark.django_db
+def test_schema_put_rejects_unknown_id_and_invalid_rules(settings):
+    settings.DEV_BYPASS_AUTH = True
+    client = APIClient()
+    old = WikiSchema.objects.create(
+        name="편집", mode="preset", revision=1, rules_json=SAMPLE_REQUEST["rules_json"]
+    )
+
+    missing = client.put(
+        "/api/schemas/00000000-0000-4000-8000-000000000000/",
+        {"rules_json": SAMPLE_REQUEST["rules_json"]},
+        format="json",
+    )
+    invalid = client.put(f"/api/schemas/{old.id}/", {"rules_json": {"sections": []}}, format="json")
+    absent = client.put(f"/api/schemas/{old.id}/", {}, format="json")
+    not_object = client.put(f"/api/schemas/{old.id}/", [], format="json")
+
+    assert missing.status_code == 404
+    assert invalid.status_code == 400 and "rules_json" in invalid.json()["detail"]
+    assert absent.status_code == 400 and "rules_json" in absent.json()["detail"]
+    assert not_object.status_code == 400
+    assert WikiSchema.objects.filter(name="편집").count() == 1

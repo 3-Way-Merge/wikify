@@ -10,6 +10,7 @@ import { usePagesStore } from "@/stores/pages";
 import AppShell from "@/components/AppShell.vue";
 import SourceAddForm from "@/components/SourceAddForm.vue";
 import SourceJobProgress from "@/components/SourceJobProgress.vue";
+import SchemaRulesForm, { rulesValid } from "@/components/SchemaRulesForm.vue";
 
 const router = useRouter();
 const pages = usePagesStore();
@@ -32,6 +33,11 @@ const fresh = ref([]);
 
 const schemas = ref(null);
 const schemaId = ref("");
+// 스키마 편집 패널: 고른 스키마 rules_json의 사본. null이면 닫힘
+const editing = ref(null);
+const savingSchema = ref(false);
+const schemaError = ref("");
+const schemaNote = ref("");
 
 const compileJob = ref(null);
 const compiling = ref(false);
@@ -98,8 +104,42 @@ function onCollected(found, summary) {
   loadSources();
 }
 
+function editSchema() {
+  adding.value = false;
+  schemaError.value = "";
+  schemaNote.value = "";
+  // 새 키가 없는 예전 행은 기본값으로 채운다
+  editing.value = {
+    summary_depth: "balanced",
+    section_mode: "fixed",
+    focus_keywords: [],
+    ...JSON.parse(JSON.stringify(schema.value.rules_json)),
+  };
+}
+
+async function saveSchema() {
+  savingSchema.value = true;
+  schemaError.value = "";
+  try {
+    const old = schemaId.value;
+    const row = await api(`/schemas/${old}/`, {
+      method: "PUT",
+      body: { rules_json: editing.value },
+    });
+    schemas.value = schemas.value.map((s) => (s.id === old ? row : s));
+    schemaId.value = row.id;
+    editing.value = null;
+    schemaNote.value = `${row.name} revision ${row.revision}로 저장했습니다.`;
+  } catch (e) {
+    schemaError.value = errorText(e);
+  } finally {
+    savingSchema.value = false;
+  }
+}
+
 async function compile() {
   compiling.value = true;
+  schemaNote.value = "";
   compileJob.value = null;
   compileError.value = "";
   compileNote.value = "";
@@ -140,6 +180,7 @@ async function removeSelected() {
   removeJob.value = null;
   removeNote.value = "";
   removeError.value = "";
+  schemaNote.value = "";
   hasProposals.value = false;
   const gone = [];
   const failed = [];
@@ -201,7 +242,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <AppShell :panel-open="adding">
+  <AppShell :panel-open="adding || !!editing">
     <template #crumbs>
       <strong>원문</strong>
     </template>
@@ -212,7 +253,10 @@ onMounted(async () => {
         data-panel="add"
         :aria-pressed="adding"
         :disabled="confirming || removing"
-        @click="adding = !adding"
+        @click="
+          adding = !adding;
+          editing = null;
+        "
       >
         원문 추가
       </button>
@@ -292,7 +336,15 @@ onMounted(async () => {
 
     <footer class="compile" aria-label="위키 만들기">
       <div
-        v-if="compileJob || compileError || confirming || removeJob || removeNote || removeError"
+        v-if="
+          compileJob ||
+          compileError ||
+          confirming ||
+          removeJob ||
+          removeNote ||
+          removeError ||
+          schemaNote
+        "
         class="compile-status"
       >
         <SourceJobProgress v-if="compileJob" label="위키 만들기 작업" :status="compileJob.status">
@@ -315,6 +367,7 @@ onMounted(async () => {
           <RouterLink v-if="hasProposals" class="link" to="/proposals">제안 검토하기</RouterLink>
         </p>
         <p v-if="removeError" class="save-error" role="alert">{{ removeError }}</p>
+        <p v-if="schemaNote" class="notice" role="status">{{ schemaNote }}</p>
       </div>
       <div class="form bare compile-row">
         <p v-if="schemas && !schemas.length" class="save-error">
@@ -322,12 +375,23 @@ onMounted(async () => {
         </p>
         <label v-else>
           스키마
-          <select v-model="schemaId" :disabled="compiling">
+          <select v-model="schemaId" :disabled="compiling || !!editing">
             <option v-for="s in schemas" :key="s.id" :value="s.id">
               {{ s.name }} (revision {{ s.revision }})
             </option>
           </select>
         </label>
+        <button
+          v-if="schemas?.length"
+          type="button"
+          class="btn"
+          data-panel="schema"
+          :aria-pressed="!!editing"
+          :disabled="compiling || !schema"
+          @click="editing ? (editing = null) : editSchema()"
+        >
+          스키마 편집
+        </button>
         <p class="hint sections">
           <template v-if="schema?.rules_json?.sections">
             {{ schema.rules_json.sections.join(" / ") }}
@@ -360,13 +424,43 @@ onMounted(async () => {
     </footer>
 
     <template #panel>
-      <header class="panel-head">
+      <template v-if="editing">
+        <header class="panel-head">
+          <h2>스키마 편집</h2>
+          <button type="button" class="btn btn-icon" aria-label="패널 닫기" @click="editing = null">
+            <X :size="16" />
+          </button>
+        </header>
+        <div class="panel-scroll">
+          <fieldset class="form" :disabled="savingSchema">
+            <p class="notice">
+              수정한 스키마는 다음 컴파일부터 적용되며, 기존 문서는 문서 다듬기(Compaction)로 반영할
+              수 있습니다.
+            </p>
+            <SchemaRulesForm v-model="editing" />
+            <p v-if="schemaError" class="save-error" role="alert">{{ schemaError }}</p>
+            <div class="form-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="!rulesValid(editing)"
+                @click="saveSchema"
+              >
+                저장
+              </button>
+              <button type="button" class="btn" @click="editing = null">취소</button>
+            </div>
+          </fieldset>
+        </div>
+      </template>
+      <!-- 수집 중인 폼 상태가 사라지지 않게 원문 추가는 숨기기만 한다 -->
+      <header v-show="!editing" class="panel-head">
         <h2>원문 추가</h2>
         <button type="button" class="btn btn-icon" aria-label="패널 닫기" @click="adding = false">
           <X :size="16" />
         </button>
       </header>
-      <SourceAddForm class="panel-scroll" @collected="onCollected" />
+      <SourceAddForm v-show="!editing" class="panel-scroll" @collected="onCollected" />
     </template>
   </AppShell>
 </template>

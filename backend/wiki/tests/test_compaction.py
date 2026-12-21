@@ -117,6 +117,19 @@ def test_compact_job_creates_pending_proposal_without_overwriting_page(settings)
     assert WikiPage.objects.get(pk=RAG_ID).current_version_no == 1
 
 
+def test_compaction_without_schema_id_uses_latest_revision_of_page_schema(demo):
+    from wiki.schema.services import create_schema
+
+    old = current_version(WikiPage.objects.get(pk=RAG_ID)).schema
+    newer = create_schema(old.name, old.mode, {**old.rules_json, "summary_depth": "concise"})
+
+    result = compact_page(RAG_ID)
+
+    proposal = Proposal.objects.get(pk=result["proposal_id"])
+    assert proposal.candidate_json["schema_id"] == str(newer.id)
+    assert newer.revision == old.revision + 1
+
+
 def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
     demo, monkeypatch, settings
 ):

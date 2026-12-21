@@ -107,7 +107,7 @@ def _child_entries(blocks):
 
 
 def preview_notion(*, notion_token: str, page_url: str):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
 
     def remaining():
         seconds = deadline - time.monotonic()
@@ -196,60 +196,71 @@ def start_notion_collect(
             queue = deque((i, 0) for i in selected_page_ids if i not in hidden)
         visited = {page_meta.external_id}
         results = []
-        while queue:
-            page_id, depth = queue.popleft()
-            try:
-                page = page_meta
-                if page_id != page_meta.external_id:
-                    page = preflight_notion_page(
-                        notion_token=notion_token, page_url=f"https://www.notion.so/{page_id}"
+        with httpx.Client(follow_redirects=False) as client:
+            while queue:
+                page_id, depth = queue.popleft()
+                try:
+                    page = page_meta
+                    if page_id != page_meta.external_id:
+                        page = preflight_notion_page(
+                            notion_token=notion_token,
+                            page_url=f"https://www.notion.so/{page_id}",
+                            client=client,
+                            deadline_seconds=30.0,
+                        )
+                    latest = _unchanged_notion_version(page)
+                    if latest:
+                        results.append(
+                            SaveSourceResult(latest.document, latest, created_version=False)
+                        )
+                        continue
+
+                    settled = _edit_minute_passed(page)
+                    draft = build_notion_ingest_draft(
+                        notion_token=notion_token, page_meta=page, notion_client=client
                     )
-                latest = _unchanged_notion_version(page)
-                if latest:
-                    results.append(SaveSourceResult(latest.document, latest, created_version=False))
-                    continue
-
-                settled = _edit_minute_passed(page)
-                draft = build_notion_ingest_draft(notion_token=notion_token, page_meta=page)
-            except NotionPageAccessError:
-                if recursive and depth == 0:
-                    raise
-                skipped.append(page_id)
-                continue
-
-            meta = draft.metadata_json
-            child_ids = meta.pop("child_page_ids", [])
-            if not recursive and not draft.chunks:
-                skipped.append(page_id)
-                continue
-            if not draft.chunks and not child_ids:
-                if depth == 0:
-                    raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
-                # 본문도 하위 페이지도 없는 페이지(속성만 있는 단순 DB 행)는 원문으로 만들지 않는다.
-                continue
-
-            # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
-            meta["skip_until_edited"] = (
-                settled
-                and not child_ids
-                and not meta.get("block_types", {}).get("synced_block")
-                and not meta.get("has_external_images")
-            )
-            try:
-                results.append(save_source_version(draft))
-            except SourceArchivedError:
-                # 삭제한 페이지는 되살리지 않는다. 하위 페이지는 별도 원문이라 계속 탐색한다
-                if not recursive:
+                except NotionPageAccessError:
+                    if recursive and depth == 0:
+                        raise
                     skipped.append(page_id)
                     continue
-                if depth == 0 and not child_ids:
-                    raise
 
-            if recursive and depth < MAX_NOTION_PAGE_DEPTH:
-                for child_id in child_ids:
-                    if child_id not in visited:
-                        visited.add(child_id)
-                        queue.append((child_id, depth + 1))
+                meta = draft.metadata_json
+                child_ids = meta.pop("child_page_ids", [])
+                if not recursive and not draft.chunks:
+                    skipped.append(page_id)
+                    continue
+                if not draft.chunks and not child_ids:
+                    if depth == 0:
+                        raise InvalidSourceInputError(
+                            "Notion 페이지에 수집할 본문 블록이 없습니다."
+                        )
+                    # 본문도 하위 페이지도 없는 페이지(속성만 있는 단순 DB 행)는
+                    # 원문으로 만들지 않는다.
+                    continue
+
+                # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
+                meta["skip_until_edited"] = (
+                    settled
+                    and not child_ids
+                    and not meta.get("block_types", {}).get("synced_block")
+                    and not meta.get("has_external_images")
+                )
+                try:
+                    results.append(save_source_version(draft))
+                except SourceArchivedError:
+                    # 삭제한 페이지는 되살리지 않는다. 하위 페이지는 별도 원문이라 계속 탐색한다
+                    if not recursive:
+                        skipped.append(page_id)
+                        continue
+                    if depth == 0 and not child_ids:
+                        raise
+
+                if recursive and depth < MAX_NOTION_PAGE_DEPTH:
+                    for child_id in child_ids:
+                        if child_id not in visited:
+                            visited.add(child_id)
+                            queue.append((child_id, depth + 1))
 
         summary = build_collect_result_summary(results)
         if not recursive:

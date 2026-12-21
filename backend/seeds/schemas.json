@@ -10,6 +10,9 @@
         "관련 개념"
       ],
       "preserve_questions": true,
+      "summary_depth": "balanced",
+      "section_mode": "fixed",
+      "focus_keywords": [],
       "classification_criteria": "핵심 기술 개념 단위로 문서 분리",
       "categories": [
         {
@@ -48,6 +51,9 @@
         "한계 및 후속 질문"
       ],
       "preserve_questions": true,
+      "summary_depth": "detailed",
+      "section_mode": "fixed",
+      "focus_keywords": [],
       "classification_criteria": "연구 주제 및 방법론 단위로 문서 분리",
       "categories": [
         {
@@ -86,6 +92,9 @@
         "쟁점"
       ],
       "preserve_questions": false,
+      "summary_depth": "concise",
+      "section_mode": "auto_keywords",
+      "focus_keywords": [],
       "classification_criteria": "주요 기술 이슈 단위로 문서 분리",
       "categories": [
         {

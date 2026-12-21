@@ -64,7 +64,7 @@
 | `name` | `VARCHAR(100)` | NO | - | 스키마명 (`개념 위키`, `논문 리서치`, `이슈 브리핑` 등) |
 | `mode` | `VARCHAR(16)` | NO | - | `preset` 또는 `chat` |
 | `revision` | `INTEGER` | NO | - | 규칙 개정 번호 |
-| `rules_json` | `JSONB` | NO | - | `classification_criteria`, `categories`, `sections`, `preserve_questions` (`wiki/schema/rules.py`) |
+| `rules_json` | `JSONB` | NO | - | `classification_criteria`, `categories`, `sections`, `preserve_questions`, `summary_depth`, `section_mode`, `focus_keywords` (`wiki/schema/rules.py`, 마지막 3개는 선택 키로 없으면 기본값) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 생성 시각 (UTC) |
 
 ## 6. `wiki_page` *(개념별 위키 문서 · Gold)*
