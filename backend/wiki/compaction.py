@@ -92,10 +92,8 @@ def _newest_chunks(
     문단이라 뺀다. `local_file`은 사용자가 시작한 컴파일로만 LLM에 보내므로(ADR 0004) 바꾸지 않는다.
     """
     versions = SourceVersion.objects.filter(document=document).order_by("-version_no")
-    # 인용한 버전은 늘 처리됨이라, 그보다 오래된 버전을 고르지 않는다
-    target = next(
-        v for v in versions if str(v.id) in done or v.id in {c.source_version_id for c in cited}
-    )
+    # 인용한 버전은 늘 처리됨(`done`)이라 반드시 찾고, 그보다 오래된 버전을 고르지 않는다
+    target = next(v for v in versions if str(v.id) in done)
     if document.source_type == "local_file" or all(c.source_version_id == target.id for c in cited):
         return cited
 
