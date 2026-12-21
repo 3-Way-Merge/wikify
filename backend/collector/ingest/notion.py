@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -38,11 +40,18 @@ from collector.models import SourceDocument
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 PREFLIGHT_DEADLINE_SECONDS = 5.0
-BLOCKS_DEADLINE_SECONDS = 30.0
+BLOCKS_DEADLINE_SECONDS = 90.0
 IMAGE_FETCH_DEADLINE_SECONDS = 10.0
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB
 MAX_BLOCK_DEPTH = 6
 MAX_TOTAL_BLOCKS = 2000
+# Notion 요청 한도(integration당 평균 초당 3회)는 프로세스 전체가 나눠 쓰므로 제한기도 하나다.
+# 간격 0.38초는 그 한도보다 조금 느리게 보낸다.
+MIN_REQUEST_INTERVAL_SECONDS = 0.38
+MAX_RATE_LIMIT_RETRIES = 3
+_rate_lock = threading.Lock()
+_next_allowed_at = 0.0  # time.monotonic() 기준
+_sleep = time.sleep  # 테스트가 실제로 잠들지 않도록 바꿔 끼운다
 
 ImagePersister = Callable[[str], tuple[str, str]]
 
@@ -79,6 +88,50 @@ def _handle_notion_status(response: httpx.Response) -> None:
     raise InvalidSourceInputError("Notion 페이지 요청이 올바르지 않습니다.")
 
 
+def _rate_limit_delay(response: httpx.Response, attempt: int) -> float:
+    try:
+        seconds = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        seconds = math.nan
+    if math.isfinite(seconds) and seconds >= 0:
+        return seconds + 0.5
+    return 2.0 * 2**attempt
+
+
+def _notion_request(
+    client: httpx.Client, method: str, url: str, *, deadline: float, **kwargs: Any
+) -> httpx.Response:
+    """공용 제한기를 거쳐 Notion API를 부르고, 429는 Retry-After만큼 쉬고 최대 3번 다시 시도한다."""
+    global _next_allowed_at
+    # Client.request 대신 get/post로 보내야 두 방식의 기존 테스트 monkeypatch가 모두 걸린다.
+    send = client.post if method == "POST" else client.get
+    for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+        with _rate_lock:
+            now = time.monotonic()
+            start = max(now, _next_allowed_at)
+            if start >= deadline:
+                raise NotionUpstreamError("Notion API 요청 제한 시간을 초과했습니다.")
+            _next_allowed_at = start + MIN_REQUEST_INTERVAL_SECONDS
+        if start > now:
+            _sleep(start - now)
+        try:
+            response = send(url, timeout=min(deadline - start, 10.0), **kwargs)
+        except httpx.TimeoutException as exc:
+            raise NotionUpstreamError("Notion API 응답 시간이 초과되었습니다.") from exc
+        except httpx.HTTPError as exc:
+            raise NotionUpstreamError("Notion API 연결 중 오류가 발생했습니다.") from exc
+        if response.status_code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
+            return response
+        delay = _rate_limit_delay(response, attempt)
+        now = time.monotonic()
+        # 한도는 공용이라 이 요청이 포기하더라도 다른 요청도 Retry-After만큼 물러나게 한다.
+        with _rate_lock:
+            _next_allowed_at = max(_next_allowed_at, now + delay)
+        # 기다려도 제한 시간 안에 못 끝나면 헛되이 잠들지 않고 바로 실패한다.
+        if now + delay >= deadline:
+            raise NotionUpstreamError("Notion API 요청 한도를 초과했습니다.")
+
+
 def preflight_notion_page(
     *,
     notion_token: str,
@@ -96,25 +149,12 @@ def preflight_notion_page(
 
     owns_client = client is None
     http_client = client or httpx.Client(follow_redirects=False)
-    timeout = httpx.Timeout(
-        connect=min(deadline_seconds, 3.0),
-        read=deadline_seconds,
-        write=min(deadline_seconds, 3.0),
-        pool=min(deadline_seconds, 3.0),
-    )
+    deadline = time.monotonic() + deadline_seconds
 
     try:
-        try:
-            response = http_client.get(
-                api_url,
-                headers=_notion_headers(token),
-                timeout=timeout,
-            )
-        except httpx.TimeoutException as exc:
-            raise NotionUpstreamError("Notion API 응답 시간이 초과되었습니다.") from exc
-        except httpx.HTTPError as exc:
-            raise NotionUpstreamError("Notion API 연결 중 오류가 발생했습니다.") from exc
-
+        response = _notion_request(
+            http_client, "GET", api_url, deadline=deadline, headers=_notion_headers(token)
+        )
         _handle_notion_status(response)
 
         try:
@@ -163,18 +203,14 @@ def fetch_notion_blocks_recursive(
         rows: list[dict[str, Any]] = []
         body: dict[str, Any] = {"page_size": 100}
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise NotionUpstreamError("Notion 블록 조회 제한 시간을 초과했습니다.")
-            try:
-                response = http_client.post(
-                    f"{NOTION_API_BASE}/databases/{database_id}/query",
-                    headers=_notion_headers(token),
-                    json=body,
-                    timeout=min(remaining, 10.0),
-                )
-            except httpx.HTTPError as exc:
-                raise NotionUpstreamError("Notion 블록 조회 중 오류가 발생했습니다.") from exc
+            response = _notion_request(
+                http_client,
+                "POST",
+                f"{NOTION_API_BASE}/databases/{database_id}/query",
+                deadline=deadline,
+                headers=_notion_headers(token),
+                json=body,
+            )
             if response.status_code in (400, 403, 404):
                 return []
             _handle_notion_status(response)
@@ -218,28 +254,18 @@ def fetch_notion_blocks_recursive(
         cursor: str | None = None
 
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise NotionUpstreamError("Notion 블록 조회 제한 시간을 초과했습니다.")
-
             params: dict[str, Any] = {"page_size": 100}
             if cursor:
                 params["start_cursor"] = cursor
 
-            per_op = min(remaining, 10.0)
-            timeout = httpx.Timeout(connect=per_op, read=per_op, write=per_op, pool=per_op)
-            try:
-                response = http_client.get(
-                    f"{NOTION_API_BASE}/blocks/{block_id}/children",
-                    headers=_notion_headers(token),
-                    params=params,
-                    timeout=timeout,
-                )
-            except httpx.TimeoutException as exc:
-                raise NotionUpstreamError("Notion 블록 조회 시간이 초과되었습니다.") from exc
-            except httpx.HTTPError as exc:
-                raise NotionUpstreamError("Notion 블록 조회 중 오류가 발생했습니다.") from exc
-
+            response = _notion_request(
+                http_client,
+                "GET",
+                f"{NOTION_API_BASE}/blocks/{block_id}/children",
+                deadline=deadline,
+                headers=_notion_headers(token),
+                params=params,
+            )
             if allow_missing and response.status_code in (403, 404):
                 return []
             _handle_notion_status(response)

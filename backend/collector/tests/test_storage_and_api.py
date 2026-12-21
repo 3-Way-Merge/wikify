@@ -983,7 +983,7 @@ def test_preview_limits_and_timeout(monkeypatch):
     assert len(tree["pages"]) == 60 and not tree["limit_reached"]
     from types import SimpleNamespace
 
-    clock = iter([0, 0, 31])
+    clock = iter([0, 0, 61])
     monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     with pytest.raises(NotionUpstreamError):
         services.preview_notion(**args)

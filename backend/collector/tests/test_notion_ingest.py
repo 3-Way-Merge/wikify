@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from collector.exceptions import (
     NotionUpstreamError,
     SourceFetchError,
 )
+from collector.ingest import notion
 from collector.ingest.media import persist_image_bytes
 from collector.ingest.normalization import compute_content_hash
 from collector.ingest.notion import (
@@ -100,7 +102,7 @@ def test_preflight_notion_page_maps_auth_and_not_found_to_400_without_token_leak
     assert SENTINEL_TOKEN not in str(exc_info.value.detail)
 
 
-@pytest.mark.parametrize("status_code", [429, 500, 502, 503])
+@pytest.mark.parametrize("status_code", [500, 502, 503])
 def test_preflight_notion_page_maps_upstream_errors_to_502(status_code):
     client = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(status_code)))
     try:
@@ -114,6 +116,97 @@ def test_preflight_notion_page_maps_upstream_errors_to_502(status_code):
         client.close()
 
     assert exc_info.value.status_code == 502
+
+
+@pytest.fixture
+def notion_clock(monkeypatch):
+    """가짜 시계와 잠들기 기록. 잠든 만큼 시계가 흐르므로 실제로는 0초도 기다리지 않는다."""
+    now = [1000.0]
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(notion, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(notion, "_sleep", sleep)
+    return waits
+
+
+def _preflight_with(responses: list[httpx.Response], **kwargs):
+    attempts: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        return responses[min(len(attempts), len(responses)) - 1]
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        try:
+            return preflight_notion_page(
+                notion_token=SENTINEL_TOKEN, page_url=PAGE_URL, client=client, **kwargs
+            ), attempts
+        except NotionUpstreamError as exc:
+            return exc, attempts
+
+
+def test_notion_get_and_post_share_one_request_interval(monkeypatch, notion_clock):
+    monkeypatch.setattr(notion, "MIN_REQUEST_INTERVAL_SECONDS", 0.38)
+    children = {
+        PAGE_ID_UUID: [
+            {"id": "db1", "type": "child_database", "child_database": {"title": "DB"}},
+            {"id": "p1", "type": "paragraph", "has_children": True, "paragraph": {"rich_text": []}},
+        ],
+        "p1": [],
+    }
+    methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"results": [], "has_more": False})
+        return httpx.Response(200, json={"results": children[request.url.path.split("/")[3]]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        fetch_notion_blocks_recursive(
+            notion_token=SENTINEL_TOKEN, root_block_id=PAGE_ID_UUID, client=client
+        )
+
+    assert methods == ["GET", "POST", "GET"]
+    assert notion_clock == pytest.approx([0.38, 0.38])
+
+
+def test_notion_429_waits_retry_after_then_succeeds(notion_clock):
+    meta, attempts = _preflight_with(
+        [
+            httpx.Response(429, headers={"Retry-After": "1"}),
+            httpx.Response(200, json={"properties": {}}),
+        ]
+    )
+
+    assert meta.canonical_page_id == PAGE_ID_UUID
+    assert len(attempts) == 2
+    assert notion_clock == pytest.approx([1.5])
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "soon"}, {"Retry-After": "nan"}])
+def test_notion_429_without_usable_retry_after_backs_off_then_fails(notion_clock, headers):
+    error, attempts = _preflight_with([httpx.Response(429, headers=headers)], deadline_seconds=60)
+
+    assert isinstance(error, NotionUpstreamError)
+    assert len(attempts) == 4
+    assert notion_clock == pytest.approx([2, 4, 8])
+
+
+def test_notion_429_fails_at_once_when_retry_after_passes_deadline(notion_clock):
+    error, attempts = _preflight_with([httpx.Response(429, headers={"Retry-After": "30"})])
+    # 한도는 공용이라 포기한 요청의 Retry-After 동안 다음 요청도 보내지 않고 끝난다
+    after, after_attempts = _preflight_with([httpx.Response(200, json={"properties": {}})])
+
+    assert isinstance(error, NotionUpstreamError)
+    assert len(attempts) == 1
+    assert isinstance(after, NotionUpstreamError)
+    assert after_attempts == []
+    assert notion_clock == []
 
 
 def test_fetch_notion_blocks_recursive_handles_pagination_toggle_headings_and_synced_cycles():
