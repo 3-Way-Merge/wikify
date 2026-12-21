@@ -254,6 +254,119 @@ def test_accepting_compaction_creates_version_reindexes_and_resets_counter(
     assert reindex_calls == [RAG_ID]
 
 
+EDITED = "사용자가 직접 고친 하이브리드 검색 설명 문장이다."
+
+
+def _edit_hybrid_s3():
+    """hybrid-search v1의 s3을 직접 고쳐 v2(user_edited 문장 1개)를 만든다."""
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v1 = current_version(page)
+    save_user_edit(page.pk, 1, v1.body_md.replace(v1.sentences_json[2]["text"], EDITED))
+    return WikiCitation.objects.get(
+        wiki_version__wiki_page=page, wiki_version__version_no=2, sentence_id="s3"
+    )
+
+
+def _edited_citations(version):
+    sid = next(s["sentence_id"] for s in version.sentences_json if s["user_edited"])
+    return {
+        (str(c.source_chunk_id), c.quote_text)
+        for c in WikiCitation.objects.filter(wiki_version=version, sentence_id=sid)
+    }
+
+
+def test_compaction_keeps_user_edited_sentence_and_its_flag_through_accept(api):
+    cited = _edit_hybrid_s3()
+
+    proposal = Proposal.objects.get(pk=compact_page(HYBRID_ID)["proposal_id"])
+
+    candidate = proposal.candidate_json
+    assert EDITED in candidate["after_body_md"]
+    assert [s["text"] for s in candidate["sentences"] if s["user_edited"]] == [EDITED]
+    response = api.post(
+        f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json"
+    )
+    assert response.status_code == 200
+    v3 = current_version(WikiPage.objects.get(pk=HYBRID_ID))
+    assert [s["text"] for s in v3.sentences_json if s["user_edited"]] == [EDITED]
+    assert _edited_citations(v3) == {(str(cited.source_chunk_id), cited.quote_text)}
+
+
+def test_compaction_dropping_user_edited_sentence_is_repaired_once_then_rejected(
+    demo, monkeypatch, settings
+):
+    settings.USE_MOCK_LLM = False
+    cited = _edit_hybrid_s3()
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    citation = LlmCitation(source_chunk_id=str(cited.source_chunk_id), quote_text=cited.quote_text)
+
+    def output(*texts):
+        body = " ".join(f"{t}[{i}]" for i, t in enumerate(texts, 1))
+        sentences = [
+            LlmSentence(sentence_id=f"s{i}", text=t, citations=[citation])
+            for i, t in enumerate(texts, 1)
+        ]
+        return LlmCompileResult(
+            pages=[
+                LlmPage(
+                    title=page.title,
+                    slug=page.slug,
+                    change_summary="재구성",
+                    body_md=f"## 개념\n{body}",
+                    sentences=sentences,
+                    category=None,
+                )
+            ]
+        )
+
+    dropped = output("원문 근거로 다시 정리한 문장이다.")
+    kept = output("원문 근거로 다시 정리한 문장이다.", EDITED)
+    calls = []
+
+    def invoke(messages, schema):
+        calls.append(messages)
+        return dropped if len(calls) == 1 else kept
+
+    monkeypatch.setattr(llm, "invoke_structured", invoke)
+    proposal = Proposal.objects.get(pk=compact_page(HYBRID_ID)["proposal_id"])
+
+    assert EDITED in calls[0][1][1] and "사용자가 직접 고친 문장" in calls[0][1][1]
+    assert "사용자가 고친 문장을 글자 그대로 남기지 않았습니다" in calls[1][-1][1]
+    assert EDITED in proposal.candidate_json["after_body_md"]
+
+    monkeypatch.setattr(llm, "invoke_structured", lambda m, s: dropped)
+    before = Proposal.objects.count()
+    with pytest.raises(CitationVerificationFailed):
+        compact_page(HYBRID_ID)
+    assert Proposal.objects.count() == before
+
+
+def test_user_edited_page_gets_add_then_compaction_that_keeps_edits_e2e(api, monkeypatch, settings):
+    """직접 편집 → Dreaming add 자동 반영 → 누적 Compaction 제안 → 수락까지 고친 문장이 남는다."""
+    settings.WIKI_COMPACTION_VERSION_THRESHOLD = 2
+    cited = _edit_hybrid_s3()
+    _add_source("03-reinforce-hybrid-rrf.md")
+    hits = [{"wiki_page_id": HYBRID_ID, "section_title": "개념"}]
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": hits)
+
+    summary = run_dreaming()
+
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v3 = current_version(page)
+    assert (summary["pages_updated"], summary["proposals_created"]) == (1, 1)
+    assert v3.version_no == 3 and v3.author_type == "llm" and page.user_edited is True
+    assert [s["text"] for s in v3.sentences_json if s["user_edited"]] == [EDITED]
+    proposal = Proposal.objects.get(wiki_page=page)
+    assert proposal.reason == "compaction" and proposal.base_version == v3
+    response = api.post(
+        f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json"
+    )
+    assert response.status_code == 200
+    v4 = current_version(WikiPage.objects.get(pk=HYBRID_ID))
+    assert [s["text"] for s in v4.sentences_json if s["user_edited"]] == [EDITED]
+    assert _edited_citations(v4) == {(str(cited.source_chunk_id), cited.quote_text)}
+
+
 def test_stale_compaction_proposal_returns_409_on_accept(api):
     res = compact_page(RAG_ID)
     proposal = Proposal.objects.get(pk=res["proposal_id"])

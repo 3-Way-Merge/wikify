@@ -174,6 +174,8 @@ COMPACT_SYSTEM = (
     + """- 중복·파편화된 문장을 논리적으로 통합·재구성한다.
 - 기존 위키 본문의 핵심 논점과 편집 내용은 연결된 원문 청크에서 근거를 찾을 수 있는
   범위 안에서 최대한 보존한다.
+- "사용자가 직접 고친 문장"이 있으면 각 text를 한 글자도 바꾸지 않고 본문의 한 문장으로 남기고,
+  함께 준 source_chunk_id·quote_text를 그 문장의 citations에 그대로 넣는다.
 - 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
   소제목이 아닌 줄은 모두 마커로 끝난다.
 - 마커 [n]마다 sentences에 sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을,
@@ -191,8 +193,11 @@ COMPACT_REPAIR = (
 )
 
 
-def build_compaction_messages(rules: dict, page, current, sources, pages):
-    """문서 다듬기(Compaction)용 프롬프트: 현재 위키 본문과 연결된 원문 청크만 전달한다."""
+def build_compaction_messages(rules: dict, page, current, sources, pages, protected=()):
+    """문서 다듬기(Compaction)용 프롬프트: 현재 위키 본문과 연결된 원문 청크만 전달한다.
+
+    `protected`는 글자 그대로 남겨야 하는 사용자 수정 문장(`{"text", "citations"}`) 목록이다.
+    """
     parts = [
         "## 스키마 규칙\n" + json.dumps({**RULE_DEFAULTS, **rules}, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
@@ -200,6 +205,11 @@ def build_compaction_messages(rules: dict, page, current, sources, pages):
         f"## 재구성 대상 문서: {page.slug} | {page.title} (현재 버전 {current.version_no})\n"
         f"{current.body_md}",
     ]
+    if protected:
+        parts.append(
+            "## 사용자가 직접 고친 문장\n"
+            + "\n".join(json.dumps(p, ensure_ascii=False) for p in protected)
+        )
     for document, chunks in sources:
         chunk_lines = "\n".join(f"[chunk {c.id}]\n{c.body_text}" for c in chunks)
         parts.append(f"## 연결된 원문: {document.title}\n{chunk_lines}")

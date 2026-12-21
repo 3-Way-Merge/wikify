@@ -126,10 +126,10 @@ def start_compaction(page_id, schema_id=None) -> Job:
 
 
 def _generate(
-    messages, page, current, sources, rules: dict, retry: bool = True
+    messages, page, current, sources, rules: dict, protected: list[dict], retry: bool = True
 ) -> LlmCompileResult:
     if settings.USE_MOCK_LLM:
-        return mock.compaction_result(page, current, sources, rules)
+        return mock.compaction_result(page, current, sources, rules, protected)
     try:
         return llm.invoke_structured(messages, LlmCompileResult)
     except LlmOutputInvalid:
@@ -138,14 +138,45 @@ def _generate(
         return llm.invoke_structured(messages, LlmCompileResult)
 
 
+def _protected_sentences(current: WikiVersion, chunk_texts: dict[str, str]) -> list[dict]:
+    """재구성 결과에 글자 그대로 남아야 하는 사용자 수정 문장(`user_edited=True`)과 그 출처.
+
+    출처는 같은 본문의 입력 청크로 옮긴다. 인용 문단이 최신 원문에서 바뀌었거나 지워졌거나
+    숨긴 원문이라 옮길 청크가 없으면, 출처를 검증할 수 없으므로 보존 대상에서 뺀다.
+    """
+    edited = {s["sentence_id"]: s["text"] for s in current.sentences_json if s.get("user_edited")}
+    if not edited:
+        return []
+    by_text = {" ".join(text.split()): cid for cid, text in chunk_texts.items()}
+    kept: dict[str, list[dict]] = {}
+    for c in WikiCitation.objects.filter(
+        wiki_version=current, sentence_id__in=edited
+    ).select_related("source_chunk"):
+        chunk_id = by_text.get(" ".join(c.source_chunk.body_text.split()))
+        if chunk_id:
+            kept.setdefault(c.sentence_id, []).append(
+                {"source_chunk_id": chunk_id, "quote_text": c.quote_text}
+            )
+    return [{"text": text, "citations": kept[sid]} for sid, text in edited.items() if sid in kept]
+
+
 def _validate_single(
-    result: LlmCompileResult, target_slug: str, chunk_texts: dict[str, str]
+    result: LlmCompileResult,
+    target_slug: str,
+    chunk_texts: dict[str, str],
+    protected: list[dict],
 ) -> tuple[CompileOutput | None, list[tuple[dict, list[str]]]]:
-    """대상 문서 1개에 대해 구조·slug 일치·출처 무결성을 코드로 검증한다."""
+    """대상 문서 1개에 대해 구조·slug 일치·출처 무결성·사용자 수정 문장 보존을 코드로 검증한다."""
     passed: dict[str, CompileOutput] = {}
     failed = check_pages(result, chunk_texts, passed)
     if target_slug in passed:
-        return passed[target_slug], []
+        compiled = passed[target_slug]
+        texts = {" ".join(s["text"].split()) for s in build_sentences(compiled.body_md)}
+        missing = [p["text"] for p in protected if " ".join(p["text"].split()) not in texts]
+        if not missing:
+            return compiled, []
+        errors = [f"사용자가 고친 문장을 글자 그대로 남기지 않았습니다: {t}" for t in missing]
+        return None, [(compiled.model_dump(mode="json"), errors)]
     errors_for_repair: list[tuple[dict, list[str]]] = [
         (raw if isinstance(raw, dict) else {"slug": slug}, errs)
         for slug, raw, errs, _ in failed
@@ -180,18 +211,19 @@ def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> 
     schema = WikiSchema.objects.get(pk=_resolve_schema_id(current, schema_id))
     rules = schema.rules_json
     chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
+    protected = _protected_sentences(current, chunk_texts)
     all_pages = list(WikiPage.objects.order_by("title", "id"))
-    messages = prompt.build_compaction_messages(rules, page, current, sources, all_pages)
+    messages = prompt.build_compaction_messages(rules, page, current, sources, all_pages, protected)
 
-    result = _generate(messages, page, current, sources, rules)
-    compiled, repair_items = _validate_single(result, page.slug, chunk_texts)
+    result = _generate(messages, page, current, sources, rules, protected)
+    compiled, repair_items = _validate_single(result, page.slug, chunk_texts, protected)
     if compiled is None:
         repair = prompt.build_repair_messages(messages, repair_items, prompt.COMPACT_REPAIR)
         try:
-            repaired = _generate(repair, page, current, sources, rules, retry=False)
+            repaired = _generate(repair, page, current, sources, rules, protected, retry=False)
         except LlmOutputInvalid:
             repaired = LlmCompileResult(pages=[])
-        compiled, _ = _validate_single(repaired, page.slug, chunk_texts)
+        compiled, _ = _validate_single(repaired, page.slug, chunk_texts, protected)
     if compiled is None:
         raise CitationVerificationFailed()
 
@@ -199,7 +231,12 @@ def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> 
     if page.slug not in bodies:
         raise CitationVerificationFailed()
     final_body = bodies[page.slug]
-    sentences = build_sentences(final_body)
+    # 문장 번호는 새로 매겨지므로 사용자 수정 표시는 텍스트로 이어받는다
+    kept_texts = {" ".join(p["text"].split()) for p in protected}
+    sentences = [
+        {**s, "user_edited": " ".join(s["text"].split()) in kept_texts}
+        for s in build_sentences(final_body)
+    ]
     cited_map = {s.sentence_id: s.citations for s in compiled.sentences}
     citations = [
         {

@@ -80,11 +80,17 @@ def dreaming_result(document, chunks, candidates) -> LlmDreamingResult:
     return LlmDreamingResult(relevant=True, updates=[update], new_pages=[])
 
 
-def compaction_result(page: WikiPage, current, sources, rules: dict) -> LlmCompileResult:
-    """문서 다듬기(Compaction) 모의 출력: 연결된 원문 청크로 스키마 목차에 맞춰 재구성한다."""
+def compaction_result(
+    page: WikiPage, current, sources, rules: dict, protected=()
+) -> LlmCompileResult:
+    """문서 다듬기(Compaction) 모의 출력: 연결된 원문 청크로 스키마 목차에 맞춰 재구성한다.
+
+    사용자 수정 문장(`protected`)은 앞에 글자 그대로 두고 받은 출처를 단다.
+    """
     sections = rules.get("sections") or ["개요"]
+    kept = [(p["text"], [LlmCitation(**c) for c in p["citations"]]) for p in protected]
     picked = []
-    seen_texts = set()
+    seen_texts = {text for text, _ in kept}
     for _, chunks in sources:
         for chunk in chunks:
             if chunk.body_text.lstrip().startswith("#"):
@@ -93,20 +99,19 @@ def compaction_result(page: WikiPage, current, sources, rules: dict) -> LlmCompi
             if len(sentence) < MIN_QUOTE_LEN or sentence in seen_texts:
                 continue
             seen_texts.add(sentence)
-            picked.append((chunk, sentence))
+            picked.append(
+                (sentence, [LlmCitation(source_chunk_id=str(chunk.id), quote_text=sentence)])
+            )
             if len(picked) >= 5:
                 break
         if len(picked) >= 5:
             break
+    picked = kept + picked
     if not picked:
         return LlmCompileResult(pages=[])
     sentences = [
-        LlmSentence(
-            sentence_id=f"s{i}",
-            text=quote,
-            citations=[LlmCitation(source_chunk_id=str(chunk.id), quote_text=quote)],
-        )
-        for i, (chunk, quote) in enumerate(picked, 1)
+        LlmSentence(sentence_id=f"s{i}", text=text, citations=citations)
+        for i, (text, citations) in enumerate(picked, 1)
     ]
     if len(sentences) > 1 and len(sections) > 1:
         head = f"## {sections[0]}\n{sentences[0].text}[1]"

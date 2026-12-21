@@ -173,7 +173,6 @@ def _accept_compaction(
     if proposal.base_version_id != current.id:
         raise VersionConflict(STALE_PROPOSAL)
     body = candidate.after_body_md
-    sentences = build_sentences(body)
     citations = [
         (c["sentence_id"], str(c["source_chunk_id"]), c["quote_text"]) for c in candidate.citations
     ]
@@ -185,7 +184,8 @@ def _accept_compaction(
         page,
         schema_id=candidate.schema_id or current.schema_id,
         body_md=body,
-        sentences=sentences,
+        # 제안이 본문에서 만든 문장 목록이다. 보존한 사용자 수정 문장의 user_edited 표시가 실려 있다
+        sentences=candidate.sentences,
         citations=citations,
         metadata=metadata,
         change_summary=candidate.change_summary or "문서 다듬기(Compaction) 수락",
