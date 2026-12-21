@@ -158,6 +158,48 @@ def fetch_notion_blocks_recursive(
     http_client = client or httpx.Client(follow_redirects=False)
     visited_count = 0
 
+    def _query_database_rows(database_id: str) -> list[dict[str, Any]]:
+        """DB 행(페이지) 메타 목록. 링크된 뷰·미공유 DB(400/403/404)는 그 DB만 건너뛴다."""
+        rows: list[dict[str, Any]] = []
+        body: dict[str, Any] = {"page_size": 100}
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise NotionUpstreamError("Notion 블록 조회 제한 시간을 초과했습니다.")
+            try:
+                response = http_client.post(
+                    f"{NOTION_API_BASE}/databases/{database_id}/query",
+                    headers=_notion_headers(token),
+                    json=body,
+                    timeout=min(remaining, 10.0),
+                )
+            except httpx.HTTPError as exc:
+                raise NotionUpstreamError("Notion 블록 조회 중 오류가 발생했습니다.") from exc
+            if response.status_code in (400, 403, 404):
+                return []
+            _handle_notion_status(response)
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise NotionUpstreamError("Notion 블록 응답을 해석할 수 없습니다.") from exc
+            for row in data.get("results", []):
+                if not row.get("id"):
+                    continue
+                rows.append(
+                    {
+                        "id": str(row["id"]),
+                        "title": _extract_page_title(row),
+                        "last_edited_time": (
+                            row.get("last_edited_time")
+                            if isinstance(row.get("last_edited_time"), str)
+                            else None
+                        ),
+                    }
+                )
+            if not data.get("has_more") or not data.get("next_cursor"):
+                return rows
+            body["start_cursor"] = data["next_cursor"]
+
     def _fetch_children(
         block_id: str,
         depth: int,
@@ -231,6 +273,8 @@ def fetch_notion_blocks_recursive(
                             depth + 1,
                             ancestors | {b_id},
                         )
+                elif b_type == "child_database" and b_id:
+                    block["_row_pages"] = _query_database_rows(b_id)
                 elif (
                     b_type not in ("child_page", "child_database")
                     and block.get("has_children")
@@ -422,6 +466,8 @@ def compile_notion_blocks(
                 child_page_ids.append(UUID(b_id).hex)
                 continue
             if b_type == "child_database":
+                # 행은 하위 페이지 후보로만 넘긴다. 본문이 없는 단순 행은 수집 단계에서 버린다.
+                child_page_ids.extend(UUID(row["id"]).hex for row in block.get("_row_pages", []))
                 continue
 
             if b_type in ("heading_1", "heading_2", "heading_3"):

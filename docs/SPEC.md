@@ -35,8 +35,8 @@
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순). 삭제해 숨긴 원문(`archived_at`)은 싣지 않음 | 동기 |
 | 수집 | `DELETE /api/sources/{source_document_id}/` | 원문 삭제(§4.4). 미인용 원문은 행 삭제(`result: "deleted"`), 인용된 원문은 숨김(`result: "archived"`). 현재 위키가 인용 중이면 재구성 제안 Job의 `job_id`·`job_type`·`status`를 함께 반환. 위키 작업(`compile`·`dreaming`·`compact` Job) 중에는 `409 JOB_IN_PROGRESS` | 동기 / `202` |
-| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 숨긴 원문은 탐색 후 목록에서 제외. 30초, 깊이 0~3, 50개, DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
-| 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1~50개, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
+| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 숨긴 원문은 탐색 후 목록에서 제외. 30초, 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행 포함(링크된 DB 뷰·미공유 DB 제외), DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
+| 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1개 이상, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`·`child_database` 행(속성 표는 부모 페이지 본문·청크로 포함하고 본문·하위 페이지가 있는 행은 별도 원문으로 수집, 속성만 있는 단순 행·링크된 DB 뷰·외부 링크 제외)을 수집 (루트 깊이 0부터 3까지, 개수 상한 없음) | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |

@@ -48,7 +48,6 @@ from wiki.locks import advisory_xact_lock
 from wiki.models import Job, WikiCitation
 from wiki.review.services import reject_proposals_citing
 
-MAX_NOTION_PAGES = 50
 MAX_NOTION_PAGE_DEPTH = 3
 
 
@@ -80,17 +79,31 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
         and meta.get("skip_until_edited") is True
         # 분리 수집 도입 전에 하위 본문까지 합쳐 저장한 버전은 다시 읽는다.
         and not meta.get("block_types", {}).get("child_page")
+        # DB 행 수집 도입 전에 행을 건너뛴 채 저장한 버전도 다시 읽는다.
+        and not meta.get("block_types", {}).get("child_database")
     ):
         return latest
     return None
 
 
-def _child_pages(blocks):
+def _child_entries(blocks):
     for block in blocks:
-        if block.get("type") == "child_page":
-            yield block
+        b_type = block.get("type")
+        if b_type == "child_page":
+            yield (
+                UUID(block["id"]).hex,
+                block["child_page"]["title"],
+                block.get("last_edited_time"),
+            )
+        elif b_type == "child_database":
+            for row in block.get("_row_pages", []):
+                yield (
+                    UUID(row["id"]).hex,
+                    row["title"],
+                    row.get("last_edited_time"),
+                )
         else:
-            yield from _child_pages(block.get("_children", []))
+            yield from _child_entries(block.get("_children", []))
 
 
 def preview_notion(*, notion_token: str, page_url: str):
@@ -121,7 +134,7 @@ def preview_notion(*, notion_token: str, page_url: str):
         seen = {root.external_id}
         # 발견 순서대로 추가한 목록 자체가 BFS 큐다.
         for parent in pages:
-            if len(pages) >= MAX_NOTION_PAGES or parent["depth"] >= MAX_NOTION_PAGE_DEPTH:
+            if parent["depth"] >= MAX_NOTION_PAGE_DEPTH:
                 break
             blocks = fetch_notion_blocks_recursive(
                 notion_token=notion_token,
@@ -129,23 +142,19 @@ def preview_notion(*, notion_token: str, page_url: str):
                 deadline_seconds=remaining(),
                 client=client,
             )
-            for block in _child_pages(blocks):
-                page_id = UUID(block["id"]).hex
+            for page_id, title, last_edited_time in _child_entries(blocks):
                 if page_id in seen:
                     continue
                 seen.add(page_id)
-                title = block["child_page"]["title"]
                 pages.append(
                     {
                         "page_id": page_id,
                         "title": title,
                         "path": [*parent["path"], title],
                         "depth": parent["depth"] + 1,
-                        "last_edited_time": block.get("last_edited_time"),
+                        "last_edited_time": last_edited_time,
                     }
                 )
-                if len(pages) == MAX_NOTION_PAGES:
-                    break
     existing = dict(
         SourceDocument.objects.filter(source_type="notion", external_id__in=seen).values_list(
             "external_id", "archived_at"
@@ -155,7 +164,7 @@ def preview_notion(*, notion_token: str, page_url: str):
     for page in visible:
         page["already_collected"] = page["page_id"] in existing
     remaining()
-    return {"pages": visible, "limit_reached": len(pages) == MAX_NOTION_PAGES}
+    return {"pages": visible, "limit_reached": False}
 
 
 def start_notion_collect(
@@ -213,8 +222,11 @@ def start_notion_collect(
             if not recursive and not draft.chunks:
                 skipped.append(page_id)
                 continue
-            if depth == 0 and not draft.chunks and not child_ids:
-                raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
+            if not draft.chunks and not child_ids:
+                if depth == 0:
+                    raise InvalidSourceInputError("Notion 페이지에 수집할 본문 블록이 없습니다.")
+                # 본문도 하위 페이지도 없는 페이지(속성만 있는 단순 DB 행)는 원문으로 만들지 않는다.
+                continue
 
             # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
             meta["skip_until_edited"] = (
@@ -235,8 +247,6 @@ def start_notion_collect(
 
             if recursive and depth < MAX_NOTION_PAGE_DEPTH:
                 for child_id in child_ids:
-                    if len(visited) >= MAX_NOTION_PAGES:
-                        break
                     if child_id not in visited:
                         visited.add(child_id)
                         queue.append((child_id, depth + 1))

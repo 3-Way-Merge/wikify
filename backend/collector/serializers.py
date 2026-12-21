@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from collector.ingest.extractors import MAX_PDF_BYTES
 from collector.models import SourceChunk, SourceDocument, Topic
-from collector.services import MAX_NOTION_PAGES, create_topic
+from collector.services import create_topic
 
 
 class NotionPreviewRequestSerializer(serializers.Serializer):
@@ -20,7 +20,7 @@ class NotionPreviewRequestSerializer(serializers.Serializer):
 
 class NotionCollectRequestSerializer(NotionPreviewRequestSerializer):
     selected_page_ids = serializers.ListField(
-        child=serializers.UUIDField(), required=False, min_length=1, max_length=MAX_NOTION_PAGES
+        child=serializers.UUIDField(), required=False, min_length=1
     )
 
     def validate_selected_page_ids(self, ids):
