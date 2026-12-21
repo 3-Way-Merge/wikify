@@ -100,7 +100,7 @@
 1. **증분 원문 선택**: 이미 위키에 인용되었거나 Proposal을 만들었거나 성공한 Dreaming 요약에 포함된 `SourceVersion`은 건너뜁니다(`local_file`은 명시적 컴파일 전용이라 제외). v2 원문이 들어오면 이전 버전에 있던 동일 문단 청크는 대조에서 제외합니다.
 2. **후보 문맥 제한**: 후보 위키 3건은 중복 없는 `s{n}: 문장` 형식으로 전달하고, `WIKI_DREAMING_MAX_CANDIDATE_CHARS`(기본 2,000자)를 넘으면 목차와 매칭된 섹션만 전송합니다.
 3. **결정론적 분기**: `user_edited=False`이면서 `op == "add"`인 변경만 새 `WikiVersion`으로 자동 반영합니다. `user_edited=True`, `op == "replace"`(`conflict`), `op == "delete"`는 모두 `Proposal(status="pending")`으로 생성합니다.
-4. **Compaction**: 누적 패치(`>= WIKI_COMPACTION_VERSION_THRESHOLD`, 기본 5회) 또는 길이(`>= WIKI_COMPACTION_CHAR_THRESHOLD`, 기본 4,000자) 도달 시 연결된 `WikiCitation` 청크만으로 문서 전체를 재구성해 `Proposal(reason="compaction", op="compact")`로 생성합니다. 자동 덮어쓰기는 금지되며 수락 시 `base_version_id != current.id`이면 `409`를 반환합니다. `schema_id`를 주지 않으면(수동 실행·자동 실행·원문 삭제 재구성 모두) 현재 버전 스키마와 같은 이름의 최신 revision을 씁니다.
+4. **Compaction**: 누적 패치(`>= WIKI_COMPACTION_VERSION_THRESHOLD`, 기본 5회) 또는 길이(`>= WIKI_COMPACTION_CHAR_THRESHOLD`, 기본 4,000자) 도달 시 연결된 `WikiCitation` 청크만으로 문서 전체를 재구성해 `Proposal(reason="compaction", op="compact")`로 생성합니다. 자동 덮어쓰기는 금지되며 수락 시 `base_version_id != current.id`이면 `409`를 반환합니다. `schema_id`를 주지 않으면(수동 실행·자동 실행·원문 삭제 재구성 모두) 현재 버전 스키마와 같은 이름의 최신 revision을 씁니다. 그래서 온보딩은 가져오기마다 `날짜형 · 12/21 15:40`처럼 KST 시각을 붙인 새 이름으로 스키마를 만들어, 같은 이름의 revision이 같은 스키마의 편집본만 뜻하게 합니다.
 5. **타입 안전 스키마**: `Proposal.candidate_json`은 `wiki/proposals.py`의 `SentencePatchCandidate | CompactionCandidate` Pydantic discriminated union으로 검증·역직렬화합니다.
 
 ### 4.3 RAG 챗봇 보류 관문 (`search_rag/chatbot.py`)
@@ -118,4 +118,4 @@
 6. **재수집**: 숨긴 원문은 되살리지 않습니다(복원 기능 없음). Notion은 그 페이지를 저장하지 않되 하위 페이지 탐색은 계속하고, 선택 수집에서는 `skipped_page_ids`에 포함합니다. 재귀 수집에서 하위가 없는 루트면 Job이 `SOURCE_ARCHIVED`로 실패합니다. 로컬 폴더는 `excluded`(`reason: "archived"`)로 세고, 단건 업로드는 `409 SOURCE_ARCHIVED`입니다. 행을 지운 미인용 원문은 기록이 남지 않아 다시 수집하면 새 원문으로 들어옵니다.
 
 ### 4.5 Notion 요청 속도 제한 (`collector/`)
-Notion API 요청(GET·POST 모두)은 프로세스 공용 리미터로 최소 0.38초 간격(약 초당 2.6회)으로 보냅니다. `429`는 `Retry-After`(+0.5초, 헤더가 없거나 해석할 수 없으면 2→4→8초)만큼 기다려 최대 3회 다시 시도하고, 기다릴 시간이 남은 데드라인을 넘으면 기다리지 않고 바로 `NotionUpstreamError`로 끝냅니다. 한도는 프로세스 전체가 함께 쓰므로, 받은 대기 시간만큼 다른 Notion 요청도 함께 미룹니다(포기한 요청 포함). 데드라인은 미리보기 60초, 페이지 블록 수집 90초, 수집 Job 안 하위 페이지 preflight 30초입니다.
+Notion API 요청(GET·POST 모두)은 프로세스 공용 리미터로 최소 0.38초 간격(약 초당 2.6회)으로 보냅니다. `429`는 `Retry-After`(최대 60초로 제한, +0.5초, 헤더가 없거나 해석할 수 없으면 2→4→8초)만큼 기다려 최대 3회 다시 시도하고, 기다릴 시간이 남은 데드라인을 넘으면 기다리지 않고 바로 `NotionUpstreamError`로 끝냅니다. 한도는 프로세스 전체가 함께 쓰므로, 받은 대기 시간만큼 다른 Notion 요청도 함께 미룹니다(포기한 요청 포함). 데드라인은 미리보기 60초, 페이지 블록 수집 90초, 수집 Job 안 하위 페이지 preflight 30초입니다.
