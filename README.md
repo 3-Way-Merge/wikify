@@ -127,7 +127,7 @@ npm run dev
 (cd frontend && npm run lint && npm run build)
 ```
 
-[CI](.github/workflows/ci.yml)는 `main` 대상 PR과 푸시에서 커밋 규칙, 백엔드 테스트와 마이그레이션, 프론트엔드 검사와 빌드, Compose와 Nori 이미지를 확인합니다. [CD](.github/workflows/cd-release.yml)는 설치 파일과 체크섬을 Actions에 올리고 `main`에 병합할 때마다 사전 릴리스를 게시합니다. `v*` 태그를 붙이거나 `publish_release=true`로 수동 실행하면 GitHub Release와 GHCR 이미지도 게시합니다.
+[CI](.github/workflows/ci.yml)는 `main` 대상 PR과 푸시에서 커밋 규칙, 백엔드 테스트와 마이그레이션, 프론트엔드 검사와 빌드, Compose와 Nori 이미지를 확인합니다. [CD](.github/workflows/cd-release.yml)는 설치 파일과 체크섬을 Actions에 올리고 `main`에 병합할 때마다 사전 릴리스를 게시합니다. 릴리스 버전은 `src-tauri/tauri.conf.json`의 앞 두 자리에 기존 태그의 마지막 자리 + 1을 붙인 값(`v0.1.1`, `v0.1.2` …)이고, 설치 파일 안의 앱 버전도 같은 값입니다. 문서만 바뀐 push(`docs/**`, `README.md` 등)에서는 CD가 돌지 않습니다. `v*` 태그를 붙이거나 `publish_release=true`로 수동 실행하면 GitHub Release와 GHCR 이미지도 게시합니다.
 
 ## 6. 코드와 문서 안내
 
