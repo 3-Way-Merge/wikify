@@ -324,7 +324,7 @@ def test_op_text_with_adjacent_markers_is_cleaned_and_bracket_ending_is_rejected
         op="add",
         sentence_id=None,
         section_title="## C# 기초",
-        text="RRF는 순위만으로 결합한다[1][2].",
+        text="RRF는 순위만으로 결합한다[^1][^2].",
         citations=citation,
     )
     bracket = LlmDreamingOp(
@@ -404,7 +404,7 @@ def test_target_sentence_removed_during_llm_call_leaves_source_for_next_run(
         # 사용자가 LLM 응답을 기다리는 동안 s1을 지운다
         page = WikiPage.objects.get(slug="chunking")
         v1 = WikiVersion.objects.get(wiki_page=page, version_no=1)
-        body = v1.body_md.replace(v1.sentences_json[0]["text"] + "[1]", "")
+        body = v1.body_md.replace(v1.sentences_json[0]["text"] + "[^1]", "")
         save_user_edit(page.pk, 1, body)
         return answer(messages, schema)
 
@@ -657,7 +657,7 @@ def test_dreaming_resolves_short_aliases_for_updates_and_new_pages(demo, monkeyp
                     title="짧은 노트",
                     slug="short-note",
                     change_summary="생성",
-                    body_md="## 개요\n짧은 메모다.[1]",
+                    body_md="## 개요\n짧은 메모다.[^1]",
                     sentences=[
                         LlmSentence(
                             sentence_id="s1",
@@ -895,7 +895,7 @@ def test_dreaming_candidates_capped_at_max_limit(demo, monkeypatch):
             wiki_page=page,
             version_no=1,
             schema=schema,
-            body_md=f"## 개요\n추가 문서 {i}다.[1]",
+            body_md=f"## 개요\n추가 문서 {i}다.[^1]",
             sentences_json=[
                 {"sentence_id": "s1", "text": f"추가 문서 {i}다.", "user_edited": False}
             ],

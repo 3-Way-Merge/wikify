@@ -1,9 +1,12 @@
-"""본문의 출처 마커 `[n]`과 문장 `s{n}`을 잇는 파서 (docs/SPEC.md §8.1 출처 마커 규약)."""
+"""본문의 출처 마커 `[^n]`과 문장 `s{n}`을 잇는 파서 (docs/SPEC.md §4.1-1 출처 마커 규약).
+
+사용자가 적은 `[1]` 같은 글자는 마커가 아니다.
+"""
 
 import re
 
-# [[2024]]·[t][1]·\[1] 은 앞 글자로, [1](url)·[1]: url·[[1]] 은 뒤 글자로 제외한다
-MARKER = re.compile(r"(?<![\[\]\\])\[(\d+)\](?![(\]:])")
+# [t][^1]·\[^1] 은 앞 글자로, [^1]: 각주 정의·[^1](url)·[[^1]] 은 뒤 글자로 제외한다
+MARKER = re.compile(r"(?<![\[\]\\])\[\^(\d+)\](?![(\]:])")
 # 목록 안의 코드 블록처럼 들여쓴 펜스도 가린다
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[^\n]*$", re.M | re.S)
 INLINE_CODE = re.compile(r"`[^`\n]*`")
@@ -98,13 +101,13 @@ def next_marker_no(body: str, sentence_ids) -> int:
 
 
 def append_sentence(body: str, section_title: str | None, text: str, n: int) -> str:
-    """`section_title` 소제목(H2/H3) 구간 끝에 `{text}[n]`을 붙인다.
+    """`section_title` 소제목(H2/H3) 구간 끝에 `{text}[^n]`을 붙인다.
 
     구간의 마지막 줄이 출처 마커로 끝나는 문장이면 그 줄에 이어 쓰고, 코드 블록·하위 소제목·
     출처 없는 글로 끝나면 새 단락으로 쓴다. 소제목이 없으면 본문 끝에 `## {section_title}`을
     새로 만들고, 제목을 주지 않으면 본문 끝에 같은 규칙으로 붙인다.
     """
-    sentence = f"{text}[{n}]"
+    sentence = f"{text}[^{n}]"
     masked = mask_code(body)
     title = " ".join((section_title or "").split())
     headings = list(HEADING.finditer(masked))
@@ -129,20 +132,20 @@ def _append_at(body: str, cut: int, sentence: str) -> str:
 
 
 def sentence_text(body: str, n: int) -> str | None:
-    """마커 `[n]` 문장의 텍스트. 마커가 없거나 인식되지 않으면 None."""
+    """마커 `[^n]` 문장의 텍스트. 마커가 없거나 인식되지 않으면 None."""
     return next((text for marker, text, *_ in parse_markers(body) if marker == n), None)
 
 
 def replace_sentence(body: str, n: int, text: str) -> str:
-    """마커 `[n]` 문장의 텍스트를 바꾼다. 마커가 없으면 본문을 그대로 돌려준다."""
+    """마커 `[^n]` 문장의 텍스트를 바꾼다. 마커가 없으면 본문을 그대로 돌려준다."""
     for marker, _, start, end in parse_markers(body):
         if marker == n:
-            return f"{body[:start]}{text}[{n}]{body[end:]}"
+            return f"{body[:start]}{text}[^{n}]{body[end:]}"
     return body
 
 
 def remove_sentence(body: str, n: int) -> str:
-    """마커 `[n]` 문장을 지운다. 그 줄에 남는 것이 없으면 줄도 지운다."""
+    """마커 `[^n]` 문장을 지운다. 그 줄에 남는 것이 없으면 줄도 지운다."""
     for marker, _, start, end in parse_markers(body):
         if marker != n:
             continue

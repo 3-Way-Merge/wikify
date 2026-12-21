@@ -20,14 +20,14 @@ _TOKEN = re.compile(
 _RAW_TOKEN = re.compile(
     r"(?P<markup>\*\*|__|~~|`|(?<!\s)\*|\*(?!\s))|(?P<space>\s+)|(?P<char>.)", re.S
 )
-ADJACENT_MARKERS = re.compile(r"(?<![\[\]\\])\[(\d+)\]((?:\[\d+\](?![(\]:]))+)")
+ADJACENT_MARKERS = re.compile(r"(?<![\[\]\\])\[\^(\d+)\]((?:\[\^\d+\](?![(\]:]))+)")
 TABLE_SEP = re.compile(r"\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*")
 
 _ERROR_RULES = (
     ("quote_text가 청크", "quote_mismatch"),
     ("없는 source_chunk_id", "unknown_chunk"),
     ("마커로 끝나지 않는 줄", "uncited_line"),
-    ("출처 마커 [n]이 없습니다", "no_markers"),
+    ("출처 마커 [^n]이 없습니다", "no_markers"),
     ("사용자가 고친 문장을 글자 그대로 남기지 않았습니다", "dropped_user_edit"),
     ("후보 문서가 아닙니다", "non_candidate_slug"),
     ("후보 문서에 없는 sentence_id", "unknown_sentence_id"),
@@ -146,7 +146,7 @@ def uncited_lines(body: str) -> list[str]:
 
 
 def _collapse_adjacent_markers(page: CompileOutput) -> None:
-    """`[1][2]`처럼 붙은 마커를 `[1]`로 합치고, 흡수된 문장의 출처를 첫 문장에 모은다."""
+    """`[^1][^2]`처럼 붙은 마커를 `[^1]`로 합치고, 흡수된 문장의 출처를 첫 문장에 모은다."""
     matches = list(ADJACENT_MARKERS.finditer(mask_code(page.body_md)))
     if not matches:
         return
@@ -154,8 +154,8 @@ def _collapse_adjacent_markers(page: CompileOutput) -> None:
     body = page.body_md
     for m in reversed(matches):
         keep_n = m.group(1)
-        extras = re.findall(r"\[(\d+)\]", m.group(2))
-        body = f"{body[: m.start()]}[{keep_n}]{body[m.end() :]}"
+        extras = re.findall(r"\[\^(\d+)\]", m.group(2))
+        body = f"{body[: m.start()]}[^{keep_n}]{body[m.end() :]}"
         merges.append((f"s{keep_n}", [f"s{n}" for n in extras]))
     page.body_md = body
     by_id = {s.sentence_id: s for s in page.sentences}
@@ -204,12 +204,12 @@ def verify_page(
     errors = []
     markers = {f"s{n}" for n, *_ in parse_markers(page.body_md)}
     if not markers:
-        errors.append("본문에 출처 마커 [n]이 없습니다. 모든 문장에 출처가 필요합니다.")
+        errors.append("본문에 출처 마커 [^n]이 없습니다. 모든 문장 끝에 [^1] 형식으로 붙입니다.")
     for line in uncited_lines(page.body_md):
         errors.append(f"출처 마커로 끝나지 않는 줄이 있습니다: {line[:40]}")
     sentence_ids = [s.sentence_id for s in page.sentences]
     for missing in sorted(markers - set(sentence_ids)):
-        errors.append(f"본문 마커 [{missing[1:]}]에 해당하는 문장 {missing}이 없습니다.")
+        errors.append(f"본문 마커 [^{missing[1:]}]에 해당하는 문장 {missing}이 없습니다.")
     for extra in sorted(set(sentence_ids) - markers):
         errors.append(f"문장 {extra}에 해당하는 본문 마커가 없습니다.")
     if len(sentence_ids) != len(set(sentence_ids)):

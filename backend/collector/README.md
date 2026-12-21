@@ -45,7 +45,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 | 엔드포인트 | `views.LocalFolderListView`(`GET /api/sources/local-folders/`), `views.LocalFolderCollectView`(`POST /api/sources/local/`), `services.start_local_folder_collect` |
 | 설정 | `config/settings.py`의 `LOCAL_SOURCE_ROOTS`(`<폴더ID>=<컨테이너 안 절대 경로>`, 쉼표 구분, 비우면 꺼짐), `LOCAL_SOURCE_MAX_FILES=100`, `LOCAL_SOURCE_MAX_TOTAL_BYTES=20MiB`. 파일당 1MiB는 `ingest/extractors.MAX_TEXT_BYTES` |
 | 모델 | `SourceDocument.SourceType.LOCAL_FILE`(`migrations/0002_source_type_local_file.py`) |
-| Dreaming 연동 | `run_dreaming()`이 `LOCAL_SOURCE_ROOTS`에서 위키가 인용한(컴파일한) 문서의 파일만 재스캔(`mtime_ns`·`size` 선필터)하고, `select_sources()`도 그 문서만 포함 |
+| Dreaming 연동 | `run_dreaming()`이 `LOCAL_SOURCE_ROOTS`에서 위키가 인용한(컴파일한) 문서의 파일만 다시 읽어 `content_hash`로 비교하고, `select_sources()`도 그 문서만 포함 |
 | 화면 | `frontend/src/components/SourceAddForm.vue`의 "로컬 폴더" 탭, `CitationInspector.vue`의 메타 줄(유형·버전) |
 | 테스트 | `tests/test_local_folder_api.py`, `tests/test_local_folder_engine.py`, `wiki/tests/test_dreaming_local.py`, `wiki/tests/test_jobs.py`(Job 실행기의 결과 저장 실패·로그 경로 2개) |
 
@@ -53,7 +53,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 
 - 클라이언트는 서버가 내려준 폴더 ID만 보냅니다. 등록되지 않은 ID, 경로 문자열, 꺼진 상태는 모두 `400 INVALID_SOURCE_INPUT`("등록되지 않은 로컬 폴더입니다.", `detail: {}`)이고 입력값을 되싣지 않습니다. 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따릅니다.
 - 가져오기는 `202` + 수집 Job입니다. `result_summary.counts`는 `scanned = created + updated + unchanged + restored_unsupported + excluded + failed`가 언제나 성립합니다. `source_document_ids`에는 이번 Job이 새 버전을 만든 문서만 들어가고, 화면은 이것을 컴파일 후보로 미리 고릅니다.
-- **파일 정체성:** `external_id = "local:" + sha256("<폴더ID>/<NFC로 정규화한 상대 경로>")`. 파일 이름을 바꾸거나 옮기면 다른 문서가 됩니다. `mtime_ns`·`size`가 직전 버전과 같고 수정 후 1초 이상 지났으면 파일을 다시 읽지 않고 `unchanged`로 건너뛰며, 바뀌었으면 `content_hash`로 판정해 같은 문서에 새 `version_no`를 만듭니다(`ingest/storage.save_source_version` 재사용).
+- **파일 정체성:** `external_id = "local:" + sha256("<폴더ID>/<NFC로 정규화한 상대 경로>")`. 파일 이름을 바꾸거나 옮기면 다른 문서가 됩니다. 파일을 읽어 `content_hash`가 직전 버전과 같으면 `unchanged`, 다르면 같은 문서에 새 `version_no`를 만듭니다(`ingest/storage.save_source_version` 재사용).
 - **제외·실패:** 심볼릭 링크, UTF-8로 디코딩되지 않는 이름(`invalid_name`), 일반 파일이 아닌 항목, 숨김 파일·디렉터리, `.md`가 아닌 파일, 1MiB 초과, NFC 상대 경로가 같은 파일들(`name_conflict`), 스캔 상한 초과는 내용을 읽기 전에 "제외"합니다. 삭제해 숨긴 문서의 파일도 "제외"(`archived`)로 세고 새 버전을 만들지 않습니다. UTF-8이 아님, 빈 본문, 읽기·저장 오류는 "실패"입니다.
 - **노출 금지:** 절대 경로와 파일 본문은 목록·가져오기 응답, `result_summary`, `error_message`, 오류 메시지, 로그 어디에도 싣지 않습니다. 항목은 상대 경로로만 가리킵니다. `original_url`은 `null`이고 `file://` 링크를 만들지 않습니다.
 - **변경 감지와 Dreaming:** 가져오기는 컴파일 Job을 만들지 않고 LLM·임베딩을 부르지 않습니다. 단, 등록된 로컬 `.md` 폴더는 Dreaming 실행 시 기본적으로 변경 감지(재스캔)되고 `archived`가 아닌 `local_file` 버전은 `select_sources()`와 Compaction 리매핑에 포함됩니다.

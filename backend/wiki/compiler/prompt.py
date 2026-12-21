@@ -49,17 +49,25 @@ SCHEMA_STYLE = """- body_md 소제목은 스키마 section_mode를 따른다.
   복사한다(청크가 10자 미만이면 청크 전체).
 """
 
+# 컴파일·Dreaming·Compaction이 같은 본문 문법을 쓰도록 한곳에 둔다.
+# 규칙의 기준은 wiki/sentences.py `MARKER`와 wiki/validator/citations.py `verify_page`다
+BODY_GRAMMAR = """- 모든 문장 끝에 출처 마커 [^n]을 붙인다(n은 문서 안에서 1부터, 예: ...이다.[^1]).
+  소제목, 코드 블록, 표의 머리줄·구분선을 뺀 모든 줄(목록 항목·표의 데이터 행 포함)은 마커로 끝난다.
+- 마커 [^n]마다 sentences에 sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을,
+  citations에는 근거를 넣는다. 근거가 여럿이면 citations에 여러 개를 넣는다.
+- `^` 없는 [1]은 마커가 아니라 글자다(원문·기존 본문에 보이는 [1]도 글자다).
+  `[^1]: ...` 같은 각주 정의 줄은 쓰지 않는다.
+- 마커는 `]` 바로 뒤에 쓰지 않는다([^1][^2]나 [[slug]][^1] 금지).
+"""
+
 SYSTEM = (
     """너는 원문 노트를 개념별 위키 문서로 정리하는 편집자다.
 아래 규칙을 지켜 pages 목록으로 답한다.
 - 원문을 스키마의 classification_criteria 단위로 나눠 위키 문서를 만든다.
 """
     + SCHEMA_STYLE
-    + """- 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
-  소제목이 아닌 줄은 모두 마커로 끝난다. 마커 [n]마다 sentences에
-  sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을, citations에는 근거를 넣는다.
-- 근거가 여럿이면 citations에 여러 개를 넣는다.
-- 마커는 `]` 바로 뒤에 쓰지 않는다([1][2]나 [[slug]][1] 금지).
+    + BODY_GRAMMAR
+    + """\
 - source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
   quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
   원문에 없는 내용은 쓰지 않는다.
@@ -112,7 +120,8 @@ def build_repair_messages(
     return [*messages, ("human", f"{instruction}\n\n{report}")]
 
 
-DREAMING_SYSTEM = """너는 기존 위키를 새 원문으로 갱신하는 편집자다. 아래 규칙을 지켜 답한다.
+DREAMING_SYSTEM = (
+    """너는 기존 위키를 새 원문으로 갱신하는 편집자다. 아래 규칙을 지켜 답한다.
 - 새 원문이 위키 주제와 관계없으면 relevant=false, updates와 new_pages는 빈 목록으로 답한다.
 - updates: 반드시 `## 후보 문서:` 섹션에 나온 slug만 대상으로 ops를 낸다.
   후보 문서가 없으면 updates는 빈 목록이다. `## 기존 위키 문서` 목록은 [[slug|제목]] 링크 작성과
@@ -121,12 +130,16 @@ DREAMING_SYSTEM = """너는 기존 위키를 새 원문으로 갱신하는 편�
   - add: 기존 내용과 모순되지 않는 새 사실·예시. section_title에 넣을 소제목을 쓴다.
   - replace: 원문과 충돌하는 기존 문장. 후보 문서에 표시된 sentence_id(s{n})와 text를 쓴다.
   - delete: 원문에 비춰 틀렸거나 낡은 기존 문장. 해당 후보 문서에 표시된 sentence_id(s{n})를 쓴다.
-- text는 줄바꿈과 [n] 마커가 없는 한 문장이며 `]`나 `\\`로 끝나지 않게 마침표 등으로 마무리한다.
+- text는 줄바꿈과 [^n] 마커가 없는 한 문장이며 `]`나 `\\`로 끝나지 않게 마침표 등으로 마무리한다.
   add·replace는 citations가 1개 이상 필요하다.
 - source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
   quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
-- new_pages: 어떤 기존 문서에도 맞지 않는 새 개념만 컴파일 형식으로 만든다.
-  출처 마커 [n]과 sentences s{n}은 1:1이고, 마커는 `]` 바로 뒤에 쓰지 않는다."""
+- new_pages: 어떤 기존 문서에도 맞지 않는 새 개념만 만든다.
+  slug는 영문 소문자·숫자를 하이픈으로 이은 문자열이다(예: hybrid-search).
+  body_md는 아래 문법을 따른다.
+"""
+    + BODY_GRAMMAR
+)
 
 
 def _format_dreaming_candidate(page, version, matched: list[str] | None, max_chars: int) -> str:
@@ -220,11 +233,11 @@ COMPACT_SYSTEM = (
   범위 안에서 최대한 보존한다.
 - "사용자가 직접 고친 문장"이 있으면 각 text를 한 글자도 바꾸지 않고 본문의 한 문장으로 남기고,
   함께 준 source_chunk_id·quote_text를 그 문장의 citations에 그대로 넣는다.
-- 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
-  소제목이 아닌 줄은 모두 마커로 끝난다.
-- 마커 [n]마다 sentences에 sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을,
-  citations에는 근거를 넣는다.
-- 마커는 `]` 바로 뒤에 쓰지 않는다([1][2]나 [[slug]][1] 금지).
+- 재구성 대상 문서에서 출처 마커 [^n]로 끝나지 않는 줄은 사용자가 적은 메모다. 본문에 옮기지 않는다
+  (시스템이 원래 소제목 아래에 다시 붙인다).
+"""
+    + BODY_GRAMMAR
+    + """\
 - source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
   quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
   원문에 없는 내용은 쓰지 않는다.

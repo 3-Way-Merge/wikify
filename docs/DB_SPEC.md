@@ -86,7 +86,7 @@
 | `schema_id` | `UUID` | NO | FK | `wiki_schema.id` |
 | `version_no` | `INTEGER` | NO | - | `UNIQUE(wiki_page_id, version_no)` |
 | `body_md` | `TEXT` | NO | - | 렌더링·편집·ES 섹션 색인 원천 Markdown 본문 |
-| `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]`. `user_edited=true` 문장은 Dreaming이 바꾸거나 지우지 않고(`user_edited` 제안) Compaction이 글자 그대로 보존 |
+| `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[^n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]`. `user_edited=true` 문장은 Dreaming이 바꾸거나 지우지 않고(`user_edited` 제안) Compaction이 글자 그대로 보존 |
 | `change_summary` | `TEXT` | YES | - | 변경 요약 |
 | `author_type` | `VARCHAR(16)` | NO | - | `llm`, `user`, `proposal_accept`, `rollback` |
 | `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version` 저장 |

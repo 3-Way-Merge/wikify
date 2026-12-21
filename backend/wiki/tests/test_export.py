@@ -78,7 +78,7 @@ def _version(title="출처", quote="안전한 인용입니다.", body=None, url=
         wiki_page=page,
         schema=WikiSchema.objects.first(),
         version_no=1,
-        body_md=body or "본문입니다. [1]",
+        body_md=body or "본문입니다. [^1]",
         sentences_json=[],
         author_type="llm",
     )
@@ -102,8 +102,8 @@ LEAKS = [
     ({"quote": "https://d.example.net/a#Key-Pair-Id=secret"}, "secret"),
     ({"quote": "https%3A%2F%2Fb.example.org%2Ff%3Ftoken%3Dsecret"}, "secret"),
     ({"quote": "경로 %2Fsrv%2Fdata%2Fprivate.md"}, "%2Fsrv"),
-    ({"body": "본문 `/srv/data/private.md` 입니다. [1]"}, "/srv/data"),
-    ({"body": "본문 HTTPS://b.example.org/f?token=secret 입니다. [1]"}, "secret"),
+    ({"body": "본문 `/srv/data/private.md` 입니다. [^1]"}, "/srv/data"),
+    ({"body": "본문 HTTPS://b.example.org/f?token=secret 입니다. [^1]"}, "secret"),
     ({"quote": "링크 HTTPS://b.example.org/f?X-Amz-Signature=secret"}, "secret"),
 ]
 
@@ -129,7 +129,7 @@ def test_export_keeps_safe_links_paths_and_code():
     call_command("loaddata", "demo", verbosity=0)
     body = (
         "링크 http://localhost:8000/api/jobs/1/ https://example.org/srv/a_b.md"
-        " 와 `x = 1/2` 입니다. [1]\n\n```\nand/or\n```"
+        " 와 `x = 1/2` 입니다. [^1]\n\n```\nand/or\n```"
     )
     version = _version(
         title="notes/sub/a_b.md",

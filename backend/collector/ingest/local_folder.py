@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -62,7 +61,7 @@ def collect_local_folder(folder: LocalFolder, tracked: set[str] | None = None) -
     """
     root = os.path.realpath(folder.root)
     results: list[tuple[str, str, str | None]] = []
-    candidates: list[tuple[str, str, int, int]] = []
+    candidates: list[tuple[str, str, int]] = []
     _scan(root, "", results, candidates)
     if tracked is not None:
         candidates = [c for c in candidates if _external_id(folder, c[0]) in tracked]
@@ -73,13 +72,13 @@ def collect_local_folder(folder: LocalFolder, tracked: set[str] | None = None) -
     limited = False
     document_ids: list[str] = []
 
-    for rel_path, path, size, mtime_ns in sorted(candidates):
+    for rel_path, path, size in sorted(candidates):
         if limited or accepted + 1 > max_files or total + size > max_bytes:
             limited = True
             results.append((rel_path, "excluded", "scan_limit"))
             continue
         accepted += 1
-        outcome, reason, doc_id = _import_file(folder, root, rel_path, path, size, mtime_ns)
+        outcome, reason, doc_id = _import_file(folder, root, rel_path, path)
         total += size
         results.append((rel_path, outcome, reason))
         if doc_id is not None:
@@ -118,15 +117,15 @@ def _scan(directory: str, prefix: str, results: list, candidates: list) -> None:
             elif not entry.name.lower().endswith(".md"):
                 results.append((rel, "excluded", "not_markdown"))
             else:
-                st = entry.stat(follow_symlinks=False)
-                if st.st_size > MAX_TEXT_BYTES:
+                size = entry.stat(follow_symlinks=False).st_size
+                if size > MAX_TEXT_BYTES:
                     results.append((rel, "excluded", "too_large"))
                 else:
-                    candidates.append((rel, entry.path, st.st_size, st.st_mtime_ns))
+                    candidates.append((rel, entry.path, size))
 
 
 def _import_file(
-    folder: LocalFolder, root: str, relative_path: str, path: str, size: int, mtime_ns: int
+    folder: LocalFolder, root: str, relative_path: str, path: str
 ) -> tuple[str, str | None, str | None]:
     real = os.path.realpath(path)
     if os.path.commonpath([root, real]) != root:
@@ -135,18 +134,8 @@ def _import_file(
     existing = SourceDocument.objects.filter(
         source_type=SourceDocument.SourceType.LOCAL_FILE, external_id=external_id
     ).first()
-    if existing is not None:
-        if existing.archived_at is not None:
-            return "excluded", "archived", None
-        latest = SourceVersion.objects.filter(document=existing).order_by("-version_no").first()
-        meta = (latest.metadata_json if latest else None) or {}
-        # 1초 이내 연속 수정(racy mtime)만 본문을 다시 읽어 해시로 확인한다
-        if (
-            meta.get("size") == size
-            and meta.get("mtime_ns") == mtime_ns
-            and time.time_ns() - mtime_ns >= 1_000_000_000
-        ):
-            return "unchanged", None, None
+    if existing is not None and existing.archived_at is not None:
+        return "excluded", "archived", None
 
     try:
         with open(real, "rb") as handle:
@@ -184,8 +173,6 @@ def _import_file(
             "folder_id": folder.id,
             "relative_path": relative_path,
             "chunk_count": len(chunks),
-            "size": size,
-            "mtime_ns": mtime_ns,
         },
     )
     try:

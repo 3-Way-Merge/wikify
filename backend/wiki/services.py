@@ -521,7 +521,7 @@ def _check_op(
     if op.op not in ("add", "replace", "delete"):
         return [f"op {op.op}는 add·replace·delete 중 하나가 아닙니다."]
     text = op.text
-    # [1][2]처럼 붙은 마커는 한 번에 다 지워지지 않으므로 바뀌지 않을 때까지 지운다
+    # [^1][^2]처럼 붙은 마커는 한 번에 다 지워지지 않으므로 바뀌지 않을 때까지 지운다
     while (stripped := MARKER.sub("", text)) != text:
         text = stripped
     op.text = " ".join(text.split()).lstrip("# ")

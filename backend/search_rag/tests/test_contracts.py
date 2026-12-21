@@ -29,8 +29,8 @@ def test_tokenize_lowercases_and_strips_particles():
 def test_sections_keep_code_in_titles_and_content():
     page = SimpleNamespace(id=1, title="SQL")
     body = (
-        "## `LEFT JOIN` 개념\n왼쪽 행을 남긴다.[1]\n\n```py\nx = arr[0]\n```\n"
-        "## `GROUP BY`\n묶는다.[2]\n##`HAVING` 조건\n거른다.[3]"
+        "## `LEFT JOIN` 개념\n왼쪽 행을 남긴다.[^1]\n\n```py\nx = arr[0]\n```\n"
+        "## `GROUP BY`\n묶는다.[^2]\n##`HAVING` 조건\n거른다.[^3]"
     )
     version = SimpleNamespace(id=2, body_md=body)
 
@@ -39,7 +39,7 @@ def test_sections_keep_code_in_titles_and_content():
     # 마지막 줄은 ## 뒤에 공백이 없어 원문으로는 소제목이 아니다. 그래도 검색이 멈추면 안 된다
     titles = [s["section_title"] for s in sections]
     assert titles == ["`LEFT JOIN` 개념", "`GROUP BY`", "조건"]
-    assert "x = arr[0]" in sections[0]["content"] and "[1]" not in sections[0]["content"]
+    assert "x = arr[0]" in sections[0]["content"] and "[^1]" not in sections[0]["content"]
 
 
 def test_search_returns_cited_sections_in_score_order(db, settings):

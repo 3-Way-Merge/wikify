@@ -51,7 +51,7 @@ def _mechanical_pages(sources, rules: dict) -> list[LlmPage]:
             )
             for i, (chunk, quote) in enumerate(picked, 1)
         ]
-        body = " ".join(f"{s.text}[{i}]" for i, s in enumerate(sentences, 1))
+        body = " ".join(f"{s.text}[^{i}]" for i, s in enumerate(sentences, 1))
         pages.append(
             LlmPage(
                 title=document.title,
@@ -115,7 +115,7 @@ def compaction_result(
     ]
     # 링크로 끝나는 사용자 문장은 `]` 바로 뒤 마커가 인식되지 않으므로 한 칸 띄운다
     marked = [
-        f"{s.text}{' ' if s.text.endswith(']') else ''}[{i}]" for i, s in enumerate(sentences, 1)
+        f"{s.text}{' ' if s.text.endswith(']') else ''}[^{i}]" for i, s in enumerate(sentences, 1)
     ]
     if len(sentences) > 1 and len(sections) > 1:
         body = f"## {sections[0]}\n{marked[0]}\n\n## {sections[1]}\n" + " ".join(marked[1:])

@@ -42,9 +42,9 @@ def test_dreaming_prompt_avoids_duplication_and_scopes_large_page_to_matched_sec
     huge_intro = "가나다라마바사아자차카타파하 " * 80
     huge_other = "타겟이아닌섹션본문텍스트입니다 " * 80
     body = (
-        f"## 개요\n{huge_intro}[1]\n\n"
-        f"## 관련 없는 긴 섹션\n{huge_other}[2]\n\n"
-        "## 핵심 원리\n핵심 원리 섹션의 타겟 문장이다.[3]"
+        f"## 개요\n{huge_intro}[^1]\n\n"
+        f"## 관련 없는 긴 섹션\n{huge_other}[^2]\n\n"
+        "## 핵심 원리\n핵심 원리 섹션의 타겟 문장이다.[^3]"
     )
     save_user_edit(page.pk, 1, body)
     page.refresh_from_db()
@@ -143,7 +143,7 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
         title=page.title,
         slug=page.slug,
         change_summary="위조 인용",
-        body_md="## 개요\n근거 없는 문장이다.[1]",
+        body_md="## 개요\n근거 없는 문장이다.[^1]",
         sentences=[
             LlmSentence(
                 sentence_id="s1",
@@ -162,7 +162,7 @@ def test_compact_verifies_citations_repairs_once_and_rejects_persistent_forgery(
         title=page.title,
         slug=page.slug,
         change_summary="수리 통과 재구성",
-        body_md="## 개요\n원문 근거를 살려 정리한 문장이다.[1]",
+        body_md="## 개요\n원문 근거를 살려 정리한 문장이다.[^1]",
         sentences=[
             LlmSentence(
                 sentence_id="s1",
@@ -204,11 +204,11 @@ def test_compact_rejects_link_flattening_that_creates_unverified_marker(
         title=page.title,
         slug=page.slug,
         change_summary="링크 풀기 마커 오염",
-        body_md="## 개요\n원문 근거 [[[ghost|7]]] 덧붙임.[1]",
+        body_md="## 개요\n원문 근거 [[[ghost|^7]]] 덧붙임.[^1]",
         sentences=[
             LlmSentence(
                 sentence_id="s1",
-                text="원문 근거 [[[ghost|7]]] 덧붙임.",
+                text="원문 근거 [[[ghost|^7]]] 덧붙임.",
                 citations=[
                     LlmCitation(source_chunk_id=str(chunk.id), quote_text=chunk.body_text[:25])
                 ],
@@ -299,7 +299,7 @@ def test_user_edited_sentences_keep_flag_when_links_differ(api):
     texts = {s["sentence_id"]: s["text"] for s in v1.sentences_json}
     plain = "직접 고친 문장으로 청킹과 함께 쓰면 결과가 안정적이다."
     linked = "자세한 비교는 [[bm25|BM25]]"
-    body = v1.body_md.replace(texts["s3"], plain).replace(f"{texts['s5']}[5]", f"{linked} [5]")
+    body = v1.body_md.replace(texts["s3"], plain).replace(f"{texts['s5']}[^5]", f"{linked} [^5]")
     save_user_edit(page.pk, 1, body)
 
     proposal = Proposal.objects.get(pk=compact_page(HYBRID_ID)["proposal_id"])
@@ -326,7 +326,7 @@ def test_compaction_dropping_user_edited_sentence_is_repaired_once_then_rejected
     citation = LlmCitation(source_chunk_id=str(cited.source_chunk_id), quote_text=cited.quote_text)
 
     def output(*texts):
-        body = " ".join(f"{t}[{i}]" for i, t in enumerate(texts, 1))
+        body = " ".join(f"{t}[^{i}]" for i, t in enumerate(texts, 1))
         sentences = [
             LlmSentence(sentence_id=f"s{i}", text=t, citations=[citation])
             for i, t in enumerate(texts, 1)
@@ -438,7 +438,7 @@ def test_compact_resolves_short_chunk_alias_and_logs_safe_reasons(
         title=page.title,
         slug=page.slug,
         change_summary="별칭 재구성",
-        body_md=f"## 개념\n{EDITED}[1]",
+        body_md=f"## 개념\n{EDITED}[^1]",
         sentences=[
             LlmSentence(
                 sentence_id="s1",
@@ -508,3 +508,45 @@ def test_uncited_user_memo_and_custom_heading_survive_repeated_compaction(api):
     assert memo in after
     assert custom_heading in after
     assert custom_note in after
+
+
+def test_typed_bracket_numbers_never_take_over_a_cited_sentence(demo):
+    """사용자가 적은 `[1]`은 글자다. 실제 문장보다 위에 적어도 s1과 그 출처는 그대로다."""
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v1 = current_version(page)
+    memo = "[1]번: 이 출처는 다시 읽어볼 것"
+    save_user_edit(page.pk, 1, f"{memo}\n\n{v1.body_md}\n\n메모: 위 [2]번 문장은 시험에 나온다 [1]")
+
+    v2 = current_version(WikiPage.objects.get(pk=HYBRID_ID))
+
+    assert v2.sentences_json == v1.sentences_json
+    assert not any(s["user_edited"] for s in v2.sentences_json)
+    assert WikiCitation.objects.filter(wiki_version=v2).count() == len(v1.sentences_json)
+
+
+def test_reattached_memo_with_bracket_number_leaves_renumbered_sentences_intact():
+    from wiki.compaction import _merge_user_blocks
+    from wiki.sentences import parse_markers
+
+    verified = "## 개념\n두 검색을 합친다.[^1]\n## 벡터 검색\n거리가 가까운 문서를 찾는다.[^2]\n"
+
+    merged = _merge_user_blocks(verified, [("개념", "메모: 위 [2]번 문장은 시험에 나온다")])
+
+    assert "메모: 위 [2]번 문장은 시험에 나온다" in merged
+    assert [(n, text) for n, text, *_ in parse_markers(merged)] == [
+        (1, "두 검색을 합친다."),
+        (2, "거리가 가까운 문서를 찾는다."),
+    ]
+
+
+def test_user_edited_sentence_with_literal_bracket_number_survives_compaction(demo):
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v1 = current_version(page)
+    edited = "직접 고친 문장이다. [3]번 실험 결과와 [1]번 표를 함께 본다."
+    save_user_edit(page.pk, 1, v1.body_md.replace(v1.sentences_json[2]["text"], edited))
+
+    proposal = Proposal.objects.get(pk=compact_page(HYBRID_ID)["proposal_id"])
+
+    kept = [s["text"] for s in proposal.candidate_json["sentences"] if s["user_edited"]]
+    assert kept == [edited]
+    assert edited in proposal.candidate_json["after_body_md"]
