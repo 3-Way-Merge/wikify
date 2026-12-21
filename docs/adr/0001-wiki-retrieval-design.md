@@ -158,7 +158,7 @@ RRF 점수는 순위에서 나오므로, 질문과 상관없이 1위 점수가 �
 
 ### 6.2 색인 텍스트 정리
 
-- 본문의 출처 마커 `[n]`은 지우고, 내부 링크 `[[slug|표시제목]]`은 표시제목만 남긴 뒤 색인합니다.
+- 본문의 출처 마커 `[^n]`은 지우고, 내부 링크 `[[slug|표시제목]]`은 표시제목만 남긴 뒤 색인합니다.
 - 임베딩 입력은 `title: {페이지 제목} > {소제목} | text: {본문}` 형식으로 만듭니다. Contextual Retrieval[R3]과 같은 발상을 추가 LLM 호출 없이 쓰는 것입니다.
 - 필요하면 `page_title`(text, Nori) 필드를 추가해 BM25에서 가중치를 줍니다. 반환 필드는 바꾸지 않습니다.
 - SPEC §6.2와 `contracts.py` docstring에 모드별 `score`의 의미를 적습니다. keyword는 BM25 `_score`, vector는 cosine `_score`, hybrid는 결합 점수입니다.

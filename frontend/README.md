@@ -30,7 +30,7 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 공용 모듈:
 - `api/client.js`: `api()`(401이면 로그인으로), `waitForJob()`(2.5초 폴링), `errorText()`(오류 문구), 세션 저장
 - `stores/pages.js`: 문서 목록·승인 대기 배지·slug 해석
-- `lib/markdown.js`: 본문 렌더링. markdown-it `html: false`이고, `[[slug|제목]]`과 출처 마커 `[n]`을 백엔드와 같은 정규식으로 바꿉니다
+- `lib/markdown.js`: 본문 렌더링. markdown-it `html: false`이고, `[[slug|제목]]`과 출처 마커 `[^n]`을 백엔드와 같은 정규식으로 `[n]` 버튼으로 바꿉니다
 - `lib/format.js`: KST 날짜 표시
 - `components/AppShell.vue`: 접는 사이드바, 한 줄 상단 바, 본문, 필요할 때만 여는 우측 패널(`#panel` 슬롯 + `panel-open`)의 틀. 창은 `100dvh`로 고정하고 영역마다 따로 스크롤합니다
 - `styles/wikify.css`: 전역 디자인 시스템(토큰, 앱 틀, 버튼·폼 같은 공용 부품, 본문 타이포, CodeMirror·diff2html 덮어쓰기)

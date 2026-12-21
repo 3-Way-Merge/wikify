@@ -65,7 +65,7 @@
 ### 3.1 Elasticsearch `wiki_sections` (`SEARCH_BACKEND=elasticsearch`)
 
 
-- **문서 단위**: 최신 `WikiVersion` 본문을 H2/H3 소제목 단위로 분할한 섹션 1개 = ES 문서 1건 (`_id = "{wiki_page_id}::{idx}"`). 본문의 `[n]` 마커는 제거하고 `[[slug|표시제목]]`은 표시제목만 남겨 색인합니다.
+- **문서 단위**: 최신 `WikiVersion` 본문을 H2/H3 소제목 단위로 분할한 섹션 1개 = ES 문서 1건 (`_id = "{wiki_page_id}::{idx}"`). 본문의 `[^n]` 마커는 제거하고 `[[slug|표시제목]]`은 표시제목만 남겨 색인합니다.
 - **분석기 (`es_client.py`)**: `wiki_nori_tokenizer` (`type: nori_tokenizer`, `decompound_mode: mixed`) + 필터 `["nori_part_of_speech", "nori_readingform", "lowercase"]`.
 - **주요 매핑 필드**:
   - `wiki_page_id` (`keyword`), `version_id` (`keyword`)
@@ -91,7 +91,7 @@
 ## 4. 핵심 3축 세부 규칙 (`wiki/` · `search_rag/`)
 
 ### 4.1 LLM Compile (`wiki/compiler/` · `wiki/validator/citations.py`)
-1. 서술 줄(제목·빈 줄·코드블록·표 헤더·표 구분선 제외)은 모두 `[n]` 마커로 끝나야 하며, `sentences_json`의 `s{n}`과 1:1 일치해야 합니다. `[1][2]`처럼 붙은 마커는 검증 전에 `[1]`로 합치고 흡수된 문장의 출처를 첫 문장에 모읍니다(`[t][1]`·`[[slug]][1]`·`[[2024]]` 제외).
+1. 서술 줄(제목·빈 줄·코드블록·표 헤더·표 구분선 제외)은 모두 `[^n]` 마커(각주 표기, 예: `...이다.[^1]`)로 끝나야 하며, `sentences_json`의 `s{n}`과 1:1 일치해야 합니다. `[^1][^2]`처럼 붙은 마커는 검증 전에 `[^1]`로 합치고 흡수된 문장의 출처를 첫 문장에 모읍니다(`[t][^1]`·`[[slug]][^1]` 제외). `^` 없는 `[1]`은 마커가 아니라 글자입니다. 그래서 사용자가 본문에 적은 `[1]`은 문장·출처에 영향을 주지 않고, LLM이 `[1]`로 쓴 출력은 마커 누락으로 검증에 실패합니다. 프롬프트·검증·저장·화면이 모두 `[^n]` 하나만 쓰며(`wiki/sentences.py` `MARKER`, `frontend/src/lib/markdown.js`), 화면은 이를 `[n]` 버튼으로 그립니다. 챗봇 답변의 `[n]`(§4.3)은 별개입니다.
 2. 프롬프트는 청크 UUID 대신 짧은 별칭(`c1`, `c2`, ...)을 보내고 코드에서 실제 UUID로 되돌립니다. `source_chunk_id`는 이번 입력 원문 청크에 실존해야 하고, `quote_text`는 공백·마크다운 링크(`[표시](URL)`)·강조(`**`, `__`, 단독 `*`, `~~`, `` ` ``)·따옴표·Unicode NFC 정규화 후 청크 본문의 10자 이상 부분문자열(청크가 10자 미만이면 영숫자를 포함한 청크 전체 일치)이어야 합니다. 통과 시 실제 원문 슬라이스로 치환하며, 링크 경계 한쪽만 걸리면 링크 전체로 넓혀 재검증 가능하게 저장합니다.
 3. 검증 실패한 문서만 오류 사유를 담아 **1회 수리 재프롬프트**하고, 최종 실패 시 원문·인용문 없는 고정 규칙 코드 집계만 서버 로그에 남깁니다(`Job.error_message`와 `failed_pages` 형식 유지). 통과한 문서만 행 잠금(PG `select_for_update()`, SQLite는 `BEGIN IMMEDIATE` DB 쓰기 잠금) + 호출 전 버전 스냅샷 대조 후 저장하며, 통과 문서가 0건이면 `422 CITATION_VERIFICATION_FAILED`로 반영을 막습니다.
 4. **스키마 조정 필드**: `RulesJson`(`wiki/schema/rules.py`)은 필수 키 외에 선택 필드 3개를 받습니다. `summary_depth`(`concise`·`balanced`·`detailed`, 기본 `balanced`), `section_mode`(`fixed`·`auto_keywords`, 기본 `fixed`), `focus_keywords`(문자열 목록, 기본 `[]`, 앞뒤 공백 제거·빈 값 제거·순서 유지 중복 제거 후 20개를 넘으면 400). 키가 없는 기존 행은 기본값으로 통과하고, 컴파일·Compaction 프롬프트에는 빠진 키를 기본값으로 채워 보냅니다. `fixed`는 `sections`를 순서대로 H2 소제목으로 쓰고, `auto_keywords`는 원문과 `focus_keywords`의 핵심 키워드로 H2 목차를 만들며 `sections`는 참고만 합니다. `focus_keywords`는 우선 개념·소제목으로 다룹니다. `summary_depth`는 분량만 바꿉니다(`concise` 핵심 사실만, `balanced` 핵심과 주요 근거 균형, `detailed` 세부 수치·조건·예시 보존). 어떤 요약 강도에서도 1~3의 출처 검증은 완화하지 않습니다.

@@ -652,3 +652,13 @@ PR #80 병합 뒤 남은 보완 과제(컴파일한 로컬 `.md` 변경 감지·
 | 미인용 메모·커스텀 소제목 보존 | `test_uncited_user_memo_and_custom_heading_survive_repeated_compaction` | `[99]` 포함 메모·커스텀 소제목이 1·2차 Compaction 및 수락 뒤에도 유지, `sentences`·`citations` 미오염 |
 | 부분 실패 자동 복구 | `test_partial_recompaction_failure_retries_only_failed_page` | 1차에서 실패한 문서만 다음 Dreaming에서 자동 재시도 |
 | 중복 제안 정리·후보 상한 | `test_recompaction_supersedes_duplicate_patch_proposal_for_same_v2`, `test_dreaming_candidates_capped_at_max_limit` | 동일 v2 `conflict` 제안 `rejected` 처리, 후보 최대 8건 제한 |
+
+### 12.7 출처 마커 `[^n]` 전환 (`fix/T41-footnote-citation-markers`)
+
+출처 마커를 `[n]`에서 `[^n]`으로 바꿔 사용자가 본문에 적은 `[1]`이 인용 문장을 가로채지 않게 했다. 모의 LLM 회귀 테스트만 돌렸다. 컴파일·Dreaming·Compaction 프롬프트가 `[^n]`을 쓰도록 바뀌었으므로 §5·§12.3의 실키 통과율은 이전 `[n]` 프롬프트 기준이며 재측정하지 않았다. 이전 표기로 저장된 문서는 변환하지 않으므로 전체 초기화 뒤 다시 컴파일한다.
+
+| 확인 항목 | 테스트 | 확인한 것 |
+| --- | --- | --- |
+| 사용자가 적은 `[1]`은 글자 | `test_typed_bracket_numbers_never_take_over_a_cited_sentence`, `test_non_marker_brackets_are_ignored` | 실제 문장보다 위에 적어도 `s1` 본문·출처·`user_edited` 불변 |
+| 다시 붙인 메모와 번호 재부여 | `test_reattached_memo_with_bracket_number_leaves_renumbered_sentences_intact` | 메모의 `[2]`가 앞에 와도 새 `s2` 문장 유지 |
+| `[n]`이 든 사용자 수정 문장 보존 | `test_user_edited_sentence_with_literal_bracket_number_survives_compaction` | Compaction 제안에 글자 그대로 남고 `user_edited=true` 유지 |

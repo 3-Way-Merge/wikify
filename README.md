@@ -36,7 +36,7 @@ flowchart LR
 
 ### 위키 만들기와 출처 확인
 
-[컴파일러](backend/wiki/compiler/service.py)는 LLM이 작성한 문서를 [네 단계로 검증](backend/wiki/validator/citations.py)합니다. 먼저 서술 줄 끝에 `[n]` 표시가 있는지, 본문 인용과 `sentences_json`이 일대일로 대응하는지 확인합니다. 그런 다음 `source_chunk_id`가 입력에 포함됐는지 확인하고 인용문을 원문과 대조합니다. 공백·강조 표기와 유니코드를 정규화한 뒤 10자 이상 일치한 구간을 실제 원문으로 바꿔 저장합니다. 검증에 실패한 문서만 한 번 더 작성합니다. 다시 실패하면 해당 문서는 반영하지 않습니다.
+[컴파일러](backend/wiki/compiler/service.py)는 LLM이 작성한 문서를 [네 단계로 검증](backend/wiki/validator/citations.py)합니다. 먼저 서술 줄 끝에 `[^n]` 표시가 있는지, 본문 인용과 `sentences_json`이 일대일로 대응하는지 확인합니다. 그런 다음 `source_chunk_id`가 입력에 포함됐는지 확인하고 인용문을 원문과 대조합니다. 공백·강조 표기와 유니코드를 정규화한 뒤 10자 이상 일치한 구간을 실제 원문으로 바꿔 저장합니다. 검증에 실패한 문서만 한 번 더 작성합니다. 다시 실패하면 해당 문서는 반영하지 않습니다.
 
 ### 편집과 갱신
 
