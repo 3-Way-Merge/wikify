@@ -281,8 +281,8 @@ def test_link_flattening_that_creates_a_marker_fails_the_page(demo, monkeypatch)
     output = _mock_output()
     output.pages = output.pages[:1]
     page = output.pages[0]
-    # 마지막 문장 안에 없는 slug 링크를 한 번 더 감싸 두면, 표시제목으로 풀 때 [7]이 생긴다
-    page.body_md = page.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
+    # 마지막 문장 안에 없는 slug 링크를 한 번 더 감싸 두면, 표시제목으로 풀 때 [^7]이 생긴다
+    page.body_md = page.body_md.replace("[^3]", " [[[ghost|^7]]] 덧붙임.[^3]")
     _fake_llm(monkeypatch, output, output)
 
     summary = compile_sources(DOC_IDS, SCHEMA_ID)
@@ -297,7 +297,7 @@ def test_link_flattening_that_creates_a_marker_fails_the_page(demo, monkeypatch)
 def test_link_flattening_failure_does_not_abort_valid_sibling_page(demo, monkeypatch):
     output = _mock_output()
     bad, good = output.pages[0], output.pages[1]
-    bad.body_md = bad.body_md.replace("[3]", " [[[ghost|7]]] 덧붙임.[3]")
+    bad.body_md = bad.body_md.replace("[^3]", " [[[ghost|^7]]] 덧붙임.[^3]")
     _fake_llm(monkeypatch, output, output)
 
     summary = compile_sources(DOC_IDS, SCHEMA_ID)

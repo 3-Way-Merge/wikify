@@ -78,7 +78,7 @@ def _cite_also(page_id, chunk) -> WikiVersion:
 def _page_citing(chunk, slug) -> WikiPage:
     """`chunk` 하나만 인용한 문장 1개짜리 문서를 만든다."""
     page = WikiPage.objects.create(slug=slug, title=slug, current_version_no=0)
-    body = f"## 개요\n{chunk.body_text}[1]"
+    body = f"## 개요\n{chunk.body_text}[^1]"
     with transaction.atomic():
         create_version(
             page,
@@ -129,7 +129,7 @@ def test_uncited_source_is_deleted_with_its_proposals_unless_a_wiki_job_is_runni
     compaction_draft = compaction._replace_pending_proposal(
         page,
         current_version(page),
-        after_body_md="## 개요\n다시 쓴 문장[1]",
+        after_body_md="## 개요\n다시 쓴 문장[^1]",
         sentences=[],
         citations=[{"sentence_id": "s1", "source_chunk_id": str(chunk_id), "quote_text": "인용문"}],
         metadata={},
@@ -542,7 +542,7 @@ def test_purge_keeps_a_source_cited_by_another_pages_past_version(api):
 def test_hidden_orphans_get_no_new_links_and_are_left_out_of_the_vault(api):
     delete_source(SEARCH_DOC)
     chunk = _prose_chunk(NOTES_DOC)
-    body = "## 개요\nBM25와 임베딩을 함께 쓴다.[1]"
+    body = "## 개요\nBM25와 임베딩을 함께 쓴다.[^1]"
     draft = CompileOutput(
         title="새 문서",
         slug="new-doc",

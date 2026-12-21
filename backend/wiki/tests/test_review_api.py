@@ -199,7 +199,7 @@ def test_briefing_summarizes_latest_succeeded_dreaming(api):
 
 def test_accepting_delete_does_not_revive_a_duplicate_marker(api):
     v1 = _v1()
-    body = v1.body_md + "\n\n## 덧붙임\n같은 번호를 다시 쓴 문장이다.[1]"
+    body = v1.body_md + "\n\n## 덧붙임\n같은 번호를 다시 쓴 문장이다.[^1]"
     api.put(
         f"/api/wiki/pages/{CHUNKING_ID}/", {"base_version_no": 1, "body_md": body}, format="json"
     )

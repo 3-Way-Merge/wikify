@@ -7,7 +7,7 @@ from wiki.sentences import mask_code
 LINK = re.compile(r"\[\[([a-z0-9]+(?:-[a-z0-9]+)*)(?:\|([^\[\]|\n]+))?\]\]")
 HEADING = re.compile(r"^#{1,6}\s.*$", re.M)
 # 마크다운 링크·이미지, URL, 출처 마커 안에 링크를 넣으면 그 표기가 깨진다
-UNLINKABLE = re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)|https?://\S+|\[\d+\]")
+UNLINKABLE = re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)|https?://\S+|\[\^\d+\]")
 ALIAS = re.compile(r"^(.+?)\s*\(.+\)$")
 
 
@@ -34,7 +34,7 @@ def _word_char(ch: str) -> bool:
 def _find(body: str, masked: str, term: str) -> int:
     """링크로 바꿀 첫 등장 위치. 없으면 -1.
 
-    링크 바로 뒤의 [n]은 마커로 읽히지 않으므로 "[" 앞의 등장은 건너뛰고,
+    링크 바로 뒤의 [^n]은 마커로 읽히지 않으므로 "[" 앞의 등장은 건너뛰고,
     영문 제목이 더 긴 영단어의 일부인 경우(JavaScript 안의 Java)도 건너뛴다.
     """
     found = masked.find(term)

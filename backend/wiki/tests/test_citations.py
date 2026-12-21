@@ -27,7 +27,7 @@ def _page(quote, chunk_id):
             "title": "RAG",
             "slug": "rag",
             "change_summary": "생성",
-            "body_md": "## 개요\n권장 청크 크기는 500토큰이다.[1]",
+            "body_md": "## 개요\n권장 청크 크기는 500토큰이다.[^1]",
             "sentences": [
                 {
                     "sentence_id": "s1",
@@ -73,9 +73,9 @@ def test_verify_page_rejects_forged_quote_and_unknown_chunk():
 def test_verify_page_rejects_marker_without_sentence():
     chunk_id = str(uuid.uuid4())
     page = _page("권장 청크 크기는 500토큰이다.", chunk_id)
-    page.body_md += " 추가 문장.[2]"
+    page.body_md += " 추가 문장.[^2]"
 
-    assert verify_page(page, {chunk_id: CHUNK}) == ["본문 마커 [2]에 해당하는 문장 s2이 없습니다."]
+    assert verify_page(page, {chunk_id: CHUNK}) == ["본문 마커 [^2]에 해당하는 문장 s2이 없습니다."]
 
 
 def test_page_without_any_marker_or_with_uncited_line_is_rejected():
@@ -85,7 +85,7 @@ def test_page_without_any_marker_or_with_uncited_line_is_rejected():
     uncited = _page("권장 청크 크기는 500토큰이다.", chunk_id)
     uncited.body_md += "\n출처 없이 덧붙인 문장이다."
 
-    assert any("출처 마커 [n]이 없습니다" in e for e in verify_page(empty, {chunk_id: CHUNK}))
+    assert any("출처 마커 [^n]이 없습니다" in e for e in verify_page(empty, {chunk_id: CHUNK}))
     assert any("마커로 끝나지 않는 줄" in e for e in verify_page(uncited, {chunk_id: CHUNK}))
 
 
@@ -163,7 +163,7 @@ def test_short_chunk_allows_only_exact_full_match_with_alnum():
 
 
 def test_uncited_lines_skips_table_header_but_flags_data_row_and_hr_prose():
-    table = "## 비교\n| 항목 | 값 |\n| --- | --- |\n| 청크 | 500토큰 |[1]"
+    table = "## 비교\n| 항목 | 값 |\n| --- | --- |\n| 청크 | 500토큰 |[^1]"
     assert uncited_lines(table) == []
 
     uncited_row = "## 비교\n| 항목 | 값 |\n| --- | --- |\n| 청크 | 500토큰 |"
@@ -181,7 +181,7 @@ def test_verify_page_merges_adjacent_markers_and_validates_merged_citations():
             "title": "RAG",
             "slug": "rag",
             "change_summary": "생성",
-            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1][2]",
+            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[^1][^2]",
             "sentences": [
                 {
                     "sentence_id": "s1",
@@ -202,7 +202,7 @@ def test_verify_page_merges_adjacent_markers_and_validates_merged_citations():
     )
 
     assert verify_page(page, {cid1: CHUNK, cid2: chunk2}) == []
-    assert page.body_md == "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1]"
+    assert page.body_md == "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[^1]"
     assert [s.sentence_id for s in page.sentences] == ["s1"]
     assert len(page.sentences[0].citations) == 2
 
@@ -212,7 +212,7 @@ def test_verify_page_merges_adjacent_markers_and_validates_merged_citations():
             "title": "RAG",
             "slug": "rag",
             "change_summary": "생성",
-            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1][2]",
+            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[^1][^2]",
             "sentences": [
                 {
                     "sentence_id": "s1",
@@ -234,11 +234,11 @@ def test_verify_page_merges_adjacent_markers_and_validates_merged_citations():
     errors = verify_page(forged, {cid1: CHUNK, cid2: chunk2})
     assert any("본문과 다릅니다" in e for e in errors)
 
-    # 참조 링크 `[t][1]`은 건드리지 않는다
+    # 참조 링크 `[t][^1]`은 건드리지 않는다
     ref = _page("권장 청크 크기는 500토큰이다.", cid1)
-    ref.body_md = "## 개요\n참조 [t][1] 문장이다.[1]"
+    ref.body_md = "## 개요\n참조 [t][^1] 문장이다.[^1]"
     assert verify_page(ref, {cid1: CHUNK}) == []
-    assert "[t][1]" in ref.body_md
+    assert "[t][^1]" in ref.body_md
 
 
 def test_summarize_errors_classifies_rules_without_echoing_text():

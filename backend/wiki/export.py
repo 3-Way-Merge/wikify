@@ -89,7 +89,7 @@ def markdown(version, files):
             plain.extend([doc.title, location, c.quote_text])
             lines.extend(
                 [
-                    f"### [{number}] {_text(doc.title)} · v{source.version_no} · {_text(location)}"
+                    f"### [^{number}] {_text(doc.title)} · v{source.version_no} · {_text(location)}"
                     + _safe_url(doc.original_url),
                     "",
                     "> " + _text(c.quote_text),

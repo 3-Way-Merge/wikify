@@ -12,7 +12,7 @@ const TABLE_ROW = /^[ \t]*\|.*$/gm;
 const escapeTableLinks = (body) =>
   body.replace(TABLE_ROW, (row) => row.replace(WIKI_LINKS, (link) => link.replace("|", "\\|")));
 // backend/wiki/sentences.py의 MARKER와 같은 규칙. 앞 글자([ ] \)는 규칙 안에서 따로 본다
-const MARKER = /^\[(\d+)\](?![(\]:])/;
+const MARKER = /^\[\^(\d+)\](?![(\]:])/;
 
 md.inline.ruler.before("link", "wiki_ref", (state, silent) => {
   if (state.src[state.pos] !== "[") return false;

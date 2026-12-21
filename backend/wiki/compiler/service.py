@@ -225,7 +225,7 @@ def check_pages(
 def _final_bodies(passed: dict[str, CompileOutput], codes: dict) -> dict[str, str]:
     """내부 링크를 넣은 최종 본문. 링크를 풀면서 출처 마커가 바뀐 문서는 실패로 뺀다.
 
-    예: 없는 slug 링크 `[[[ghost|7]]]`를 표시제목으로 풀면 검증하지 않은 마커 `[7]`이 생긴다.
+    예: 없는 slug 링크 `[[[ghost|^7]]]`를 표시제목으로 풀면 검증하지 않은 마커 `[^7]`이 생긴다.
     """
     keep = dict(passed)
     # 원문 삭제로 비운 문서에는 새 링크를 걸지 않는다(목록에 없어 열 수 없다)

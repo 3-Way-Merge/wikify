@@ -61,11 +61,11 @@ const cardErrors = reactive({});
 // source_chunk_id → GET /chunks/{id}/ 응답. 요청 중이거나 실패하면 null
 const chunks = reactive({});
 
-// [[slug|제목]]은 제목만 남기고 [n] 출처 마커는 지운다. 결과는 {{ }}로만 넣어 이스케이프된다
+// [[slug|제목]]은 제목만 남기고 [^n] 출처 마커는 지운다. 결과는 {{ }}로만 넣어 이스케이프된다
 const plain = (text) =>
   (text || "")
     .replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1")
-    .replace(/\s*\[\d+\]/g, "")
+    .replace(/\s*\[\^\d+\]/g, "")
     .trim();
 const httpUrl = (url) => (/^https?:\/\//i.test(url || "") ? url : null);
 const opOf = (p) => p.candidate_json.op || "replace";

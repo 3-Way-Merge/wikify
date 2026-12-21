@@ -165,7 +165,7 @@ def test_put_keeps_citations_and_marks_changed_sentence(
 
 def test_put_with_removed_marker_drops_sentence_and_citations(api):
     body = _rag_body().replace(
-        " 덕분에 모델이 학습하지 않은 최신 정보나 사내 문서도 답변에 담을 수 있다.[2]", ""
+        " 덕분에 모델이 학습하지 않은 최신 정보나 사내 문서도 답변에 담을 수 있다.[^2]", ""
     )
 
     api.put(f"/api/wiki/pages/{RAG_ID}/", {"base_version_no": 1, "body_md": body}, format="json")
