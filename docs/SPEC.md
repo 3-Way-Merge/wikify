@@ -35,8 +35,8 @@
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순). 삭제해 숨긴 원문(`archived_at`)은 싣지 않음 | 동기 |
 | 수집 | `DELETE /api/sources/{source_document_id}/` | 원문 삭제(§4.4). 미인용 원문은 행 삭제(`result: "deleted"`), 인용된 원문은 숨김(`result: "archived"`). 현재 위키가 인용 중이면 재구성 제안 Job의 `job_id`·`job_type`·`status`를 함께 반환. 위키 작업(`compile`·`dreaming`·`compact` Job) 중에는 `409 JOB_IN_PROGRESS` | 동기 / `202` |
-| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 숨긴 원문은 탐색 후 목록에서 제외. 30초, 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행 포함(링크된 DB 뷰·미공유 DB 제외), DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
-| 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1개 이상, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`·`child_database` 행(속성 표는 부모 페이지 본문·청크로 포함하고 본문·하위 페이지가 있는 행은 별도 원문으로 수집, 속성만 있는 단순 행·링크된 DB 뷰·외부 링크 제외)을 수집 (루트 깊이 0부터 3까지, 개수 상한 없음) | `202` |
+| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 숨긴 원문은 탐색 후 목록에서 제외. 60초, 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행 포함(링크된 DB 뷰·미공유 DB 제외), DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
+| 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1개 이상, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`·`child_database` 행(속성 표는 부모 페이지 본문·청크로 포함하고 본문·하위 페이지가 있는 행은 별도 원문으로 수집, 속성만 있는 단순 행·링크된 DB 뷰·외부 링크 제외)을 수집 (루트 깊이 0부터 3까지, 개수 상한 없음). 요청 속도 제한은 §4.5 | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |
@@ -44,7 +44,8 @@
 | 작업 | `GET /api/jobs/active/` | sidecar 재시작 전 대기·실행 작업 존재 여부 active | 동기 |
 | 작업 | `GET /api/jobs/{job_id}/` | 비동기 Job 상태·요약·오류 조회 | 동기 |
 | 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증하고 삭제·숨김 문서가 있으면 400으로 거부. 검증 후 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
-| 스키마 | `GET·POST /api/schemas/` | 정리 규칙(`RulesJson`) 목록 및 새 revision 생성 | 동기 |
+| 스키마 | `GET·POST /api/schemas/` | 정리 규칙(`RulesJson`) 목록 및 새 revision 생성. 목록은 이름별 최신 revision만 반환(`count` 포함) | 동기 |
+| 스키마 | `PUT /api/schemas/{schema_id}/` | rules_json만 받아 대상 행과 같은 name·mode로 revision+1 새 행 생성(본문의 name·mode는 무시). 기존 행과 `WikiVersion.schema_id`는 바뀌지 않음. 200 새 행, 잘못된 rules_json 400, 없는 id 404 | 동기 |
 | 재색인 | `POST /api/wiki/reindex/` | reindex Job, 결과 reindexed와 failed. failed가 비어야 완료 | `202` |
 | 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일. 선택 필드 source_version_ids가 있으면 실행 시 최신 버전 집합 불일치로 Job 실패 | `202` |
 | Dreaming | `POST /api/wiki/dreaming/run/` | 미처리 원문 증분 갱신·제안 생성 (+ `/api/internal/dreaming/run/` 내부 토큰 호환) | `202` |
@@ -93,12 +94,13 @@
 1. 서술 줄(제목·빈 줄·코드블록·표 구분선 제외)은 모두 `[n]` 마커로 끝나야 하며, `sentences_json`의 `s{n}`과 1:1 일치해야 합니다.
 2. `source_chunk_id`는 이번 입력 원문 청크에 실존해야 하고, `quote_text`는 공백·마크다운 강조(`**`, `` ` ``)·따옴표·Unicode NFC 정규화 후 청크 본문의 10자 이상 부분문자열이어야 합니다. 통과 시 실제 원문 슬라이스로 치환해 저장합니다.
 3. 검증 실패한 문서만 오류 사유를 담아 **1회 수리 재프롬프트**합니다. 통과한 문서만 행 잠금(PG `select_for_update()`, SQLite는 `BEGIN IMMEDIATE` DB 쓰기 잠금) + 호출 전 버전 스냅샷 대조 후 저장하며, 통과 문서가 0건이면 `422 CITATION_VERIFICATION_FAILED`로 반영을 막습니다.
+4. **스키마 조정 필드**: `RulesJson`(`wiki/schema/rules.py`)은 필수 키 외에 선택 필드 3개를 받습니다. `summary_depth`(`concise`·`balanced`·`detailed`, 기본 `balanced`), `section_mode`(`fixed`·`auto_keywords`, 기본 `fixed`), `focus_keywords`(문자열 목록, 기본 `[]`, 앞뒤 공백 제거·빈 값 제거·순서 유지 중복 제거 후 20개를 넘으면 400). 키가 없는 기존 행은 기본값으로 통과하고, 컴파일·Compaction 프롬프트에는 빠진 키를 기본값으로 채워 보냅니다. `fixed`는 `sections`를 순서대로 H2 소제목으로 쓰고, `auto_keywords`는 원문과 `focus_keywords`의 핵심 키워드로 H2 목차를 만들며 `sections`는 참고만 합니다. `focus_keywords`는 우선 개념·소제목으로 다룹니다. `summary_depth`는 분량만 바꿉니다(`concise` 핵심 사실만, `balanced` 핵심과 주요 근거 균형, `detailed` 세부 수치·조건·예시 보존). 어떤 요약 강도에서도 1~3의 출처 검증은 완화하지 않습니다.
 
 ### 4.2 Dreaming & Compaction (`wiki/services.py` · `wiki/compaction.py` · `wiki/proposals.py`)
 1. **증분 원문 선택**: 이미 위키에 인용되었거나 Proposal을 만들었거나 성공한 Dreaming 요약에 포함된 `SourceVersion`은 건너뜁니다(`local_file`은 명시적 컴파일 전용이라 제외). v2 원문이 들어오면 이전 버전에 있던 동일 문단 청크는 대조에서 제외합니다.
 2. **후보 문맥 제한**: 후보 위키 3건은 중복 없는 `s{n}: 문장` 형식으로 전달하고, `WIKI_DREAMING_MAX_CANDIDATE_CHARS`(기본 2,000자)를 넘으면 목차와 매칭된 섹션만 전송합니다.
 3. **결정론적 분기**: `user_edited=False`이면서 `op == "add"`인 변경만 새 `WikiVersion`으로 자동 반영합니다. `user_edited=True`, `op == "replace"`(`conflict`), `op == "delete"`는 모두 `Proposal(status="pending")`으로 생성합니다.
-4. **Compaction**: 누적 패치(`>= WIKI_COMPACTION_VERSION_THRESHOLD`, 기본 5회) 또는 길이(`>= WIKI_COMPACTION_CHAR_THRESHOLD`, 기본 4,000자) 도달 시 연결된 `WikiCitation` 청크만으로 문서 전체를 재구성해 `Proposal(reason="compaction", op="compact")`로 생성합니다. 자동 덮어쓰기는 금지되며 수락 시 `base_version_id != current.id`이면 `409`를 반환합니다.
+4. **Compaction**: 누적 패치(`>= WIKI_COMPACTION_VERSION_THRESHOLD`, 기본 5회) 또는 길이(`>= WIKI_COMPACTION_CHAR_THRESHOLD`, 기본 4,000자) 도달 시 연결된 `WikiCitation` 청크만으로 문서 전체를 재구성해 `Proposal(reason="compaction", op="compact")`로 생성합니다. 자동 덮어쓰기는 금지되며 수락 시 `base_version_id != current.id`이면 `409`를 반환합니다. `schema_id`를 주지 않으면(수동 실행·자동 실행·원문 삭제 재구성 모두) 현재 버전 스키마와 같은 이름의 최신 revision을 씁니다.
 5. **타입 안전 스키마**: `Proposal.candidate_json`은 `wiki/proposals.py`의 `SentencePatchCandidate | CompactionCandidate` Pydantic discriminated union으로 검증·역직렬화합니다.
 
 ### 4.3 RAG 챗봇 보류 관문 (`search_rag/chatbot.py`)
@@ -114,3 +116,6 @@
 4. **제안 수락 후 최종 반영**: 재구성 제안은 자동 반영하지 않습니다(§4.2-4, `user_edited` 보호 포함). 위키 본문과 검색 색인은 사용자가 제안을 수락해 새 `WikiVersion`이 생길 때 함께 바뀌며, 그 전까지 현재 위키와 검색 결과에는 숨긴 원문에서 나온 문장이 남습니다.
 5. **숨김 원문 가드**: 원문 목록, 컴파일 입력(`load_sources`, 요청 검증은 `400 INVALID`), Dreaming 대상 선정, Compaction 입력(`linked_source_chunks`), 원문 드릴다운에서 뺍니다. 숨긴 원문을 인용한 버전으로의 롤백은 `409 SOURCE_ARCHIVED`입니다.
 6. **재수집**: 숨긴 원문은 되살리지 않습니다(복원 기능 없음). Notion은 그 페이지를 저장하지 않되 하위 페이지 탐색은 계속하고, 선택 수집에서는 `skipped_page_ids`에 포함합니다. 재귀 수집에서 하위가 없는 루트면 Job이 `SOURCE_ARCHIVED`로 실패합니다. 로컬 폴더는 `excluded`(`reason: "archived"`)로 세고, 단건 업로드는 `409 SOURCE_ARCHIVED`입니다. 행을 지운 미인용 원문은 기록이 남지 않아 다시 수집하면 새 원문으로 들어옵니다.
+
+### 4.5 Notion 요청 속도 제한 (`collector/`)
+Notion API 요청(GET·POST 모두)은 프로세스 공용 리미터로 최소 0.38초 간격(약 초당 2.6회)으로 보냅니다. `429`는 `Retry-After`(+0.5초, 헤더가 없거나 해석할 수 없으면 2→4→8초)만큼 기다려 최대 3회 다시 시도하고, 기다릴 시간이 남은 데드라인을 넘으면 기다리지 않고 바로 `NotionUpstreamError`로 끝냅니다. 한도는 프로세스 전체가 함께 쓰므로, 받은 대기 시간만큼 다른 Notion 요청도 함께 미룹니다(포기한 요청 포함). 데드라인은 미리보기 60초, 페이지 블록 수집 90초, 수집 Job 안 하위 페이지 preflight 30초입니다.
