@@ -6,7 +6,7 @@ import uuid
 import pytest
 
 from wiki.compiler.output import CompileOutput
-from wiki.validator.citations import match_quote, verify_page
+from wiki.validator.citations import match_quote, summarize_errors, uncited_lines, verify_page
 
 SEEDS = pathlib.Path(__file__).resolve().parents[2] / "seeds"
 CHUNK = "RAG는 외부 문서에서 관련 내용을 찾는다. 권장 청크 크기는 500토큰이다."
@@ -95,3 +95,157 @@ def test_quote_in_nfd_text_matches_after_nfc_normalization():
     span = match_quote("권장 청크 크기는 500토큰이다.", body)
 
     assert span == "권장 청크 크기는 500토큰이다."
+
+
+@pytest.mark.parametrize(
+    ("body", "quote", "expected"),
+    [
+        (
+            "자세한 내용은 [공식 문서 안내](https://example.com)를 참고하세요.",
+            "내용은 공식 문서 안내를 참고하세요.",
+            "내용은 [공식 문서 안내](https://example.com)를 참고하세요.",
+        ),
+        (
+            "자세한 내용은 [공식 문서 안내](https://example.com)를 참고하세요.",
+            "자세한 내용은 공식 문서",
+            "자세한 내용은 [공식 문서 안내](https://example.com)",
+        ),
+        (
+            "자세한 내용은 [공식 문서 안내](https://example.com)를 참고하세요.",
+            "문서 안내를 참고하세요.",
+            "[공식 문서 안내](https://example.com)를 참고하세요.",
+        ),
+        (
+            "참고: [아주 긴 공식 문서 안내 링크](https://example.com).",
+            "아주 긴 공식 문서 안내 링크",
+            "아주 긴 공식 문서 안내 링크",
+        ),
+    ],
+)
+def test_quote_matches_markdown_links_and_stays_idempotent(body, quote, expected):
+    span = match_quote(quote, body)
+
+    assert span == expected
+    assert span in body
+    assert match_quote(span, body) == span
+
+
+def test_quote_strips_italic_and_strike_but_keeps_math_asterisk():
+    body = "핵심은 *정확도*와 ~~오류~~ 줄이기이며 비용은 2 * 3 이상이다."
+
+    assert (
+        match_quote("핵심은 정확도와 오류 줄이기이며", body)
+        == "핵심은 *정확도*와 ~~오류~~ 줄이기이며"
+    )
+    assert match_quote("비용은 2 * 3 이상이다.", body) == "비용은 2 * 3 이상이다."
+    assert match_quote("비용은 2 3 이상이다.", body) is None
+
+
+def test_short_chunk_allows_only_exact_full_match_with_alnum():
+    assert match_quote("짧은 메모", "짧은 메모") == "짧은 메모"
+    assert match_quote("짧은", "짧은 메모") is None
+    assert match_quote("---", "---") is None
+    assert match_quote("500토큰이다.", CHUNK) is None
+
+
+def test_uncited_lines_skips_table_header_but_flags_data_row_and_hr_prose():
+    table = "## 비교\n| 항목 | 값 |\n| --- | --- |\n| 청크 | 500토큰 |[1]"
+    assert uncited_lines(table) == []
+
+    uncited_row = "## 비교\n| 항목 | 값 |\n| --- | --- |\n| 청크 | 500토큰 |"
+    assert uncited_lines(uncited_row) == ["| 청크 | 500토큰 |"]
+
+    prose_above_hr = "## 개요\n출처 없는 문장이다.\n---"
+    assert uncited_lines(prose_above_hr) == ["출처 없는 문장이다."]
+
+
+def test_verify_page_merges_adjacent_markers_and_validates_merged_citations():
+    cid1, cid2 = str(uuid.uuid4()), str(uuid.uuid4())
+    chunk2 = "하이브리드 검색은 키워드와 벡터를 결합한다."
+    page = CompileOutput.model_validate(
+        {
+            "title": "RAG",
+            "slug": "rag",
+            "change_summary": "생성",
+            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1][2]",
+            "sentences": [
+                {
+                    "sentence_id": "s1",
+                    "text": "권장 청크 크기는 500토큰이며 결합한다.",
+                    "citations": [
+                        {"source_chunk_id": cid1, "quote_text": "권장 청크 크기는 500토큰이다."}
+                    ],
+                },
+                {
+                    "sentence_id": "s2",
+                    "text": "결합한다.",
+                    "citations": [
+                        {"source_chunk_id": cid2, "quote_text": "키워드와 벡터를 결합한다."}
+                    ],
+                },
+            ],
+        }
+    )
+
+    assert verify_page(page, {cid1: CHUNK, cid2: chunk2}) == []
+    assert page.body_md == "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1]"
+    assert [s.sentence_id for s in page.sentences] == ["s1"]
+    assert len(page.sentences[0].citations) == 2
+
+    # 흡수된 두 번째 인용이 위조되면 여전히 거부된다
+    forged = CompileOutput.model_validate(
+        {
+            "title": "RAG",
+            "slug": "rag",
+            "change_summary": "생성",
+            "body_md": "## 개요\n권장 청크 크기는 500토큰이며 결합한다.[1][2]",
+            "sentences": [
+                {
+                    "sentence_id": "s1",
+                    "text": "권장 청크 크기는 500토큰이며 결합한다.",
+                    "citations": [
+                        {"source_chunk_id": cid1, "quote_text": "권장 청크 크기는 500토큰이다."}
+                    ],
+                },
+                {
+                    "sentence_id": "s2",
+                    "text": "결합한다.",
+                    "citations": [
+                        {"source_chunk_id": cid2, "quote_text": "원문에 없는 위조 문장입니다."}
+                    ],
+                },
+            ],
+        }
+    )
+    errors = verify_page(forged, {cid1: CHUNK, cid2: chunk2})
+    assert any("본문과 다릅니다" in e for e in errors)
+
+    # 참조 링크 `[t][1]`은 건드리지 않는다
+    ref = _page("권장 청크 크기는 500토큰이다.", cid1)
+    ref.body_md = "## 개요\n참조 [t][1] 문장이다.[1]"
+    assert verify_page(ref, {cid1: CHUNK}) == []
+    assert "[t][1]" in ref.body_md
+
+
+def test_summarize_errors_classifies_rules_without_echoing_text():
+    raw_secret = "비밀원문내용"
+    summary = summarize_errors(
+        [
+            "s1: quote_text가 청크 c1 본문과 다릅니다.",
+            "s2: 입력 원문에 없는 source_chunk_id c99",
+            f"출처 마커로 끝나지 않는 줄이 있습니다: {raw_secret}",
+            f"사용자가 고친 문장을 글자 그대로 남기지 않았습니다: {raw_secret}",
+            "chunking: 후보 문서가 아닙니다.",
+            f"알 수 없는 오류: {raw_secret}",
+        ]
+    )
+
+    assert summary == {
+        "dropped_user_edit": 1,
+        "non_candidate_slug": 1,
+        "quote_mismatch": 1,
+        "schema_or_other": 1,
+        "uncited_line": 1,
+        "unknown_chunk": 1,
+    }
+    assert raw_secret not in str(summary)

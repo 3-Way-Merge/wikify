@@ -600,3 +600,126 @@ def test_user_edit_citing_an_edited_paragraph_stays_protected(demo, monkeypatch)
     after = Proposal.objects.get(wiki_page=page).candidate_json
     assert edited in after["after_body_md"]
     assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [edited]
+
+
+def test_dreaming_resolves_short_aliases_for_updates_and_new_pages(demo, monkeypatch, settings):
+    from wiki.compiler.output import LlmPage, LlmSentence
+
+    link_body = "자세한 내용은 [공식 문서](https://example.com)를 참고하세요."
+    text = f"# 링크 노트\n\n{link_body}\n\n짧은 메모"
+    document = SourceDocument.objects.create(
+        source_type="text", external_id="alias.md", title="링크 노트"
+    )
+    version = SourceVersion.objects.create(
+        document=document,
+        version_no=1,
+        content_hash=hashlib.sha256(text.encode()).hexdigest(),
+        body_md=text,
+    )
+    c1 = SourceChunk.objects.create(
+        source_version=version, locator="p1", body_text=link_body, ordinal=1
+    )
+    SourceChunk.objects.create(
+        source_version=version, locator="p2", body_text="짧은 메모", ordinal=2
+    )
+    settings.USE_MOCK_LLM = False
+    seen = {}
+
+    def search(query, top_k=5, mode="hybrid"):
+        return [{"wiki_page_id": PAGE_IDS["hybrid-search"]}]
+
+    def invoke(messages, schema):
+        seen["prompt"] = messages[1][1]
+        return LlmDreamingResult(
+            relevant=True,
+            updates=[
+                LlmDreamingUpdate(
+                    slug="hybrid-search",
+                    change_summary="링크 보강",
+                    ops=[
+                        LlmDreamingOp(
+                            op="add",
+                            sentence_id=None,
+                            section_title="개요",
+                            text="공식 문서를 참고한다.",
+                            citations=[
+                                LlmCitation(
+                                    source_chunk_id="c1",
+                                    quote_text="자세한 내용은 공식 문서를 참고하세요.",
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+            new_pages=[
+                LlmPage(
+                    title="짧은 노트",
+                    slug="short-note",
+                    change_summary="생성",
+                    body_md="## 개요\n짧은 메모다.[1]",
+                    sentences=[
+                        LlmSentence(
+                            sentence_id="s1",
+                            text="짧은 메모다.",
+                            citations=[LlmCitation(source_chunk_id="c2", quote_text="짧은 메모")],
+                        )
+                    ],
+                    category=None,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(contracts, "search_wiki", search)
+    monkeypatch.setattr(llm, "invoke_structured", invoke)
+
+    summary = run_dreaming()
+
+    assert "[chunk c1]" in seen["prompt"] and "[chunk c2]" in seen["prompt"]
+    assert str(c1.id) not in seen["prompt"]
+    assert summary["pages_updated"] == 1 and summary["pages_created"] == 1
+    assert WikiPage.objects.get(slug="short-note").current_version_no == 1
+
+
+def test_dreaming_repair_keeps_alias_and_logs_safe_rule_codes(demo, monkeypatch, settings, caplog):
+    conflict = _add_source("04-conflict-chunk-size.md")
+    secret_quote = "비밀원문청크인용은절대로로그에남으면안된다."
+    bad_op = LlmDreamingOp(
+        op="add",
+        sentence_id=None,
+        section_title="개요",
+        text="잘못된 인용 문장이다.",
+        citations=[LlmCitation(source_chunk_id="c1", quote_text=secret_quote)],
+    )
+    bad = LlmDreamingResult(
+        relevant=True,
+        updates=[
+            LlmDreamingUpdate(slug="chunking", change_summary="갱신", ops=[bad_op]),
+            LlmDreamingUpdate(slug="not-a-candidate", change_summary="오류", ops=[]),
+        ],
+        new_pages=[],
+    )
+    settings.USE_MOCK_LLM = False
+    repair_prompts = []
+
+    def search(query, top_k=5, mode="hybrid"):
+        return [{"wiki_page_id": PAGE_IDS["chunking"]}]
+
+    def invoke(messages, schema):
+        if len(messages) > 2:
+            repair_prompts.append(messages[-1][1])
+        return bad
+
+    monkeypatch.setattr(contracts, "search_wiki", search)
+    monkeypatch.setattr(llm, "invoke_structured", invoke)
+
+    with (
+        caplog.at_level("WARNING", logger="wiki.services"),
+        pytest.raises(CitationVerificationFailed),
+    ):
+        run_dreaming()
+
+    assert repair_prompts and '"source_chunk_id": "c1"' in repair_prompts[0]
+    assert "quote_mismatch" in caplog.text and "non_candidate_slug" in caplog.text
+    assert secret_quote not in caplog.text
+    assert str(conflict.id) in caplog.text

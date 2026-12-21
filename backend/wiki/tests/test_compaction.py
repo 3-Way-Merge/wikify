@@ -425,3 +425,55 @@ def test_dreaming_auto_triggers_compaction_proposal_when_threshold_reached(
     assert proposal.status == Proposal.Status.PENDING
     assert proposal.base_version.version_no == 2
     assert not needs_compaction(hybrid)
+
+
+def test_compact_resolves_short_chunk_alias_and_logs_safe_reasons(
+    demo, monkeypatch, settings, caplog
+):
+    settings.USE_MOCK_LLM = False
+    cited = _edit_hybrid_s3()
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    chunk_id = str(cited.source_chunk_id)
+    alias_page = LlmPage(
+        title=page.title,
+        slug=page.slug,
+        change_summary="별칭 재구성",
+        body_md=f"## 개념\n{EDITED}[1]",
+        sentences=[
+            LlmSentence(
+                sentence_id="s1",
+                text=EDITED,
+                citations=[LlmCitation(source_chunk_id="c1", quote_text=cited.quote_text)],
+            )
+        ],
+        category=None,
+    )
+    sources = linked_source_chunks(current_version(page))
+    chunks_flat = [c for _, chunks in sources for c in chunks]
+    alias_of = {str(c.id): f"c{i}" for i, c in enumerate(chunks_flat, 1)}
+    alias_page.sentences[0].citations[0].source_chunk_id = alias_of[chunk_id]
+    seen = {}
+
+    def invoke_alias(messages, schema):
+        seen["prompt"] = messages[1][1]
+        return LlmCompileResult(pages=[alias_page])
+
+    monkeypatch.setattr(llm, "invoke_structured", invoke_alias)
+    res = compact_page(HYBRID_ID)
+    assert "[chunk c1]" in seen["prompt"] and chunk_id not in seen["prompt"]
+    assert f'"source_chunk_id": "{alias_of[chunk_id]}"' in seen["prompt"]
+    assert res["proposal_id"] is not None
+
+    secret_quote = "비밀컴팩션인용문은절대로로그에남으면안된다."
+    forged_page = alias_page.model_copy(deep=True)
+    forged_page.sentences[0].citations[0].quote_text = secret_quote
+    monkeypatch.setattr(
+        llm, "invoke_structured", lambda m, s: LlmCompileResult(pages=[forged_page])
+    )
+    with (
+        caplog.at_level("WARNING", logger="wiki.compaction"),
+        pytest.raises(CitationVerificationFailed),
+    ):
+        compact_page(HYBRID_ID)
+    assert "quote_mismatch" in caplog.text
+    assert secret_quote not in caplog.text

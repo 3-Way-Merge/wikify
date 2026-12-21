@@ -33,7 +33,7 @@ from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
 from wiki.sentences import build_sentences
-from wiki.validator.citations import match_quote
+from wiki.validator.citations import match_quote, summarize_errors
 from wiki.versions import _reindex, citations_of, create_version, current_version
 
 logger = logging.getLogger(__name__)
@@ -242,10 +242,14 @@ def _validate_single(
     target_slug: str,
     chunk_texts: dict[str, str],
     protected: list[dict],
+    alias_to_id: dict[str, str] | None = None,
+    id_to_alias: dict[str, str] | None = None,
 ) -> tuple[CompileOutput | None, list[tuple[dict, list[str]]]]:
     """대상 문서 1개에 대해 구조·slug 일치·출처 무결성·사용자 수정 문장 보존을 코드로 검증한다."""
     passed: dict[str, CompileOutput] = {}
-    failed = check_pages(result, chunk_texts, passed)
+    failed = check_pages(
+        result, chunk_texts, passed, alias_to_id=alias_to_id, id_to_alias=id_to_alias
+    )
     if target_slug in passed:
         compiled = passed[target_slug]
         texts = {_plain(s["text"]) for s in build_sentences(compiled.body_md)}
@@ -290,25 +294,52 @@ def compact_page(
         )
     schema = WikiSchema.objects.get(pk=_resolve_schema_id(current, schema_id))
     rules = schema.rules_json
-    chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
+    chunks_flat = [c for _, chunks in sources for c in chunks]
+    chunk_texts = {str(c.id): c.body_text for c in chunks_flat}
+    id_to_alias, alias_to_id = prompt.chunk_aliases(chunks_flat)
     protected = _protected_sentences(current, sources)
     all_pages = list(WikiPage.objects.order_by("title", "id"))
-    messages = prompt.build_compaction_messages(rules, page, current, sources, all_pages, protected)
+    messages = prompt.build_compaction_messages(
+        rules, page, current, sources, all_pages, protected, id_to_alias=id_to_alias
+    )
 
     result = _generate(messages, page, current, sources, rules, protected)
-    compiled, repair_items = _validate_single(result, page.slug, chunk_texts, protected)
+    compiled, repair_items = _validate_single(
+        result, page.slug, chunk_texts, protected, alias_to_id=alias_to_id, id_to_alias=id_to_alias
+    )
     if compiled is None:
+        logger.info(
+            "Compaction verification failed on first pass, repairing slug=%s reasons=%s",
+            page.slug,
+            summarize_errors([e for _, errs in repair_items for e in errs]),
+        )
         repair = prompt.build_repair_messages(messages, repair_items, prompt.COMPACT_REPAIR)
         try:
             repaired = _generate(repair, page, current, sources, rules, protected, retry=False)
         except LlmOutputInvalid:
             repaired = LlmCompileResult(pages=[])
-        compiled, _ = _validate_single(repaired, page.slug, chunk_texts, protected)
+        compiled, repair_items = _validate_single(
+            repaired,
+            page.slug,
+            chunk_texts,
+            protected,
+            alias_to_id=alias_to_id,
+            id_to_alias=id_to_alias,
+        )
     if compiled is None:
+        logger.warning(
+            "Compaction verification failed slug=%s reasons=%s",
+            page.slug,
+            summarize_errors([e for _, errs in repair_items for e in errs]),
+        )
         raise CitationVerificationFailed()
 
     bodies = _final_bodies({page.slug: compiled}, {})
     if page.slug not in bodies:
+        logger.warning(
+            "Compaction post-link verification failed slug=%s reason=post_link_marker_broken",
+            page.slug,
+        )
         raise CitationVerificationFailed()
     final_body = bodies[page.slug]
     # 문장 번호는 새로 매겨지므로 사용자 수정 표시는 텍스트로 이어받는다
