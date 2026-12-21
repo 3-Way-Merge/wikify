@@ -9,7 +9,7 @@
 | `models.py` | `WikiSchema`, `WikiPage`, `WikiVersion`(불변), `WikiCitation`(불변), `Proposal`, `Job` |
 | `compiler/` | 스키마 기반 컴파일 서비스(`service.py`), 프롬프트(`prompt.py`), Pydantic 출력 모델(`output.py`), 내부 링크(`links.py`) |
 | `validator/citations.py` | 코드 기반 출처 4단 검증 (`[n]` 마커 누락·매핑·청크 실존·NFC 정규화 원문 구간 일치) |
-| `services.py` | 직접 편집 `409` 보호(`save_user_edit`) 및 Dreaming 증분 갱신(`run_dreaming`: `add` 자동 / `replace·delete·user_edited` Proposal 분기) |
+| `services.py` | 직접 편집 `409` 보호(`save_user_edit`) 및 Dreaming 증분 갱신(`run_dreaming`: `add`는 직접 편집 문서에도 자동 / `replace·delete`는 대상 문장의 `user_edited`에 따라 `user_edited`·`conflict`·`delete` Proposal). 원문 v2가 인용 문단을 고치거나 지운 문서는 실행 끝에 재구성 제안 |
 | `compaction.py` | 패치 누적·장문 문서 재구성(Compaction) 후 검증된 `Proposal(reason="compaction")` 생성. 원문 삭제 시 숨긴 원문을 뺀 재구성 제안(`recompact_without_archived_sources`)과 고아 문서 숨김·완전 삭제(`remove_orphan_pages`)도 여기서 처리 |
 | `proposals.py` | `Proposal.candidate_json` Pydantic v2 discriminated union (`SentencePatchCandidate` \| `CompactionCandidate`) |
 | `versions.py` | 위키 새 버전 단일 쓰기 경로(`create_version`), 행 잠금 + `transaction.on_commit` 검색 색인 갱신(`contracts.reindex_wiki_page`) |

@@ -597,3 +597,46 @@ Gemini 4 Neon medium의 첫 리뷰에서 기본 섹션 복원 버튼의 오류 1
 ### 11.6 임베딩 전환 후 재색인
 
 재색인 API 추가 검증 — 별도 demo DB에서 embedding_model=null인 색인을 준비하고 local Qwen3로 전환한 뒤 POST /api/wiki/reindex/를 호출했다. Job은 3.03초 만에 succeeded, reindexed=5, failed=[]였다. SQLite meta의 모델은 qwen3-embedding-0.6b-onnx-int8로 바뀌었고 5페이지의 14개 섹션 모두 768차원 설정의 임베딩이 있었다. 이 색인으로 eval_search를 재실행한 hybrid 결과는 Hit@3 8/8, Gate 7/8, Refusal 2/2, 평균 55.3ms다.
+
+## 12. M9 Dreaming 고도화: 원문 변경 추적 · 문장 단위 편집 보존 (2026-12-21 KST)
+
+브랜치 `feat/T33-dreaming-patch-and-source-track`, 코드 기준 `54d1a7d`. §5.2의 "직접 편집 문서 Proposal"(`add`도 `user_edited` 제안 4건)은 M9 전 동작이다. M9부터 `add`는 직접 편집 문서에도 자동 반영되고, 사용자가 고친 문장을 겨눈 교체·삭제만 `user_edited` 제안이 된다(SPEC §4.2-3).
+
+### 12.1 자동 검증
+
+- `ruff check .`는 All checks passed!, `ruff format --check .`는 150 files already formatted, `USE_MOCK_LLM=true SEARCH_BACKEND=db pytest -q -o addopts=''`(`DB=sqlite`)는 569 passed in 12.70s, `makemigrations --check --dry-run`은 No changes detected다. 새 DB 테이블·마이그레이션·패키지는 없다(`difflib`은 표준 라이브러리).
+- `npm run lint` 오류 0건, `npm run build` 성공(기존 500 kB 초과 청크 경고는 남음).
+
+### 12.2 회귀 테스트 (모의 LLM)
+
+| 완료 기준 | 테스트 | 확인한 것 |
+| --- | --- | --- |
+| v1→v2 문단 수정·삭제 시 인용 위키 누락 0건 | `test_source_v2_edit_and_delete_reach_every_citing_page` | 검색이 빈 결과여도 v1을 인용 중인 `rag`·`chunking`·`embedding`이 모두 후보. 인용 문단이 바뀐 `chunking`·`embedding`만 재구성 제안 2건, 제안 인용은 모두 v2 청크, 고친 문단은 `chunking`에만 들어가고 지운 문단은 어디에도 없음 |
+| 문단 삭제만 있는 v2 | `test_source_v2_that_only_deletes_a_paragraph_still_proposes_recompaction` | 새 문단이 없어 Dreaming LLM 0회, `embedding` 재구성 제안 1건 |
+| 처리 전 v2를 다듬기가 소비하지 않음 | `test_compaction_before_dreaming_does_not_consume_the_unprocessed_v2` | Dreaming 전 다듬기 제안은 v1 청크만 인용, 수락 뒤에도 v2가 Dreaming 대상 |
+| `user_edited` 문장 보존 + 같은 문서 `add` 자동 반영 | `test_user_edited_page_auto_applies_add_and_routes_patches_by_sentence` | 직접 편집 문서에 `add` 자동 반영(v3), 고친 문장·출처 그대로, 교체·삭제는 고친 문장이면 `user_edited`, 아니면 `conflict`·`delete` |
+| 누적 Compaction E2E | `test_user_edited_page_gets_add_then_compaction_that_keeps_edits_e2e` | 직접 편집 → Dreaming `add` → 임계값 재구성 제안 → API 수락까지 고친 문장·표시·출처 유지 |
+| 보존 코드 검증 | `test_compaction_dropping_user_edited_sentence_is_repaired_once_then_rejected` | 고친 문장을 뺀 결과는 1회 수리, 재실패 시 제안 0건 |
+| 고친 문단·링크 표기 | `test_user_edit_citing_an_edited_paragraph_stays_protected`, `test_user_edited_sentences_keep_flag_when_links_differ` | 인용 구간이 고친 판에 남으면 보존, 재구성이 제목에 `[[slug|제목]]`을 넣거나 문장이 링크로 끝나도 표시 유지 |
+| 출처 무결성 우선 | `test_user_edit_citing_a_deleted_paragraph_is_left_to_review` | 지운 문단을 인용한 사용자 문장은 보존 대상에서 빠지고 Diff로 넘어감 |
+
+`54d1a7d`의 회귀 테스트 3건(처리 전 v2, 고친 문단, 링크 표기)은 직전 커밋 코드에서 실패하고 수정 뒤 통과하는 것을 확인했다.
+
+### 12.3 실키 E2E (`USE_MOCK_LLM=false`, `gpt-6-sol`)
+
+임시 SQLite에 demo 시드를 넣고 검색 결과는 고정해 LLM 동작만 봤다. LLM 호출은 모두 5회였고 수리 재프롬프트는 없었다.
+
+- **A. 직접 편집 + `add` + 누적 Compaction** (`WIKI_COMPACTION_VERSION_THRESHOLD=2`): `hybrid-search` s3을 직접 고친 뒤(v2) 원문 03으로 Dreaming을 돌렸다. `add` 4문장이 자동 반영돼 v3(문장 7 → 11)이 됐고, 고친 문장은 `user_edited=true`로 남았다. 이어 생긴 Compaction 제안(기준 v3, 문장 12)에 고친 문장이 글자 그대로, `user_edited=true`로 들어 있었다. 호출은 Dreaming 1회(7.0 s)와 Compaction 1회(16.2 s)였다.
+- **B. 원문 v2 (7번 문단 `500토큰` → `300토큰`, 5번 문단 삭제)**: 검색이 빈 결과인 상태에서 `chunking`·`embedding` 재구성 제안이 생겼고, 두 제안의 인용은 모두 v2 청크였다. `chunking` 제안 본문에는 `300토큰`만 있고 `500토큰`은 없었다. Dreaming LLM은 `chunking`에 `conflict`(교체) 제안도 1건 냈다. 같은 변경을 다룬 제안이 두 건이 된 것이다. 한쪽을 수락하면 다른 쪽은 기준 버전이 달라 `409`가 된다. 호출은 Dreaming 1회와 Compaction 2회였다.
+
+### 12.4 독립 리뷰
+
+리뷰 3명(Dreaming·Compaction·불변식/문서 대조)이 차이를 읽었고, 지적마다 검증자 1명이 반박을 시도했다. 확인된 중요 결함 3건은 `54d1a7d`에서 고쳤다. 처리 전 v2로 인용을 옮기면 수락한 인용이 그 버전을 처리됨으로 만들어 Dreaming이 영영 건너뛰었다. 고친 문단을 인용한 사용자 문장이 보존에서 빠졌다. 링크 삽입으로 `user_edited` 표시가 사라졌다. 짧은 문단 유사도 오판, 모의 LLM의 `]]` 뒤 마커, 용어집 문구도 같이 고쳤다.
+
+### 12.5 남은 한계와 미확인
+
+- 원문 변경 재구성이 실패하면 경고 로그만 남고 Dreaming 요약에는 실패 문서가 없다. 해당 문서에서 다듬기를 다시 실행하면 같은 규칙으로 다시 만든다(SPEC §4.2-6).
+- 기존 동작: Dreaming이 자동으로 만드는 재구성(누적 임계값 · M9 원문 변경)은 그 문서가 이미 인용한 `local_file` 청크를 다시 LLM에 보낸다. 컴파일하지 않은 새 `local_file` 버전은 보내지 않는다. ADR 0004의 "명시적 컴파일로만 전송"과 어긋나는 부분이라 별도 결정이 필요하다.
+- 원문 변경 추적은 Dreaming이 고른 원문에서만 돈다. 그래서 `local_file` 원문과, Dreaming 전에 명시적 컴파일이 먼저 인용한 v2(이미 처리됨)는 이전 버전을 인용 중인 다른 문서에 재구성 제안을 만들지 않는다.
+- 이전 버전을 인용 중인 문서는 개수 제한 없이 후보가 되므로, 많이 인용된 원문의 v2는 후보 수만큼(후보당 최대 2,000자) Dreaming 입력이 커진다. 비용은 재지 않았다.
+- 미확인: PostgreSQL(`DB=postgres`), 실패한 원문과 같은 실행에서 도는 자동 재구성 경로(코드로만 확인), 실키 제안의 수락 단계, 실제 Notion 재수집으로 생긴 v2, ES·SQLite 검색 색인과 함께 돈 실제 후보 검색, 데스크톱 번들, 제안 검수 화면의 바뀐 문구 육안 확인, 여러 문서에서 실제 LLM이 보존 검증에 실패하는 비율.

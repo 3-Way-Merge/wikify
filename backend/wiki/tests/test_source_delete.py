@@ -188,9 +188,9 @@ def test_archiving_cited_source_hides_orphan_pages_and_recompacts_the_rest(
     recompiled = []
     real = compaction.mock.compaction_result
 
-    def spy(page, current, sources, rules):
+    def spy(page, current, sources, rules, protected):
         recompiled.append((page.slug, {str(document.id) for document, _ in sources}))
-        return real(page, current, sources, rules)
+        return real(page, current, sources, rules, protected)
 
     monkeypatch.setattr(compaction.mock, "compaction_result", spy)
 
