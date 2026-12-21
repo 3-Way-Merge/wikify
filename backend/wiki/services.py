@@ -161,11 +161,12 @@ def _stale_citing_pages(done: set[str], already: set[str]) -> dict[str, tuple[st
         for page_id, changed in _citing_pages(latest_done).items():
             if not changed or page_id in already or page_id in recovered:
                 continue
-            # 문서의 현재 버전에서 이미 만든 재구성 제안은 거절됐어도 다시 만들지 않는다
+            # 대기 중이거나, 문서의 현재 버전에서 이미 만든(거절 포함) 재구성 제안이 있으면 건너뛴다
             if Proposal.objects.filter(
+                Q(status=Proposal.Status.PENDING)
+                | Q(base_version__version_no=F("wiki_page__current_version_no")),
                 wiki_page_id=page_id,
                 reason=Proposal.Reason.COMPACTION,
-                base_version__version_no=F("wiki_page__current_version_no"),
             ).exists():
                 continue
             recovered[page_id] = (document.title, {str(latest_done.id)})
