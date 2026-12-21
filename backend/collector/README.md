@@ -45,7 +45,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 | 엔드포인트 | `views.LocalFolderListView`(`GET /api/sources/local-folders/`), `views.LocalFolderCollectView`(`POST /api/sources/local/`), `services.start_local_folder_collect` |
 | 설정 | `config/settings.py`의 `LOCAL_SOURCE_ROOTS`(`<폴더ID>=<컨테이너 안 절대 경로>`, 쉼표 구분, 비우면 꺼짐), `LOCAL_SOURCE_MAX_FILES=100`, `LOCAL_SOURCE_MAX_TOTAL_BYTES=20MiB`. 파일당 1MiB는 `ingest/extractors.MAX_TEXT_BYTES` |
 | 모델 | `SourceDocument.SourceType.LOCAL_FILE`(`migrations/0002_source_type_local_file.py`) |
-| Dreaming 연동 | `run_dreaming()`이 등록된 `LOCAL_SOURCE_ROOTS`를 기본 재스캔(`mtime_ns`·`size` 선필터)하고 `select_sources()`에 포함 |
+| Dreaming 연동 | `run_dreaming()`이 `LOCAL_SOURCE_ROOTS`에서 위키가 인용한(컴파일한) 문서의 파일만 재스캔(`mtime_ns`·`size` 선필터)하고, `select_sources()`도 그 문서만 포함 |
 | 화면 | `frontend/src/components/SourceAddForm.vue`의 "로컬 폴더" 탭, `CitationInspector.vue`의 메타 줄(유형·버전) |
 | 테스트 | `tests/test_local_folder_api.py`, `tests/test_local_folder_engine.py`, `wiki/tests/test_dreaming_local.py`, `wiki/tests/test_jobs.py`(Job 실행기의 결과 저장 실패·로그 경로 2개) |
 
