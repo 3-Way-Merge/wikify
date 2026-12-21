@@ -186,7 +186,7 @@ def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     """아직 처리하지 않은 원문 최신 버전 (`processed_source_versions`에 없는 것).
 
     `local_file` 문서는 동의 없이 외부 LLM으로 보내지 않도록 컴파일 여부와 상관없이 뺀다
-    (docs/SPEC.md §8.2).
+    (docs/SPEC.md §8.2). 삭제해 숨긴 문서(`archived_at`)도 뺀다.
     """
     done = processed_source_versions() if done is None else done
     # DISTINCT ON은 PostgreSQL 전용이라 SQLite·PG 공용 상관 서브쿼리로 문서별 최신 버전을 고른다
@@ -196,6 +196,7 @@ def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     latest = (
         SourceVersion.objects.select_related("document")
         .exclude(document__source_type="local_file")
+        .filter(document__archived_at__isnull=True)
         .filter(version_no=Subquery(newest.values("version_no")[:1]))
     )
     return sorted((v for v in latest if str(v.id) not in done), key=lambda v: v.created_at)

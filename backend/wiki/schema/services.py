@@ -12,7 +12,7 @@ from rest_framework.exceptions import ValidationError
 from collector.models import SourceChunk, SourceVersion
 from wiki import llm
 from wiki.errors import LlmOutputInvalid
-from wiki.jobs import start_job_once
+from wiki.jobs import SOURCE_LOCK, start_job_once
 from wiki.locks import advisory_xact_lock
 from wiki.models import Job, WikiSchema
 from wiki.schema.rules import Category, RecommendedTree, RulesJson
@@ -56,7 +56,9 @@ def _first_paragraph(version):
     return re.sub(r"https?://\S+", "", re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", text))[:500]
 
 
+@transaction.atomic
 def start_recommendation(collection_job_id, documents):
+    advisory_xact_lock(SOURCE_LOCK)
     collected = Job.objects.filter(
         pk=collection_job_id, job_type="collect", status="succeeded"
     ).first()
@@ -68,6 +70,12 @@ def start_recommendation(collection_job_id, documents):
         or set(paths) != {p["source_document_id"] for p in pages}
     ):
         raise ValidationError("선택 수집 결과와 문서가 일치하지 않습니다.")
+
+    # 수집 Job의 과거 결과에는 삭제한 문서도 남아 있다. 검증과 compile Job 등록은 한 트랜잭션이다.
+    if SourceVersion.objects.filter(
+        pk__in=[p["source_version_id"] for p in pages], document__archived_at__isnull=True
+    ).count() != len(pages):
+        raise ValidationError("삭제한 원문이 포함되어 있습니다. 다시 수집해 주세요.")
 
     def recommend():
         items = []

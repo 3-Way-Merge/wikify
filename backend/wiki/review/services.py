@@ -5,7 +5,11 @@ from collections import defaultdict
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
+from collector.exceptions import SourceArchivedError
+from collector.models import SourceChunk
 from wiki.errors import ProposalNotPending, VersionConflict
+from wiki.jobs import SOURCE_LOCK
+from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
 from wiki.sentences import (
@@ -31,8 +35,14 @@ def rollback(page_id, version_no: int) -> WikiPage:
     `user_edited`는 대상 버전이 사용자 작성이거나 사용자가 고친 문장을 가지면 true다.
     """
     with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
         page = get_object_or_404(WikiPage.objects.select_for_update(), pk=page_id)
         target = get_object_or_404(WikiVersion, wiki_page=page, version_no=version_no)
+        if WikiCitation.objects.filter(
+            wiki_version=target, source_chunk__source_version__document__archived_at__isnull=False
+        ).exists():
+            # 되돌리면 삭제한 원문의 문장과 인용이 현재 버전으로 돌아온다
+            raise SourceArchivedError("삭제한 원문을 인용한 버전으로는 되돌릴 수 없습니다.")
         page.user_edited = target.author_type == WikiVersion.AuthorType.USER or any(
             s.get("user_edited") for s in target.sentences_json
         )
@@ -54,6 +64,20 @@ def rollback(page_id, version_no: int) -> WikiPage:
     return page
 
 
+def reject_proposals_citing(chunk_ids: set[str], source_version_ids: set[str]) -> int:
+    """삭제하는 원문에서 나온 대기 제안을 거절로 닫는다. 수락되면 그 원문을 다시 인용하게 된다.
+
+    `candidate_json`에는 원문 FK가 없어, 대기 제안의 인용 청크와 출처 원문 버전을 읽어 가며 고른다.
+    """
+    stale = []
+    for proposal in Proposal.objects.select_for_update().filter(status=Proposal.Status.PENDING):
+        candidate = proposal.candidate_json
+        cited = {str(c["source_chunk_id"]) for c in candidate.get("citations") or []}
+        if cited & chunk_ids or candidate.get("source_version_id") in source_version_ids:
+            stale.append(proposal.pk)
+    return Proposal.objects.filter(pk__in=stale).update(status=Proposal.Status.REJECTED)
+
+
 def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
     """제안을 수락(새 버전 + 재색인)하거나 거절한다. 돌려주는 값은 (제안, 새 버전 번호).
 
@@ -61,6 +85,7 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
     같으면 수락한다. 그래야 한 문서의 제안 여러 건을 차례로 수락할 수 있다.
     """
     with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
         proposal = get_object_or_404(Proposal.objects.select_for_update(), pk=proposal_id)
         page = WikiPage.objects.select_for_update().get(pk=proposal.wiki_page_id)
         if proposal.status != Proposal.Status.PENDING:
@@ -69,6 +94,11 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
             proposal.status = Proposal.Status.REJECTED
             proposal.save(update_fields=["status"])
             return proposal, None
+        ids = {c["source_chunk_id"] for c in proposal.candidate_json.get("citations", [])}
+        if SourceChunk.objects.filter(
+            pk__in=ids, source_version__document__archived_at__isnull=True
+        ).count() != len(ids):
+            raise SourceArchivedError("삭제한 원문을 인용한 제안은 수락할 수 없습니다.")
         _accept(proposal, page)
         proposal.status = Proposal.Status.ACCEPTED
         proposal.save(update_fields=["status"])

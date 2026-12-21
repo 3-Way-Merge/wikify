@@ -31,6 +31,7 @@ SCHEMA = {
             "title": False,
             "original_url": True,
             "collected_at": False,
+            "archived_at": True,
         },
         "unique": [{"source_type", "external_id"}],
         "fk": {"topic_id": "topic"},

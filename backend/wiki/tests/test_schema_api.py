@@ -156,6 +156,16 @@ def test_recommend_once_and_only_selected_summary(settings, monkeypatch):
     with pytest.raises(ValidationError):
         schema_services.start_recommendation(job.pk, [])
 
+    documents = [{"source_document_id": doc.id, "path": ["상위", "시험"]}]
+    SourceDocument.objects.filter(pk=doc.pk).update(archived_at=datetime.now(UTC))
+    with pytest.raises(ValidationError, match="삭제한 원문"):
+        schema_services.start_recommendation(job.pk, documents)
+    ver.delete()
+    doc.delete()
+    with pytest.raises(ValidationError, match="삭제한 원문"):
+        schema_services.start_recommendation(job.pk, documents)
+    assert len(calls) == 1
+
 
 @pytest.mark.django_db
 def test_unconfirmed_recommendation_does_not_replace_dreaming_schema():

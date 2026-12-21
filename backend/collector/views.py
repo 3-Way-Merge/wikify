@@ -6,7 +6,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db.models import Max
 from drf_spectacular.utils import extend_schema, inline_serializer
-from rest_framework import generics, status
+from rest_framework import generics, serializers, status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -29,6 +29,7 @@ from collector.serializers import (
     UploadSourceRequestSerializer,
 )
 from collector.services import (
+    delete_source,
     preview_notion,
     start_local_folder_collect,
     start_notion_collect,
@@ -149,9 +150,42 @@ class SourceListView(generics.ListAPIView):
     """GET /api/sources/ — 수집된 원문 목록 (수집 순)."""
 
     serializer_class = SourceDocumentSerializer
-    queryset = SourceDocument.objects.annotate(
-        latest_version_no=Max("sourceversion__version_no")
-    ).order_by("collected_at", "id")
+    queryset = (
+        SourceDocument.objects.filter(archived_at__isnull=True)
+        .annotate(latest_version_no=Max("sourceversion__version_no"))
+        .order_by("collected_at", "id")
+    )
+
+
+class SourceDetailView(APIView):
+    """DELETE /api/sources/{source_document_id}/ — 원문 삭제.
+
+    미인용 원문은 행을 지우고(`deleted`), 인용된 원문은 숨긴다(`archived`). 현재 위키가 인용 중이면
+    남은 원문으로 다시 구성하는 제안 Job을 시작해 `202`와 `job_id`를 함께 돌려준다.
+    """
+
+    @extend_schema(
+        responses={
+            200: inline_serializer("SourceDeleteResponse", {"result": serializers.CharField()}),
+            202: inline_serializer(
+                "SourceArchiveAcceptedResponse",
+                {
+                    "result": serializers.CharField(),
+                    "job_id": serializers.CharField(),
+                    "job_type": serializers.CharField(),
+                    "status": serializers.CharField(),
+                },
+            ),
+        }
+    )
+    def delete(self, request: Request, source_document_id) -> Response:
+        result, job = delete_source(source_document_id)
+        if job is None:
+            return Response({"result": result})
+        return Response(
+            {"result": result, **JobAcceptedResponseSerializer(job).data},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
 
 class ChunkDetailView(generics.RetrieveAPIView):

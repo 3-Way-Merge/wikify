@@ -132,7 +132,7 @@ defineExpose({ busy });
   <fieldset class="form" :disabled="busy">
     <legend>가져온 문서 {{ rows.length }}개 정리하기</legend>
     <p v-if="summary.skipped">
-      권한이 없거나 본문이 없는 {{ summary.skipped }}개를 건너뛰었습니다.
+      숨긴 원문이거나 접근 권한 또는 본문이 없는 페이지 {{ summary.skipped }}개를 건너뛰었습니다.
     </p>
     <small
       >주제형을 선택하면 제목·첫 문단·페이지 경로를 한 번 전송합니다. 컴파일 시 선택한 문서 본문이

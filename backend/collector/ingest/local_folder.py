@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 
-from collector.exceptions import InvalidSourceInputError
+from collector.exceptions import InvalidSourceInputError, SourceArchivedError
 from collector.ingest.extractors import MAX_TEXT_BYTES, split_paragraphs_to_chunks
 from collector.ingest.normalization import compute_content_hash, normalize_newlines
 from collector.ingest.storage import save_source_version
@@ -142,6 +142,8 @@ def _import_file(
         source_type=SourceDocument.SourceType.LOCAL_FILE, external_id=external_id
     ).first()
     if existing is not None:
+        if existing.archived_at is not None:
+            return "excluded", "archived", None
         latest = SourceVersion.objects.filter(document=existing).order_by("-version_no").first()
         if latest is not None and latest.content_hash == content_hash:
             return "unchanged", None, None
@@ -165,6 +167,8 @@ def _import_file(
     )
     try:
         saved = save_source_version(draft)
+    except SourceArchivedError:
+        return "excluded", "archived", None
     except Exception as exc:
         logger.warning("Local folder file save failed (%s)", type(exc).__name__)
         return "failed", "save_error", None

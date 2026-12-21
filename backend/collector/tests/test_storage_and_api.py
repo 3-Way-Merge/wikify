@@ -195,9 +195,11 @@ def collect_tree(monkeypatch, settings, caplog):
         assert SENTINEL_TOKEN not in str(list(SourceVersion.objects.values("metadata_json")))
         assert job.status == Job.Status.SUCCEEDED
         summary = job.result_summary
-        assert summary["documents_collected"] == SourceDocument.objects.count()
+        # 삭제해 숨긴 원문은 다시 수집해도 결과에 싣지 않는다
+        visible = SourceDocument.objects.filter(archived_at__isnull=True)
+        assert summary["documents_collected"] == visible.count()
         assert sorted(summary["source_document_ids"]) == sorted(
-            str(pk) for pk in SourceDocument.objects.values_list("pk", flat=True)
+            str(pk) for pk in visible.values_list("pk", flat=True)
         )
         return summary["versions_created"], calls
 
@@ -317,6 +319,55 @@ def test_notion_limits_depth_and_visits_each_page_once(collect_tree):
     assert [p for p in calls if p.startswith("pages/")] == [
         f"pages/{page}" for page in (NOTION_UUID, a, b, c)
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_recollect_keeps_archived_page_hidden_but_walks_its_children(collect_tree):
+    child, leaf, quiet = (str(UUID(int=i)) for i in (1, 2, 3))
+    blocks = {
+        NOTION_UUID: [_paragraph("상위"), _child(child), _child(quiet)],
+        child: [_paragraph("하위"), _child(leaf)],
+        leaf: [_paragraph("손자")],
+        quiet: [_paragraph("바뀌지 않는 페이지")],
+    }
+    assert collect_tree(blocks)[0] == 4
+    hidden = SourceDocument.objects.get(external_id=UUID(child).hex)
+    # quiet은 Notion에서 바뀌지 않아도 결과에 다시 실리면 안 된다 (collect_tree가 확인)
+    SourceDocument.objects.filter(external_id__in=[UUID(child).hex, UUID(quiet).hex]).update(
+        archived_at=timezone.now()
+    )
+
+    blocks[child] = [_paragraph("하위 수정"), _child(leaf)]
+    blocks[leaf] = [_paragraph("손자 수정")]
+    edited = {child: "2024-01-02T00:00:00Z", leaf: "2024-01-02T00:00:00Z"}
+    created, calls = collect_tree(blocks, edited=edited)
+
+    assert created == 1
+    assert f"blocks/{leaf}/children" in calls
+    assert SourceVersion.objects.filter(document=hidden).count() == 1
+    assert SourceDocument.objects.get(pk=hidden.pk).archived_at is not None
+    assert SourceVersion.objects.get(version_no=2).document.external_id == UUID(leaf).hex
+
+
+@override_settings(ROOT_URLCONF=__name__, DEV_BYPASS_AUTH=True)
+@pytest.mark.django_db(transaction=True)
+def test_archived_source_cannot_be_uploaded_again():
+    client = APIClient()
+    payload = {"source_type": "text", "title": "RAG 메모", "text": "첫 문단\n\n둘째 문단"}
+    job = _wait_job(client.post("/api/sources/upload/", payload, format="json").json()["job_id"])
+    SourceDocument.objects.update(archived_at=timezone.now())
+
+    again = client.post("/api/sources/upload/", payload, format="json")
+
+    assert again.status_code == 409
+    assert again.json() == {
+        "error_code": "SOURCE_ARCHIVED",
+        "message": "삭제한 원문은 다시 수집할 수 없습니다.",
+        "detail": {},
+    }
+    assert SourceVersion.objects.count() == 1 and Job.objects.count() == 1
+    assert job.result_summary["source_document_ids"] == [str(SourceDocument.objects.get().pk)]
+    assert client.get("/api/sources/").json()["results"] == []
 
 
 @pytest.mark.django_db(transaction=True)
@@ -843,6 +894,18 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
     assert client.post(url + "preview/", body, format="json").json()["pages"][1][
         "already_collected"
     ]
+
+    SourceDocument.objects.update(archived_at=timezone.now())
+    visible = client.post(url + "preview/", body, format="json").json()["pages"]
+    assert [p["page_id"] for p in visible] == [NOTION_HEX_ID, UUID(int=2).hex]
+    calls.clear()
+    retry = _wait_job(
+        client.post(url, {**body, "selected_page_ids": [child]}, format="json").json()["job_id"]
+    )
+    assert retry.result_summary["skipped_page_ids"] == [UUID(child).hex]
+    assert retry.result_summary["pages"] == []
+    assert not any("/blocks/" in u for u in calls)
+    assert SourceVersion.objects.count() == 1
 
 
 @pytest.mark.django_db

@@ -9,6 +9,8 @@ from uuid import UUID
 
 import httpx
 from django.db import IntegrityError, transaction
+from django.db.models import F
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -18,6 +20,8 @@ from collector.exceptions import (
     InvalidSourceInputError,
     NotionPageAccessError,
     NotionUpstreamError,
+    SourceArchivedError,
+    SourceDeleteBlockedError,
 )
 from collector.ingest.extractors import (
     extract_pdf_source,
@@ -37,9 +41,12 @@ from collector.ingest.storage import (
     save_source_version,
 )
 from collector.ingest.types import NotionPageMeta, SaveSourceResult
-from collector.models import SourceDocument, SourceVersion, Topic
-from wiki.jobs import start_job, start_job_once
-from wiki.models import Job
+from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
+from wiki.compaction import recompact_without_archived_sources
+from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job, start_job, start_job_once
+from wiki.locks import advisory_xact_lock
+from wiki.models import Job, WikiCitation
+from wiki.review.services import reject_proposals_citing
 
 MAX_NOTION_PAGES = 50
 MAX_NOTION_PAGE_DEPTH = 3
@@ -58,6 +65,8 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
         SourceVersion.objects.filter(
             document__source_type=SourceDocument.SourceType.NOTION,
             document__external_id=page.external_id,
+            # 삭제한 원문은 결과에 싣지 않도록 저장 단계(SourceArchivedError)까지 보낸다
+            document__archived_at__isnull=True,
         )
         .select_related("document")
         .order_by("-version_no")
@@ -137,15 +146,16 @@ def preview_notion(*, notion_token: str, page_url: str):
                 )
                 if len(pages) == MAX_NOTION_PAGES:
                     break
-    existing = set(
+    existing = dict(
         SourceDocument.objects.filter(source_type="notion", external_id__in=seen).values_list(
-            "external_id", flat=True
+            "external_id", "archived_at"
         )
     )
-    for page in pages:
+    visible = [page for page in pages if existing.get(page["page_id"]) is None]
+    for page in visible:
         page["already_collected"] = page["page_id"] in existing
     remaining()
-    return {"pages": pages, "limit_reached": len(pages) == MAX_NOTION_PAGES}
+    return {"pages": visible, "limit_reached": len(pages) == MAX_NOTION_PAGES}
 
 
 def start_notion_collect(
@@ -163,10 +173,18 @@ def start_notion_collect(
 
     def _collect() -> dict[str, object]:
         recursive = selected_page_ids is None
-        queue = deque(
-            [(page_meta.external_id, 0)] if recursive else [(i, 0) for i in selected_page_ids]
-        )
+        queue = deque([(page_meta.external_id, 0)])
         skipped = []
+        if not recursive:
+            hidden = set(
+                SourceDocument.objects.filter(
+                    source_type="notion",
+                    external_id__in=selected_page_ids,
+                    archived_at__isnull=False,
+                ).values_list("external_id", flat=True)
+            )
+            skipped = [i for i in selected_page_ids if i in hidden]
+            queue = deque((i, 0) for i in selected_page_ids if i not in hidden)
         visited = {page_meta.external_id}
         results = []
         while queue:
@@ -205,7 +223,15 @@ def start_notion_collect(
                 and not meta.get("block_types", {}).get("synced_block")
                 and not meta.get("has_external_images")
             )
-            results.append(save_source_version(draft))
+            try:
+                results.append(save_source_version(draft))
+            except SourceArchivedError:
+                # 삭제한 페이지는 되살리지 않는다. 하위 페이지는 별도 원문이라 계속 탐색한다
+                if not recursive:
+                    skipped.append(page_id)
+                    continue
+                if depth == 0 and not child_ids:
+                    raise
 
             if recursive and depth < MAX_NOTION_PAGE_DEPTH:
                 for child_id in child_ids:
@@ -255,6 +281,12 @@ def start_upload_collect(
     else:
         raise InvalidSourceInputError("지원하지 않는 source_type입니다.")
 
+    if SourceDocument.objects.filter(
+        source_type=draft.source_type, external_id=draft.external_id, archived_at__isnull=False
+    ).exists():
+        # 중복 안내(409 DUPLICATE_SOURCE)가 숨긴 문서를 화면 목록에 되돌리지 않게 먼저 막는다
+        raise SourceArchivedError()
+
     duplicate = find_duplicate_document(
         draft.source_type,
         draft.external_id,
@@ -281,6 +313,56 @@ def start_local_folder_collect(*, folder_id: str) -> Job:
     folder = get_folder(folder_id)
     input_hash = compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)
     return start_job_once(Job.JobType.COLLECT, input_hash, lambda: collect_local_folder(folder))
+
+
+def delete_source(document_id) -> tuple[str, Job | None]:
+    """원문을 삭제한다. 돌려주는 값은 (`"deleted"` | `"archived"`, 재구성 Job 또는 None).
+
+    위키가 한 번도 인용하지 않은 원문은 행을 지운다. 인용된 원문은 과거 버전의 출처가 가리키고
+    있어(`WikiCitation` PROTECT) `archived_at`만 찍어 숨기고, 현재 버전이 인용하는 위키 문서가
+    있으면 남은 원문으로 다시 구성하는 제안 Job을 시작한다 (docs/SPEC.md §4.4).
+    """
+    with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
+        document = get_object_or_404(
+            SourceDocument.objects.select_for_update(), pk=document_id, archived_at__isnull=True
+        )
+        versions = SourceVersion.objects.filter(document=document)
+        chunks = SourceChunk.objects.filter(source_version__document=document)
+        citations = WikiCitation.objects.filter(source_chunk__source_version__document=document)
+        if has_active_job(WIKI_WRITE_JOB_TYPES):
+            # 실행 중인 작업은 시작할 때 읽은 청크로 인용을 쓴다. 그 사이에 지우면 저장이 실패하고,
+            # 숨기면 작업이 끝나며 숨긴 원문을 현재 버전에 다시 인용한다
+            raise SourceDeleteBlockedError()
+        reject_proposals_citing(
+            {str(pk) for pk in chunks.values_list("pk", flat=True)},
+            {str(pk) for pk in versions.values_list("pk", flat=True)},
+        )
+        if not citations.exists():
+            chunks.delete()
+            versions.delete()
+            document.delete()
+            return "deleted", None
+
+        document.archived_at = timezone.now()
+        document.save(update_fields=["archived_at"])
+        page_ids = sorted(
+            {
+                str(pk)
+                for pk in citations.filter(
+                    wiki_version__version_no=F("wiki_version__wiki_page__current_version_no")
+                ).values_list("wiki_version__wiki_page_id", flat=True)
+            }
+        )
+        if not page_ids:
+            return "archived", None
+        title = document.title
+        job = start_job(
+            Job.JobType.COMPACT,
+            compute_job_input_hash("source_delete", str(document.id)),
+            lambda: recompact_without_archived_sources(page_ids, title),
+        )
+        return "archived", job
 
 
 def create_topic(*, keyword: str, channel: str, exclude_rules: str | None = None) -> Topic:

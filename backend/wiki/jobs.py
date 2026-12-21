@@ -18,6 +18,11 @@ from wiki.models import Job
 
 logger = logging.getLogger(__name__)
 
+# 원문 청크를 읽어 위키 인용을 쓰는 작업. 실행 중에는 원문을 삭제하지 않는다
+WIKI_WRITE_JOB_TYPES = (Job.JobType.COMPILE, Job.JobType.DREAMING, Job.JobType.COMPACT)
+# PostgreSQL에서도 삭제 판정과 작업 등록·롤백·수락이 서로 앞지르지 않게 한다.
+SOURCE_LOCK = "wiki:source-delete"
+
 FAILURE_MESSAGE = "INTERNAL_ERROR: 작업 중 오류가 발생했습니다."
 
 _executor = ThreadPoolExecutor()
@@ -42,6 +47,8 @@ def start_job_once(job_type: str, input_hash: str, func: Callable[[], dict | Non
     Job 하나만 만든다. 버려진 활성 Job은 실패로 정리해 같은 입력을 다시 시작할 수 있게 한다.
     """
     with transaction.atomic():
+        if job_type in WIKI_WRITE_JOB_TYPES:
+            advisory_xact_lock(SOURCE_LOCK)
         advisory_xact_lock(f"job:{job_type}:{input_hash}")
         same = Job.objects.filter(job_type=job_type, input_hash=input_hash)
         now = timezone.now()
@@ -51,6 +58,19 @@ def start_job_once(job_type: str, input_hash: str, func: Callable[[], dict | Non
         ).update(status=Job.Status.FAILED, error_message=FAILURE_MESSAGE, finished_at=now)
         active = same.filter(status__in=[Job.Status.QUEUED, Job.Status.RUNNING]).first()
         return active or start_job(job_type, input_hash, func)
+
+
+def has_active_job(job_types) -> bool:
+    """대기·실행 중인 Job이 있는지. 버려진 Job(위 기준 시간 초과)은 세지 않는다."""
+    now = timezone.now()
+    return (
+        Job.objects.filter(job_type__in=job_types)
+        .filter(
+            Q(status=Job.Status.QUEUED, created_at__gte=now - QUEUED_ORPHAN_AFTER)
+            | Q(status=Job.Status.RUNNING, started_at__gte=now - RUNNING_ORPHAN_AFTER)
+        )
+        .exists()
+    )
 
 
 def _failure_message(exc: Exception) -> str:

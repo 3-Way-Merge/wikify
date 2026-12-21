@@ -177,6 +177,8 @@ def _drilldown(query: str, evidence: list[dict]) -> tuple[str, list[dict]]:
             WikiCitation.objects.filter(
                 wiki_version_id=hit["version_id"],
                 source_chunk_id__in=[c["source_chunk_id"] for c in hit["citations"]],
+                # 삭제해 숨긴 원문은 재구성 제안을 수락하기 전이라도 LLM에 보내지 않는다
+                source_chunk__source_version__document__archived_at__isnull=True,
             )
             .select_related("source_chunk__source_version__document")
             .order_by("id")
