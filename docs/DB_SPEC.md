@@ -8,7 +8,7 @@
 ## 공통 DB 규칙
 - **PK**: 전 테이블 `UUID`
 - **시간**: 전 테이블 `TIMESTAMPTZ` (UTC 저장/전송, 프론트엔드만 KST 변환)
-- **불변 테이블**: `source_version`, `wiki_version`, `wiki_citation`은 `UPDATE` 금지(변경 시 항상 새 `version_no` 추가)
+- **불변 테이블**: `source_version`, `wiki_version`, `wiki_citation`은 `UPDATE` 금지(변경 시 항상 새 `version_no` 추가). `wiki_version`·`wiki_citation` 행은 자동 경로(컴파일·Dreaming·Compaction)에서 지우지 않고, 사용자가 명시적으로 요청한 삭제(원문 완전 삭제, 전체 초기화)에서만 지웁니다(`AGENTS.md` §6.2)
 - **원문 삭제**: 어떤 `wiki_citation`도 가리키지 않는 원문만 `source_chunk` → `source_version` → `source_document` 순으로 행을 지웁니다. 인용된 원문은 `source_document.archived_at`으로 숨기고 버전·청크·인용 행은 그대로 둡니다(`docs/SPEC.md` §4.4).
 - **완전 삭제(유일한 이력 삭제)**: 원문 삭제에서 `orphans=purge`를 고르면 그 원문만 인용한 문서를 `proposal` → `wiki_citation` → `wiki_version` → `wiki_page` 순으로 지우고, 그 문서를 인용한 `chat_log`도 지웁니다. 그 뒤 이 원문과 지운 문서의 이력이 인용하던 숨긴 원문 중 가리키는 `wiki_citation`이 없는 원문은 원문 행과 그 원문을 인용한 `proposal`(상태 무관)도 지웁니다. SQLite는 완전 삭제 뒤 `VACUUM`과 `wal_checkpoint(TRUNCATE)`로 지운 행의 사본을 파일에서 없앱니다(`docs/SPEC.md` §4.4).
 - **쓰기 잠금**: PostgreSQL은 행 잠금(`select_for_update`)과 `pg_advisory_xact_lock`, SQLite는 모든 쓰기 트랜잭션을 `BEGIN IMMEDIATE`로 시작해 DB 쓰기 잠금으로 직렬화합니다(SQLite는 `select_for_update`를 무시하므로 이것이 `409` 동시 편집 보호와 Job 중복 방지를 맡습니다).
@@ -78,7 +78,7 @@
 | `user_edited` | `BOOLEAN` | NO | - | 기본 `false`, 직접 편집하면 `true`(문서 표시). Dreaming 보호는 `sentences_json`의 문장별 `user_edited`로 판단 |
 | `updated_at` | `TIMESTAMPTZ` | NO | - | 최근 갱신 시각 (UTC) |
 
-## 7. `wiki_version` *(불변 위키 버전 이력 · UPDATE·DELETE 금지)*
+## 7. `wiki_version` *(불변 위키 버전 이력 · UPDATE 금지 · 삭제는 사용자 요청만)*
 | 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | NO | PK | 위키 버전 식별자 |

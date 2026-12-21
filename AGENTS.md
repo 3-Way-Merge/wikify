@@ -39,7 +39,7 @@
 ## 6. 도메인 불변식
 
 1. **원문 불변**: `SourceVersion`은 `UPDATE`하지 않습니다. 원문이 바뀌면 새 `version_no`를 만들고, 같은 `(document_id, content_hash)`는 새 레코드를 만들지 않습니다. 원문 삭제는 위키가 한 번도 인용하지 않은 원문만 행을 지우고, 인용된 원문은 `SourceDocument.archived_at`으로 숨깁니다. 사용자가 완전 삭제(`orphans=purge`)를 고르면 그 원문만 인용한 문서를 이력째 지운 뒤 남은 인용이 없을 때 원문 행도 지웁니다(`docs/SPEC.md` §4.4).
-2. **위키 이력 불변**: `WikiVersion`과 `WikiCitation`은 `UPDATE`·`DELETE`하지 않습니다. 직접 편집, 롤백, 제안 수락은 모두 새 `version_no`입니다. 유일한 예외는 사용자가 원문 삭제에서 고른 완전 삭제(`wiki/compaction.py` `remove_orphan_pages`)입니다.
+2. **위키 이력 불변**: `WikiVersion`과 `WikiCitation`은 `UPDATE`하지 않습니다. 직접 편집, 롤백, 제안 수락은 모두 새 `version_no`입니다. 자동 경로(컴파일·Dreaming·Compaction)는 이력을 지우지 않고, 삭제는 사용자가 명시적으로 요청한 경우에만 합니다(원문 삭제에서 고른 완전 삭제 `wiki/compaction.py` `remove_orphan_pages`, 데스크톱 설정의 전체 초기화).
 3. **출처 무결성**: LLM이 쓴 문장마다 실제 `source_chunk_id`와 그 `body_text`에 일치하는 `quote_text`가 있는지 코드로 검증합니다(`wiki/validator/citations.py`). 실패 시 1회 수리 재프롬프트하고, 재실패한 문서는 반영하지 않습니다.
 4. **직접 편집·충돌 보호**: 기존 내용 교체(`replace`), 삭제(`delete`), Compaction 결과는 자동 반영하지 않고 `Proposal(status="pending")`으로 격리합니다. 사용자가 고친 문장(`sentences_json`의 `user_edited=True`)을 겨눈 교체·삭제는 `reason="user_edited"`이고, Compaction은 그 문장을 글자 그대로 보존해야 합니다. 기존 문장을 건드리지 않는 `add`만 `user_edited=True` 문서에도 자동 반영합니다. 사용자가 원문을 삭제해 인용할 원문이 하나도 남지 않은 문서(고아)를 비우거나 지우는 것은 LLM 결과가 아니라 사용자 요청이라 바로 반영합니다(`docs/SPEC.md` §4.4).
 5. **동시 편집 보호**: 저장 요청의 `base_version_no`가 현재 버전과 다르면 `409 Conflict`입니다.
