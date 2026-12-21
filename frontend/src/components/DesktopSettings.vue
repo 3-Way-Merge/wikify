@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, toRaw } from "vue";
-import { applyPreferences, chord, invoke, mac } from "@/desktop";
+import { applyPreferences, chord, invoke, mac, ONBOARDED_KEY } from "@/desktop";
 import { api, waitForJob } from "@/api/client";
 
 const dialog = ref(null),
@@ -53,15 +53,15 @@ function capture(e, name) {
 }
 async function save() {
   if (conflict.value || busy.value) return;
-  const clear = resetting.value && !keep.value;
-  if (clear && !window.confirm("키체인에 저장된 LLM 키도 삭제할까요?")) return;
+  const wipe = resetting.value;
+  const clear = wipe && !keep.value;
   busy.value = true;
   error.value = "";
   const key = keyInput.value.value;
   const embeddingChanged = original.embedding_backend !== prefs.value.embedding_backend;
   const restart =
     key ||
-    clear ||
+    wipe ||
     embeddingChanged ||
     original.llm_model !== prefs.value.llm_model ||
     original.local_folder !== prefs.value.local_folder;
@@ -71,19 +71,22 @@ async function save() {
       return;
     }
     await invoke("save_settings", {
-      settings: { ...prefs.value, llm_api_key: key, clear_key: clear },
+      settings: { ...prefs.value, llm_api_key: key, clear_key: clear, reset_data: wipe },
     });
+    if (wipe) {
+      // 엔진이 멈춘 상태다. 첫 화면을 새로 읽으면 부트 화면이 빈 DB로 엔진을 켜고 옛 목록과 지워진 문서 주소도 사라진다.
+      localStorage.removeItem(ONBOARDED_KEY);
+      return location.assign("/");
+    }
     keyInput.value.value = "";
     applyPreferences(prefs.value);
     if (restart) {
       await invoke("start_backend");
-      if (embeddingChanged || key || clear) reindexNeeded.value = true;
+      if (embeddingChanged || key) reindexNeeded.value = true;
     }
     if (reindexNeeded.value) {
       original = structuredClone(toRaw(prefs.value));
-      hasKey.value = clear ? false : hasKey.value || !!key;
-      resetting.value = false;
-      keep.value = true;
+      hasKey.value = hasKey.value || !!key;
     } else dialog.value.close();
   } catch {
     error.value = "설정 저장 또는 엔진 시작에 실패했습니다. 설정을 다시 열어 확인하세요.";
@@ -222,12 +225,18 @@ defineExpose({ open });
         </button>
         <button type="button" class="btn" @click="resetAll">전체 초기화</button>
         <label v-if="resetting"><input v-model="keep" type="checkbox" />저장된 키 유지</label>
+        <p v-if="resetting" role="alert">
+          저장하면 수집한 원문과 위키 문서{{ keep ? "" : ", 키체인에 저장된 LLM 키" }}를 모두
+          삭제합니다. 로컬 폴더의 .md 파일은 지우지 않습니다.
+        </p>
       </fieldset>
       <p v-if="conflict" role="alert">단축키가 중복됩니다.</p>
       <p v-if="error || busy" role="status">{{ busy ? "처리 중…" : error }}</p>
       <div class="form-actions">
         <button type="button" class="btn" :disabled="busy" @click="dialog.close()">닫기</button
-        ><button class="btn btn-primary" :disabled="!prefs || busy || conflict">저장</button>
+        ><button class="btn btn-primary" :disabled="!prefs || busy || conflict">
+          {{ resetting ? "모두 삭제하고 저장" : "저장" }}
+        </button>
       </div>
     </form>
   </dialog>
