@@ -150,6 +150,22 @@ def test_sqlite_reindex_replaces_page_sections(sqlite_search):
     assert [h["section_title"] for h in search_wiki("새", mode="keyword")] == ["새 제목"]
 
 
+def test_sqlite_removed_page_leaves_no_bytes_in_index_files(sqlite_search):
+    secret = "SENTINEL-sk-test-9f8e7d6c5b4a"
+    sqlite_index.index_sections("p1", [_section("p1", "키", f"키는 {secret} 이다")])
+    # 다시 색인하면 FTS5가 옛 토큰을 담은 삭제 표시 세그먼트를 남긴다
+    sqlite_index.index_sections("p1", [_section("p1", "키", f"새 키는 {secret} 이다")])
+    sqlite_index.index_sections("p2", [_section("p2", "남는 문서", "무관한 내용")])
+
+    sqlite_index.index_sections("p1", [])
+
+    path = sqlite_search.SEARCH_SQLITE_PATH
+    files = [path, path.with_name(path.name + "-wal")]
+    leftovers = {f.name: f.read_bytes().count(b"9f8e7d6c5b4a") for f in files if f.exists()}
+    assert leftovers and set(leftovers.values()) == {0}, leftovers
+    assert [h["wiki_page_id"] for h in search_wiki("무관한", mode="keyword")] == ["p2"]
+
+
 def test_sqlite_index_built_with_other_embedding_settings_returns_503(sqlite_search):
     sqlite_index.index_sections("p1", [_section("p1", "제목", "내용")])
     sqlite_search.EMBEDDING_DIM = 1024

@@ -24,6 +24,7 @@ from collector.serializers import (
     NotionCollectRequestSerializer,
     NotionPreviewRequestSerializer,
     SourceChunkSerializer,
+    SourceDeleteQuerySerializer,
     SourceDocumentSerializer,
     TopicSerializer,
     UploadSourceRequestSerializer,
@@ -158,32 +159,42 @@ class SourceListView(generics.ListAPIView):
 
 
 class SourceDetailView(APIView):
-    """DELETE /api/sources/{source_document_id}/ — 원문 삭제.
+    """DELETE /api/sources/{source_document_id}/?orphans=hide|purge — 원문 삭제.
 
-    미인용 원문은 행을 지우고(`deleted`), 인용된 원문은 숨긴다(`archived`). 현재 위키가 인용 중이면
-    남은 원문으로 다시 구성하는 제안 Job을 시작해 `202`와 `job_id`를 함께 돌려준다.
+    미인용 원문은 행을 지우고(`deleted`), 인용된 원문은 숨긴다(`archived`). 이 원문 말고는 인용한
+    원문이 없는 문서는 `orphans`대로 숨기거나 이력째 지우고 그 수를 `orphan_pages`로 알린다. 남은
+    원문이 있는 문서가 있으면 다시 구성하는 제안 Job을 시작해 `202`와 `job_id`를 함께 돌려준다.
     """
 
     @extend_schema(
+        parameters=[SourceDeleteQuerySerializer],
         responses={
-            200: inline_serializer("SourceDeleteResponse", {"result": serializers.CharField()}),
+            200: inline_serializer(
+                "SourceDeleteResponse",
+                {"result": serializers.CharField(), "orphan_pages": serializers.IntegerField()},
+            ),
             202: inline_serializer(
                 "SourceArchiveAcceptedResponse",
                 {
                     "result": serializers.CharField(),
+                    "orphan_pages": serializers.IntegerField(),
                     "job_id": serializers.CharField(),
                     "job_type": serializers.CharField(),
                     "status": serializers.CharField(),
                 },
             ),
-        }
+        },
     )
     def delete(self, request: Request, source_document_id) -> Response:
-        result, job = delete_source(source_document_id)
+        query = SourceDeleteQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        orphans = query.validated_data["orphans"]
+        result, job, orphan_pages = delete_source(source_document_id, orphans)
+        body = {"result": result, "orphan_pages": orphan_pages}
         if job is None:
-            return Response({"result": result})
+            return Response(body)
         return Response(
-            {"result": result, **JobAcceptedResponseSerializer(job).data},
+            {**body, **JobAcceptedResponseSerializer(job).data},
             status=status.HTTP_202_ACCEPTED,
         )
 

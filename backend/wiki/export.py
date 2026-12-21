@@ -116,7 +116,8 @@ def export_wiki(stream, page_id=None):
         stream.write(markdown(versions.get(wiki_page_id=page_id), {}).encode())
         return
     # UUID 파일명은 운영체제 예약어와 사용자 제목의 경로 문자를 피한다.
-    versions = list(versions)
+    # 원문 삭제로 비운 문서(빈 현재 본문)는 내보내지 않는다 (docs/SPEC.md §4.4-4)
+    versions = list(versions.exclude(body_md=""))
     files = {v.wiki_page.slug: f"{v.wiki_page_id}.md" for v in versions}
     index = ["# Wikify", ""]
     with ZipFile(stream, "w", compression=ZIP_DEFLATED) as vault:

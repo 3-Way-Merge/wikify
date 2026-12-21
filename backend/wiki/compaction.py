@@ -8,13 +8,15 @@
 import hashlib
 import json
 import logging
+from functools import partial
 
 from django.conf import settings
-from django.db import transaction
+from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceDocument
 from config.exceptions import ApiError
+from search_rag.models import ChatLog
 from wiki import credentials, llm
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import CompileOutput, LlmCompileResult
@@ -29,7 +31,7 @@ from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
 from wiki.sentences import build_sentences
-from wiki.versions import citations_of, current_version
+from wiki.versions import _reindex, citations_of, create_version, current_version
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +300,52 @@ def recompact_without_archived_sources(page_ids: list[str], source_title: str) -
             summary["wiki_page_ids"].append(str(page.id))
             summary["proposals_created"] += 1
     return summary
+
+
+def remove_orphan_pages(page_ids: list[str], mode: str, source_title: str) -> None:
+    """원문 삭제로 인용할 원문이 하나도 남지 않은 문서를 정리한다 (docs/SPEC.md §4.4-4).
+
+    `hide`는 이력을 남기고 빈 버전을 만들어 목록에서 뺀다. `purge`는 문서와 그 이력
+    (버전·인용·제안)과 그 문서를 인용한 챗 기록까지 지운다. `delete_source` 트랜잭션 안에서 부른다.
+    """
+    pages = WikiPage.objects.select_for_update().filter(pk__in=page_ids)
+    if mode == "purge":
+        for page in pages:
+            Proposal.objects.filter(wiki_page=page).delete()
+            # 완전 삭제만 위키 이력 불변(ImmutableQuerySet)을 비켜 간다 (AGENTS.md §6.2 예외)
+            models.QuerySet.delete(WikiCitation.objects.filter(wiki_version__wiki_page=page))
+            models.QuerySet.delete(WikiVersion.objects.filter(wiki_page=page))
+            # 색인에서 섹션을 지운다. 문서가 없으면 `_page_sections`가 빈 목록을 돌려준다
+            transaction.on_commit(partial(_reindex, page.pk))
+            page.delete()
+        purged = {str(pk) for pk in page_ids}
+        ChatLog.objects.filter(
+            pk__in=[
+                log.pk
+                for log in ChatLog.objects.exclude(citations_json=None).only("citations_json")
+                if any(str(c.get("wiki_page_id")) in purged for c in log.citations_json)
+            ]
+        ).delete()
+        return
+    for page in pages:
+        current = current_version(page)
+        # 남겨 두면 숨긴 문서를 수락으로 다시 채운다
+        Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).update(
+            status=Proposal.Status.REJECTED
+        )
+        category = (current.metadata_json or {}).get("category")
+        create_version(
+            page,
+            schema_id=current.schema_id,
+            # 목록은 본문이 빈 문서를 숨긴다. 직접 편집은 빈 본문을 받지 않는다(400)
+            body_md="",
+            sentences=[],
+            citations=[],
+            metadata={"category": category} if category else {},
+            change_summary=f"삭제한 원문 「{source_title}」 말고는 인용한 원문이 없어 문서를 비움",
+            author_type=WikiVersion.AuthorType.USER,
+            skip_unchanged=False,
+        )
 
 
 def _propose_empty_page(page: WikiPage, current: WikiVersion, change_summary: str) -> dict:

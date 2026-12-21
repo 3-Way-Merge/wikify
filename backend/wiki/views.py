@@ -16,7 +16,7 @@ from wiki.compiler.service import load_sources, start_compile
 from wiki.jobs import QUEUED_ORPHAN_AFTER, RUNNING_ORPHAN_AFTER
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.services import save_user_edit, start_dreaming
-from wiki.versions import current_version, start_reindex
+from wiki.versions import current_version, start_reindex, visible_pages
 
 
 class JobSerializer(serializers.ModelSerializer):
@@ -112,9 +112,15 @@ class WikiPageSerializer(serializers.ModelSerializer):
 
 class WikiPageListView(generics.ListAPIView):
     serializer_class = WikiPageSerializer
-    queryset = WikiPage.objects.annotate(
-        pending_proposal_count=Count("proposal", filter=Q(proposal__status=Proposal.Status.PENDING))
-    ).order_by("title", "id")
+    queryset = (
+        visible_pages()
+        .annotate(
+            pending_proposal_count=Count(
+                "proposal", filter=Q(proposal__status=Proposal.Status.PENDING)
+            )
+        )
+        .order_by("title", "id")
+    )
 
 
 class WikiVersionSerializer(serializers.ModelSerializer):
