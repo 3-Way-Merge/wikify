@@ -5,10 +5,19 @@ on:
     branches: [main]  # PR이 병합될 때마다 설치 파일을 사전 릴리스로 게시한다
     tags:
       - "v*"
+    # 문서만 바뀐 push는 설치 파일을 다시 만들지 않는다. 태그 push에는 경로 필터가 적용되지 않는다.
+    # 시드 원문(.md)은 sidecar에 들어가므로 확장자가 아니라 경로로 좁게 뺀다.
+    paths-ignore:
+      - "docs/**"
+      - "**/README.md"
+      - "GLOSSARY.md"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release version tag (defaults to short SHA if empty)"
+        description: "Release version tag (defaults to the next patch version if empty)"
         required: false
         type: string
       publish_release:
@@ -83,6 +92,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.pkg.outputs.version }}
+      app_version: ${{ steps.pkg.outputs.app_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -104,15 +114,17 @@ jobs:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          IS_MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           version=${INPUT_TAG:-$REF_NAME}
-          if [ "$IS_MAIN_PUSH" = "true" ]; then
-            # 병합마다 겹치지 않는 태그. 앱 버전이 같아도 실행 번호로 구분한다
-            version="v$(jq -r .version src-tauri/tauri.conf.json)-build.${RUN_NUMBER}"
-          elif [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
-            version="sha-$(git rev-parse --short HEAD)"
+          if [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+            # 릴리스마다 마지막 자리(patch)를 올린다. 앞 두 자리는 tauri.conf.json이, patch는 기존 태그가 정한다.
+            # CD는 ref마다 한 번에 하나만 돌고 실패한 실행은 태그를 남기지 않아 번호가 겹치거나 비지 않는다.
+            base=$(jq -r .version src-tauri/tauri.conf.json | cut -d. -f1,2)
+            # 조회가 실패하면 여기서 멈춘다. 빈 목록으로 이어지면 기존 v<base>.0 릴리스를 덮어쓴다
+            tags=$(git ls-remote --tags --refs origin "v${base}.*")
+            last=$(printf '%s\n' "$tags" \
+              | sed -nE "s|.*refs/tags/v${base//./\\.}\.([0-9]+)$|\1|p" | sort -n | tail -1)
+            version="v${base}.$(( ${last:--1} + 1 ))"
           fi
           mkdir -p dist-release
           tar -czf "dist-release/wikify-${version}.tar.gz" \
@@ -128,6 +140,10 @@ jobs:
             README.md
           (cd dist-release && sha256sum "wikify-${version}.tar.gz" > SHA256SUMS.txt)
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          # 설치 파일 안의 앱 버전도 릴리스 버전과 맞춘다. 숫자 세 자리가 아니면(수동 입력 태그 등) 저장소 값을 쓴다
+          if [[ "$version" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "app_version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -137,7 +153,8 @@ jobs:
 
   desktop-build:
     name: desktop-build (${{ matrix.os }})
-    needs: ci
+    # 설치 파일에 넣을 버전을 package-release가 정한다
+    needs: package-release
     strategy:
       fail-fast: false
       matrix:
@@ -188,6 +205,17 @@ jobs:
           ../src-tauri/binaries/wikify-backend/wikify-backend migrate --noinput
           ../src-tauri/binaries/wikify-backend/wikify-backend loaddata demo
           ../src-tauri/binaries/wikify-backend/wikify-backend reindex_wiki
+
+      - name: Set app version for this build
+        if: needs.package-release.outputs.app_version != ''
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.package-release.outputs.app_version }}
+        run: |
+          # 저장소 파일은 커밋하지 않고 이 빌드에서만 바꾼다
+          jq --arg v "$APP_VERSION" '.version = $v' src-tauri/tauri.conf.json > tauri.conf.json.tmp
+          mv tauri.conf.json.tmp src-tauri/tauri.conf.json
+          jq -r .version src-tauri/tauri.conf.json
 
       - name: Build desktop installers
         working-directory: frontend
