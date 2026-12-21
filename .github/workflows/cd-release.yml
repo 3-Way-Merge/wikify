@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release version tag (defaults to the next patch version if empty)"
+        description: "Release version tag (empty: next patch version on main, short SHA elsewhere)"
         required: false
         type: string
       publish_release:
@@ -114,9 +114,10 @@ jobs:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
         run: |
           version=${INPUT_TAG:-$REF_NAME}
-          if [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+          if [ "$IS_MAIN" = "true" ] && [ -z "$INPUT_TAG" ]; then
             # 릴리스마다 마지막 자리(patch)를 올린다. 앞 두 자리는 tauri.conf.json이, patch는 기존 태그가 정한다.
             # CD는 ref마다 한 번에 하나만 돌고 실패한 실행은 태그를 남기지 않아 번호가 겹치거나 비지 않는다.
             base=$(jq -r .version src-tauri/tauri.conf.json | cut -d. -f1,2)
@@ -125,6 +126,9 @@ jobs:
             last=$(printf '%s\n' "$tags" \
               | sed -nE "s|.*refs/tags/v${base//./\\.}\.([0-9]+)$|\1|p" | sort -n | tail -1)
             version="v${base}.$(( ${last:--1} + 1 ))"
+          elif [ "$IS_TAG" != "true" ] && [ -z "$INPUT_TAG" ]; then
+            # 다른 브랜치의 수동 실행은 main CD와 줄을 서지 않으므로 번호를 쓰지 않는다
+            version="sha-$(git rev-parse --short HEAD)"
           fi
           mkdir -p dist-release
           tar -czf "dist-release/wikify-${version}.tar.gz" \
@@ -272,8 +276,9 @@ jobs:
           case "$VERSION" in
             v0.*|*-*) flags+=(--prerelease) ;;
           esac
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release upload "$VERSION" dist-release/* --clobber
-          else
-            gh release create "$VERSION" dist-release/* "${flags[@]}"
+          # 파일과 함께 만들면 gh가 초안을 먼저 만들어, 업로드가 실패하면 태그 없는 초안이 남고
+          # 다음 실행이 같은 번호에 묶인다. 릴리스(태그)를 먼저 확정하고 파일은 따로 올린다.
+          if ! gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release create "$VERSION" "${flags[@]}"
           fi
+          gh release upload "$VERSION" dist-release/* --clobber
