@@ -130,6 +130,20 @@ def test_quote_matches_markdown_links_and_stays_idempotent(body, quote, expected
     assert match_quote(span, body) == span
 
 
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "https://example.com/docs/install-guide",
+        "가이드](https://example.com/docs/install-guide) 문서를",
+    ],
+)
+def test_quote_of_link_url_or_partial_link_syntax_still_matches(quote):
+    body = "설치 방법은 [공식 가이드](https://example.com/docs/install-guide) 문서를 참고한다."
+
+    assert match_quote(quote, body) == quote
+    assert match_quote("https://evil.example/docs/install-guide", body) is None
+
+
 def test_quote_strips_italic_and_strike_but_keeps_math_asterisk():
     body = "핵심은 *정확도*와 ~~오류~~ 줄이기이며 비용은 2 * 3 이상이다."
 

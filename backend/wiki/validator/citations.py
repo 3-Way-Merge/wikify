@@ -16,6 +16,10 @@ _TOKEN = re.compile(
     r"|(?P<char>.)",
     re.S,
 )
+# 링크를 줄이지 않는 비교용: URL이나 링크 문법 일부를 그대로 인용한 경우
+_RAW_TOKEN = re.compile(
+    r"(?P<markup>\*\*|__|~~|`|(?<!\s)\*|\*(?!\s))|(?P<space>\s+)|(?P<char>.)", re.S
+)
 ADJACENT_MARKERS = re.compile(r"(?<![\[\]\\])\[(\d+)\]((?:\[\d+\](?![(\]:]))+)")
 TABLE_SEP = re.compile(r"\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*")
 
@@ -39,13 +43,15 @@ _ERROR_RULES = (
 )
 
 
-def _normalize(text: str) -> tuple[str, list[int], list[tuple[int, int] | None]]:
+def _normalize(
+    text: str, token: re.Pattern = _TOKEN
+) -> tuple[str, list[int], list[tuple[int, int] | None]]:
     """정규화한 문자열, NFC 원문 위치, 각 글자가 속한 마크다운 링크 범위."""
     chars: list[str] = []
     positions: list[int] = []
     link_spans: list[tuple[int, int] | None] = []
-    for m in _TOKEN.finditer(text):
-        label = m.group("label")
+    for m in token.finditer(text):
+        label = m.groupdict().get("label")
         if label is not None:
             base = m.start("label")
             span = (m.start(), m.end())
@@ -82,11 +88,22 @@ def _normalize(text: str) -> tuple[str, list[int], list[tuple[int, int] | None]]
 
 def match_quote(quote: str, body_text: str) -> str | None:
     """인용문이 원문에 있으면 NFC 정규화 원문에서 잘라낸 그 구간을, 없거나 너무 짧으면 None."""
-    needle = _normalize(unicodedata.normalize("NFC", quote))[0]
+    quote = unicodedata.normalize("NFC", quote)
+    body = unicodedata.normalize("NFC", body_text)
+    # 링크를 표시 글자로 줄인 비교가 실패하면 줄이지 않고 다시 본다
+    # (URL이나 링크 문법 일부를 그대로 인용한 기존 저장분)
+    for token in (_TOKEN, _RAW_TOKEN):
+        span = _find_quote(quote, body, token)
+        if span is not None:
+            return span
+    return None
+
+
+def _find_quote(quote: str, body: str, token: re.Pattern) -> str | None:
+    needle = _normalize(quote, token)[0]
     if not needle:
         return None
-    body = unicodedata.normalize("NFC", body_text)
-    haystack, positions, link_spans = _normalize(body)
+    haystack, positions, link_spans = _normalize(body, token)
     if not haystack:
         return None
     if len(haystack) < MIN_QUOTE_LEN:
