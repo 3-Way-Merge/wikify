@@ -107,7 +107,12 @@ async function compile() {
     const schema = await api("/schemas/", {
       method: "POST",
       body: {
-        name: mode.value === "date" ? "날짜형" : "주제형",
+        // 가져오기마다 분류가 달라 이름을 구분한다. 같은 이름의 새 revision은 편집본으로 쓰인다(Compaction)
+        // shortcut: 같은 분에 같은 방식으로 다시 만들면 편집본으로 이어진다, 문제가 되면 초까지 넣는다
+        name: `${mode.value === "date" ? "날짜형" : "주제형"} · ${new Date()
+          .toLocaleString("sv-SE", { timeZone: "Asia/Seoul" })
+          .slice(5, 16)
+          .replace("-", "/")}`,
         mode: "preset",
         rules_json: { ...rules, categories: names.value.map((name) => ({ name })) },
       },
