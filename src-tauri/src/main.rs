@@ -59,6 +59,7 @@ struct PublicSettings {
 struct SettingsInput {
     llm_api_key: String,
     clear_key: bool,
+    reset_data: bool,
     #[serde(flatten)]
     prefs: Preferences,
 }
@@ -198,6 +199,21 @@ fn store_key(key: &str) -> Result<(), String> {
     keyring_entry()?
         .set_password(&serde_json::json!({"llm_api_key":key}).to_string())
         .map_err(|_| "KEYCHAIN_FAILED".into())
+}
+
+// 전체 초기화: 앱이 만든 DB·검색 색인·Notion 이미지 사본만 지운다. 로컬 폴더의 원문과 models/는 건드리지 않는다.
+fn reset_data(dir: &Path) -> Result<(), String> {
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("SETTINGS_FAILED".to_string()),
+        _ => Ok(()),
+    };
+    // 색인을 DB보다, WAL을 본 파일보다 먼저 지운다. 중간에 실패해도 남은 DB가 옛 WAL이나 옛 색인과 짝지어지지 않는다.
+    for db in ["search.sqlite3", "wikify.sqlite3"] {
+        for suffix in ["-wal", "-shm", ""] {
+            gone(fs::remove_file(dir.join(format!("{db}{suffix}"))))?;
+        }
+    }
+    gone(fs::remove_dir_all(dir.join("media")))
 }
 
 fn load_settings(app: &AppHandle) -> Result<StoredSettings, String> {
@@ -425,6 +441,11 @@ fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> 
             return Err(e);
         }
     }
+    if settings.reset_data {
+        // 파일을 쥔 sidecar를 먼저 멈춘다. 다시 켜는 것은 화면을 새로 읽은 뒤의 start_backend가 맡는다.
+        stop_backend(&app);
+        reset_data(&dir)?;
+    }
     Ok(())
 }
 
@@ -620,7 +641,7 @@ mod tests {
     #[test]
     fn settings_ipc_keeps_secrets_out_of_json() {
         let input: SettingsInput = serde_json::from_value(serde_json::json!({
-           "llm_api_key":"test-only","clear_key":false,"theme":"dark","llm_model":"test",
+           "llm_api_key":"test-only","clear_key":false,"reset_data":false,"theme":"dark","llm_model":"test",
            "local_folder":"","embedding_backend":"api",
            "shortcuts":{"search":"Mod+K","edit":"Mod+E","settings":"Mod+,"}
         }))
@@ -636,6 +657,36 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn reset_data_removes_only_app_stores() {
+        let dir = std::env::temp_dir().join(random_hex(16));
+        fs::create_dir_all(dir.join("media/notion_images")).unwrap();
+        fs::create_dir(dir.join("models")).unwrap();
+        for name in [
+            "wikify.sqlite3",
+            "wikify.sqlite3-wal",
+            "wikify.sqlite3-shm",
+            "search.sqlite3",
+            "media/notion_images/a.png",
+            "models/model.onnx",
+            "settings.json",
+            "note.md",
+        ] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        reset_data(&dir).unwrap();
+        // 이미 비어 있어도 실패하지 않는다.
+        reset_data(&dir).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["models", "note.md", "settings.json"]);
+        assert!(dir.join("models/model.onnx").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
