@@ -815,6 +815,31 @@ def test_partial_recompaction_failure_retries_only_failed_page(demo, monkeypatch
     assert str(v2.id) in first["source_version_ids"]
 
 
+def test_rejected_recompaction_proposal_is_not_regenerated(demo, monkeypatch):
+    _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰") if ordinal == 7 else text)
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+
+    first = run_dreaming()
+    Job.objects.create(
+        job_type="dreaming", input_hash="m95", status="succeeded", result_summary=first
+    )
+    proposals = Proposal.objects.filter(reason="compaction")
+    assert proposals.count() >= 1
+    for proposal in proposals:
+        decide_proposal(proposal.id, "reject")
+    created = proposals.count()
+
+    from wiki import services as wiki_services
+
+    calls = []
+    monkeypatch.setattr(wiki_services, "compact_page", lambda *a, **k: calls.append(a))
+    run_dreaming()
+
+    assert calls == []
+    assert Proposal.objects.filter(reason="compaction").count() == created
+
+
 def test_recompaction_supersedes_duplicate_patch_proposal_for_same_v2(demo, monkeypatch):
     v2 = _note_v2(
         lambda ordinal, text: text.replace("500토큰", "300토큰") if ordinal == 7 else text

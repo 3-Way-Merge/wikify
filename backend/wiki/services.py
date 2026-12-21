@@ -9,7 +9,7 @@ import re
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import F, OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceVersion
@@ -139,7 +139,7 @@ def run_dreaming() -> dict:
 
 
 def _stale_citing_pages(done: set[str], already: set[str]) -> dict[str, tuple[str, set[str]]]:
-    """이전 실행 실패나 선행 컴파일로 구버전 원문을 인용 중인 위키 문서(대기 제안 없음)를 찾는다."""
+    """이전 실행 실패나 선행 컴파일로 구버전 원문을 인용 중인 위키 문서(재구성 제안 없음)."""
     from collector.models import SourceDocument
 
     recovered: dict[str, tuple[str, set[str]]] = {}
@@ -161,10 +161,11 @@ def _stale_citing_pages(done: set[str], already: set[str]) -> dict[str, tuple[st
         for page_id, changed in _citing_pages(latest_done).items():
             if not changed or page_id in already or page_id in recovered:
                 continue
+            # 문서의 현재 버전에서 이미 만든 재구성 제안은 거절됐어도 다시 만들지 않는다
             if Proposal.objects.filter(
                 wiki_page_id=page_id,
-                status=Proposal.Status.PENDING,
                 reason=Proposal.Reason.COMPACTION,
+                base_version__version_no=F("wiki_page__current_version_no"),
             ).exists():
                 continue
             recovered[page_id] = (document.title, {str(latest_done.id)})
@@ -281,7 +282,8 @@ def processed_source_versions() -> set[str]:
 def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     """아직 처리하지 않은 원문 최신 버전 (`processed_source_versions`에 없는 것).
 
-    등록된 `local_file` 문서도 기본적으로 포함한다. 삭제해 숨긴 문서(`archived_at`)만 뺀다.
+    `local_file` 문서는 위키가 인용한 것(사용자가 컴파일한 문서)만 포함해, 컴파일하지 않은
+    로컬 파일을 외부 LLM으로 보내지 않는다. 삭제해 숨긴 문서(`archived_at`)도 뺀다.
     """
     done = processed_source_versions() if done is None else done
     # DISTINCT ON은 PostgreSQL 전용이라 SQLite·PG 공용 상관 서브쿼리로 문서별 최신 버전을 고른다
@@ -291,6 +293,14 @@ def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     latest = (
         SourceVersion.objects.select_related("document")
         .filter(document__archived_at__isnull=True)
+        .exclude(
+            Q(document__source_type="local_file")
+            & ~Q(
+                document_id__in=WikiCitation.objects.values(
+                    "source_chunk__source_version__document_id"
+                )
+            )
+        )
         .filter(version_no=Subquery(newest.values("version_no")[:1]))
     )
     return sorted((v for v in latest if str(v.id) not in done), key=lambda v: v.created_at)

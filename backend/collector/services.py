@@ -453,17 +453,26 @@ def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, 
 
 
 def refresh_tracked_sources(*, include_urls: bool = True) -> dict[str, int]:
-    """등록된 로컬 `.md` 폴더와 URL 원문의 변경분을 재수집해 새 `SourceVersion`을 만든다.
+    """컴파일된 로컬 `.md` 원문과 URL 원문의 변경분을 재수집해 새 `SourceVersion`을 만든다.
 
-    개별 폴더·URL 실패는 경고 로그만 남기고 계속한다. 절대 경로와 예외 문구는 로그에 싣지 않는다.
+    로컬 파일은 위키가 인용한 문서(사용자가 컴파일한 문서)만 다시 읽는다. 가져오기만 했거나
+    한 번도 가져오지 않은 파일은 읽지 않는다. 개별 폴더·URL 실패는 경고 로그만 남기고 계속한다.
+    절대 경로와 예외 문구는 로그에 싣지 않는다.
     """
     counts = {"local_updated": 0, "url_updated": 0}
-    for folder in allowed_folders():
+    tracked = set(
+        SourceDocument.objects.filter(
+            source_type=SourceDocument.SourceType.LOCAL_FILE,
+            archived_at__isnull=True,
+            pk__in=WikiCitation.objects.values("source_chunk__source_version__document_id"),
+        ).values_list("external_id", flat=True)
+    )
+    for folder in allowed_folders() if tracked else []:
         if not os.path.isdir(folder.root):
             logger.warning("Local folder %s is unavailable for refresh", folder.id)
             continue
         try:
-            summary = collect_local_folder(folder)
+            summary = collect_local_folder(folder, tracked)
         except Exception as exc:
             logger.warning(
                 "Local folder refresh failed for %s with %s", folder.id, type(exc).__name__

@@ -1,6 +1,6 @@
-"""등록된 local_file 원문은 Dreaming에서 기본적으로 변경 감지·증분 처리된다.
+"""사용자가 컴파일한 local_file 원문만 Dreaming에서 변경 감지·증분 처리된다.
 
-삭제해 숨긴(archived) 로컬 원문만 계속 제외한다.
+컴파일하지 않은 로컬 원문과 삭제해 숨긴(archived) 로컬 원문은 외부 LLM으로 보내지 않는다.
 """
 
 import hashlib
@@ -66,8 +66,10 @@ def _seed(name):
     return (SOURCES / name).read_text(encoding="utf-8")
 
 
-def test_local_document_is_selected_by_dreaming_unless_archived(demo, llm_messages, settings):
-    """등록된 local_file 원문도 기본적으로 Dreaming 대상이며, 숨긴 원문만 빠진다."""
+def test_uncompiled_or_archived_local_document_is_not_sent_by_dreaming(
+    demo, llm_messages, settings
+):
+    """컴파일하지 않았거나 숨긴 local_file 원문은 Dreaming 대상이 아니다."""
     local = _add("local_file", "rrf.md", _seed("03-reinforce-hybrid-rrf.md") + "\n\nLOCAL_ONLY_V1")
     text = _add("text", "chunk.md", _seed("04-conflict-chunk-size.md"))
     archived = _add("local_file", "hidden.md", _seed("05-noise-cafe-review.md"))
@@ -75,14 +77,14 @@ def test_local_document_is_selected_by_dreaming_unless_archived(demo, llm_messag
 
     SourceDocument.objects.filter(pk=archived.document_id).update(archived_at=timezone.now())
 
-    assert {v.id for v in select_sources()} == {local.id, text.id}
+    assert {v.id for v in select_sources()} == {text.id}
 
     settings.USE_MOCK_LLM = False
     summary = run_dreaming()
 
-    assert set(summary["source_version_ids"]) == {str(local.id), str(text.id)}
-    assert str(archived.id) not in summary["source_version_ids"]
-    assert any("LOCAL_ONLY_V1" in message for message in llm_messages)
+    assert summary["source_version_ids"] == [str(text.id)]
+    assert str(local.id) not in summary["source_version_ids"]
+    assert not any("LOCAL_ONLY_V1" in message for message in llm_messages)
 
 
 def test_compiled_local_document_v2_is_dreamed_and_remapped_in_compaction(
@@ -109,20 +111,29 @@ def test_compiled_local_document_v2_is_dreamed_and_remapped_in_compaction(
     assert {c.source_version_id for _, chunks in remapped for c in chunks} == {local_v2.id}
 
 
-def test_run_dreaming_refreshes_registered_local_folder_before_selecting(
-    demo, tmp_path, settings, monkeypatch
-):
-    md = tmp_path / "inbox.md"
-    md.write_text("# 로컬 노트\n\n첫 버전의 충분한 문장이다.", encoding="utf-8")
+def test_run_dreaming_rescans_only_compiled_local_files(demo, tmp_path, settings, monkeypatch):
+    from collector.ingest.local_folder import LocalFolder, collect_local_folder
+
+    compiled = tmp_path / "compiled.md"
+    imported = tmp_path / "imported.md"
+    compiled.write_text("# 로컬 노트\n\n첫 버전의 충분한 문장이다.", encoding="utf-8")
+    imported.write_text("# 가져오기만 한 노트\n\n컴파일하지 않은 문장이다.", encoding="utf-8")
     settings.LOCAL_SOURCE_ROOTS = {"notes": str(tmp_path)}
     monkeypatch.setattr(
         "wiki.services.contracts.search_wiki", lambda query, top_k=5, mode="hybrid": []
     )
+    collect_local_folder(LocalFolder(id="notes", name="notes", root=str(tmp_path)))
+    compiled_doc = SourceDocument.objects.get(title="compiled.md")
+    compile_sources([str(compiled_doc.id)], SCHEMA_ID)
 
-    first = run_dreaming()
-    assert len(first["source_version_ids"]) == 1
+    never = tmp_path / "never.md"
+    never.write_text("# 가져온 적 없는 노트\n\n읽으면 안 되는 문장이다.", encoding="utf-8")
+    compiled.write_text("# 로컬 노트\n\n수정된 두 번째 버전의 충분한 문장이다.", encoding="utf-8")
+    imported.write_text("# 가져오기만 한 노트\n\n수정했지만 컴파일하지 않았다.", encoding="utf-8")
+    summary = run_dreaming()
 
-    md.write_text("# 로컬 노트\n\n수정된 두 번째 버전의 충분한 문장이다.", encoding="utf-8")
-    second = run_dreaming()
-    assert len(second["source_version_ids"]) == 1
-    assert SourceVersion.objects.filter(document__source_type="local_file").count() == 2
+    v2 = SourceVersion.objects.get(document=compiled_doc, version_no=2)
+    assert summary["source_version_ids"] == [str(v2.id)]
+    local = SourceDocument.objects.filter(source_type="local_file")
+    assert sorted(local.values_list("title", flat=True)) == ["compiled.md", "imported.md"]
+    assert SourceVersion.objects.filter(document__title="imported.md").count() == 1

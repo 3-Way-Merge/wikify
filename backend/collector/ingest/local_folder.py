@@ -51,12 +51,21 @@ def get_folder(folder_id: str) -> LocalFolder:
     raise InvalidSourceInputError("등록되지 않은 로컬 폴더입니다.")
 
 
-def collect_local_folder(folder: LocalFolder) -> dict:
-    """허용 폴더의 `.md` 파일을 훑어 원문 버전으로 저장하고 result_summary를 돌려준다."""
+def _external_id(folder: LocalFolder, relative_path: str) -> str:
+    return "local:" + hashlib.sha256(f"{folder.id}/{relative_path}".encode()).hexdigest()
+
+
+def collect_local_folder(folder: LocalFolder, tracked: set[str] | None = None) -> dict:
+    """허용 폴더의 `.md` 파일을 훑어 원문 버전으로 저장하고 result_summary를 돌려준다.
+
+    `tracked`(external_id 집합)를 주면 그 문서의 파일만 다시 읽고 새 문서는 만들지 않는다.
+    """
     root = os.path.realpath(folder.root)
     results: list[tuple[str, str, str | None]] = []
     candidates: list[tuple[str, str, int, int]] = []
     _scan(root, "", results, candidates)
+    if tracked is not None:
+        candidates = [c for c in candidates if _external_id(folder, c[0]) in tracked]
 
     max_files = settings.LOCAL_SOURCE_MAX_FILES
     max_bytes = settings.LOCAL_SOURCE_MAX_TOTAL_BYTES
@@ -122,7 +131,7 @@ def _import_file(
     real = os.path.realpath(path)
     if os.path.commonpath([root, real]) != root:
         return "failed", "read_error", None
-    external_id = "local:" + hashlib.sha256(f"{folder.id}/{relative_path}".encode()).hexdigest()
+    external_id = _external_id(folder, relative_path)
     existing = SourceDocument.objects.filter(
         source_type=SourceDocument.SourceType.LOCAL_FILE, external_id=external_id
     ).first()
