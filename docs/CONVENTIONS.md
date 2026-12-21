@@ -29,6 +29,11 @@
   - `feat(collector): reject duplicate source_version via content_hash`
   - `chore(infra): pin elasticsearch jvm heap to 1g`
 
+### 버전
+- 앱 버전의 앞 두 자리(MAJOR.MINOR)는 사람이 `src-tauri/tauri.conf.json`·`src-tauri/Cargo.toml`·`frontend/package.json`·`backend/pyproject.toml`에서 함께 올리고, 마지막 자리(patch)는 0으로 둡니다.
+- 마지막 자리는 CD(`cd-release.yml`)가 `main` 릴리스마다 기존 `v<MAJOR>.<MINOR>.<n>` 태그에서 1씩 올려 태그와 설치 파일 버전에 씁니다. 실제 배포 버전의 기준은 저장소 파일이 아니라 태그입니다.
+- 문서만 바뀐 push(`docs/**`, `**/README.md`, `GLOSSARY.md`, `AGENTS.md`, `CLAUDE.md`, PR 템플릿)는 CD가 돌지 않아 버전도 오르지 않습니다. 그래도 릴리스가 필요하면 `workflow_dispatch`에서 `publish_release=true`로 실행합니다.
+
 ### PR & 코드 리뷰
 - PR 1건당 WBS 작업 1~2개 범위로 작게 유지합니다.
 - PR을 만들 때 `.github/PULL_REQUEST_TEMPLATE.md`를 채우고 타 파트 팀원 1명 이상이 확인한 뒤 머지합니다.
