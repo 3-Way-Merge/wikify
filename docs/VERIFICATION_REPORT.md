@@ -647,7 +647,6 @@ PR #80 병합 뒤 남은 보완 과제(컴파일한 로컬 `.md` 변경 감지·
 
 | 보완 항목 | 테스트 | 확인한 것 |
 | --- | --- | --- |
-| `local_file` `mtime_ns`·`size` 선필터 | `test_settled_unchanged_file_skips_read_via_mtime_and_size_fast_path` | 1초 이상 지난 미변경 `.md`는 `open()` 없이 `unchanged`, 수정 시 v2 생성 |
 | 컴파일한 로컬 `.md` Dreaming 감지·리매핑 | `test_uncompiled_or_archived_local_document_is_not_sent_by_dreaming`, `test_compiled_local_document_v2_is_dreamed_and_remapped_in_compaction`, `test_run_dreaming_rescans_only_compiled_local_files` | 컴파일한 문서의 파일만 재스캔 → v2 선택 → Compaction v2 청크 리매핑, 미컴파일·숨긴 원문 제외 |
 | URL 원문 자동 재수집 | `test_refresh_tracked_sources_updates_changed_url_and_isolates_errors` | 변경 URL만 v2 생성, 실패 URL은 경고 후 격리 |
 | 미인용 메모·커스텀 소제목 보존 | `test_uncited_user_memo_and_custom_heading_survive_repeated_compaction` | `[99]` 포함 메모·커스텀 소제목이 1·2차 Compaction 및 수락 뒤에도 유지, `sentences`·`citations` 미오염 |
