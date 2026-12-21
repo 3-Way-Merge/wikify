@@ -1,6 +1,6 @@
 # 실행 계획 (`docs/PLAN.md`)
 
-> 로컬 단독 실행(SQLite WAL + FTS5·numpy 검색 + Django + Vue 3, 비교용 PostgreSQL 16 + Elasticsearch 8.15 Nori) 기반 AI·데이터 파이프라인과 **MVP 1(`v0.1.0` 완료)** 현황 및 **MVP 2(`M6~M8`: 오버엔지니어링 배제 · 비교 실험 근거화)** 로드맵입니다.
+> 로컬 단독 실행(SQLite WAL + FTS5·numpy 검색 + Django + Vue 3, 비교용 PostgreSQL 16 + Elasticsearch 8.15 Nori) 기반 AI·데이터 파이프라인과 **MVP 1(`v0.1.0` 완료)** · **MVP 2(`M6~M8` 완료)** 현황 및 **MVP 3(`M9~M11`: 증분·원문 변경 추적 고도화 · 내장 Catchup 스케줄러 & 토픽 자동화 · GUI 트러블슈팅 로그)** 로드맵입니다.
 
 ---
 
@@ -20,12 +20,14 @@
 
 ---
 
-## 2. 아키텍처 전환 전략 (MVP 1 → MVP 2)
+## 2. 아키텍처 전환 전략 (MVP 1 → MVP 2 → MVP 3)
 
 - **MVP 1 (`v0.1.0` 완료 — 방식 A)**: 검증된 **PostgreSQL 16 + Elasticsearch 8.15.3(Nori)** Docker 2컨테이너를 유지하고, **Tauri v2 데스크톱 앱**이 Docker 자동 기동 + Django Sidecar + `Qwen3-Embedding-0.6B` 로컬 임베딩 + Vue 3 WebView를 실행합니다.
 - **MVP 2 (12/18 이후 — Docker 0% 완전 스탠드얼론 & 실측 기반 고도화)**:
   - 데스크톱 배포 기본값을 **SQLite3(WAL)** + **`FTS5 + numpy 코사인`**으로 전환해 Docker 의존성을 100% 제거합니다. 단, [`search_rag/contracts.py`](../backend/search_rag/contracts.py) 뒤의 `SEARCH_BACKEND=sqlite | elasticsearch` 선택 스위치는 유지해 ES 대비 정량 비교와 재현성을 보존합니다.
   - 외부 클라우드 서버(Azure VM)나 상시 백그라운드 데몬을 얹지 않고, **면접에서 전체 구조와 의사결정 근거를 직접 설명할 수 있는 3개 축(`M6 · M7 · M8`)**에만 집중합니다.
+- **MVP 3 (`M9~M11` — 자동화 · 편집 보존 · 트러블슈팅 완성)**:
+  - Airflow·OS 부팅 상주 데몬·추가 외부 패키지 없이, 원문 변경 감지(등록 로컬 `.md` 기본 포함 · URL 자동 재수집 · M10 Notion Keychain 동의 재조회)·영향 역추적과 사용자 편집 보존(`M9`·`M9.5`), 내장 경량 일일 스케줄러 + 앱 기동 시 오프라인 복귀 1회 병합 Catchup 기반 3채널 토픽 Markdown(DB + 지정 폴더 `.md` 파일) 자동 수집·Dreaming 연쇄(`M10`), 디스크 기록 시점 시크릿 마스킹 및 백엔드 기동 실패 화면을 포함한 GUI 세부 로그 뷰어(`M11`)를 더합니다.
 
 ---
 
@@ -55,7 +57,30 @@
 
 M8 검증 결과 — 합성 20페이지 중 10개 선택 시 신규 이미지 20 → 10건, 미선택 원문 유입 0건. 첫 health 응답 후 ONNX 워밍업은 유휴 조건에서 첫 검색 중앙값 810.9 → 387.0ms, Chrome Mod+K p95 19.1ms. Apple 온디바이스 추천 입력은 1,101 → 442토큰, 지연 중앙값은 4,089 → 1,823ms였다. 실제 Notion 서비스·외부 LLM 공급자·OS별 네이티브 검증은 남아 있다. [ADR 0008](adr/0008-local-settings-and-ax-ux.md)
 
-## 5. 비목표 및 보류 (오버엔지니어링 방지)
+## 5. MVP 3 구현 계획 (`M9~M11`)
+
+> **진행 원칙**: 새 외부 패키지·새 DB 테이블 추가 없이 기존 `Job`·`Proposal`·`Topic`·불변 `WikiVersion` 구조를 재사용합니다(단, `M10`에서 RSS URL 길이 제약(`Topic.keyword` 120자) 해소와 토픽별 마지막 성공 수집 시각 관리를 위해 `Topic`에 `feed_url`·`last_collected_at` 선택 컬럼 1회 마이그레이션 허용). **마일스톤당 1개 브랜치 · 1개 PR**(`M9 → M9.5 → M10 → M11`)로 순서대로 구현·검증하며, 각 PR에서 계약 변경에 맞춰 `docs/SPEC.md`·`docs/DB_SPEC.md`·`AGENTS.md`를 함께 동기화합니다.
+
+| 마일스톤 | 작업 범위 (최소 변경 · 설명 가능 범위) | 필수 검증 & 근거 문서 (완료 기준) |
+| --- | --- | --- |
+| **M9. Dreaming 고도화: v2 영향 역추적 · 문장 단위 편집 보존 · Compaction 연계** ✅ 완료 (PR #80, `v0.1.3`) | • 문단 수정·삭제 v2의 `WikiCitation` 역조회·`_recompact_changed_citations()` 재구성 제안 생성(신규 청크 0건 삭제 v2 포함)<br>• `linked_source_chunks()` → `_newest_chunks()` Dreaming 처리 최신 버전 리매핑 및 단어 `SequenceMatcher(>=0.5)` 후속 문단 연결<br>• 문장 단위 보호: `AGENTS.md` §6.4 개정(무충돌 `add` 자동 반영, `user_edited=True` 문장 교체·삭제는 `reason="user_edited"`), Compaction 보존 코드 검증 및 `_accept_compaction()` `user_edited` 유지 | • `pytest` `569 passed` 및 `gpt-6-sol` 실키 E2E 검증 완료 ([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §12)<br>• `AGENTS.md` §6.4 · [`SPEC.md`](SPEC.md) §4.2 · `ProposalsView.vue` 동기화 완료 |
+| **M9.5. M9 보완: 로컬 `.md`·URL 기본 변경 감지 · 미인용 메모 보존 · 복구/중복 정리** ✅ 구현 완료 (`feat/T40-m9-dreaming-hardening`) | • **변경 감지**: `run_dreaming()` 초입 `refresh_tracked_sources()`로 등록된 로컬 `.md` 폴더 기본 재스캔(`mtime_ns`·`size` 선필터, 1초 이내 racy mtime만 재해시) + 실제 LLM 모드 활성 `url` 원문 해시 비교 재수집. `select_sources()`·`_newest_chunks()`의 `local_file` 일괄 제외 해제(`archived`만 제외)<br>• **미인용 메모·커스텀 소제목 보존**: 불변 `WikiVersion` 기준 `_extract_user_blocks()`·`_merge_user_blocks()`로 출처 검증 뒤 사용자 추가 메모·소제목·코드 블록을 결정론적으로 재부착(`[99]` 포함 메모도 `sentences`·`citations` 미오염)<br>• **복구·중복 정리·상한**: `_stale_citing_pages()`로 이전 실패·선행 컴파일 구버전 인용 문서 자동 재시도, 동일 v2 중복 `SentencePatchCandidate` 제안 `rejected` 정리, `_candidates()` `MAX_DREAMING_CANDIDATES=8` 상한 적용 | • 단위·회귀 테스트 전체 통과 ([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md) §12.6)<br>• [`SPEC.md`](SPEC.md) §4.2 · [`collector/README.md`](../backend/collector/README.md) 동기화 |
+| **M10. 관심 토픽 Markdown 자동 수집 + Notion 동의 Keychain 재조회 + 일일 스케줄러 & Catchup** (`feat/T34-topic-collect-and-catchup-scheduler`) | • **M10-1 3채널 토픽 수집 · RSS 계약 · DB+`.md` 파일 동시 저장**: 새 외부 패키지 없이 표준 `xml.etree.ElementTree` + [`security.py`](../backend/collector/ingest/security.py) `safe_fetch_bytes`로 `arxiv`(Atom API)·`news`(Google News RSS)·`rss`(피드 URL) 수집 → `exclude_rules` 필터링. [`collector/models.py`](../backend/collector/models.py) `Topic`에 `feed_url`(RSS 전용, 120자 제한 해소)과 `last_collected_at`(토픽별 마지막 성공 수집 시각) 추가(`DB_SPEC.md` 동기화). 오프라인 기간 발행 항목을 `last_collected_at` 이후 기준으로 수집하고 다중 토픽 간 동일 기사는 `SourceDocument(source_type="topic_auto", external_id)` 정규화로 중복 차단하며, 피드 제공 범위를 벗어나 누락 가능 기간이 있으면 `result_summary`에 표시. **항상 DB(`SourceVersion.body_md`) 저장과 함께 지정 폴더(기본값 OS 앱 데이터 `Wikify/topics/`, `settings.json`에서 경로 변경 가능)에 실제 `.md` 파일 자동 생성**(경로 이탈 검증·원자적 쓰기·`content_hash` 미변경 시 덮어쓰기 스킵). `POST /api/topics/collect/`(`202` + `Job`) 및 [`TopicsView.vue`](../frontend/src/views/TopicsView.vue) `[지금 수집]`·마지막 수집 시각 연동<br>• **Notion 토큰 동의 보관·예약 재조회**: 사용자 명시적 동의 시 Notion 토큰을 OS Keychain에 보관해 예약 실행에서 `last_edited_time` 증분 재조회(미동의 시 수동 재수집만 사용)<br>• **M10-2 · M10-3 내장 일일 스케줄러 & Catchup 실행 보장**: Airflow·OS 부팅 상주 데몬 없이 **앱 실행 중** sidecar 단일 경량 데몬 스레드(60초 주기) + 기동 직후 1회 체크로 동작(PC 부팅 자동 시작은 범위 외). `settings.json`에 자동 실행 ON/OFF·일일 실행 시각(기본 `02:00` KST)·토픽 `.md` 저장 폴더 추가. `Job` 이력(`input_hash`·`result_summary`)으로 **마지막 시도 시각 vs 마지막 성공 시각**을 구분하고, sidecar 재기동 시 이전 단일 프로세스의 미종료 `queued`/`running` Job을 즉시 실패 정리해 복구 가능하게 함. 순차 파이프라인: `① 활성 토픽 수집(0개면 스킵) → ② 원문 변경 감지(로컬·URL·동의된 Notion) → ③ Dreaming → ④ Compaction 조건 확인`. **필수 보장 8개 시나리오**: ① 다일 오프라인 후 앱 실행 시 1회 병합 Catchup, ② 오프라인 기동 시 미처리 유지 후 네트워크·인증 복구 시 실행(백오프로 폭주 차단), ③ 작업 중 강제 종료 후 재기동 복구, ④ 토픽 수집 성공·Dreaming 실패 시 Dreaming만 재처리, ⑤ 토픽 일부 실패 시 성공 원문 Dreaming 진행 및 실패 토픽 기록, ⑥ 수동 Dreaming과 예약 실행 중첩 시 중복 실행 차단, ⑦ 활성 토픽 0개여도 기존 미처리 원문 Dreaming 진행, ⑧ 앱 최초 설치 시 과거 일정의 불필요한 Catchup 차단 | • `docs/adr/0009-local-catchup-scheduler-and-topic-feeds.md` 작성 (선기준, OS 데몬·Airflow·외부 패키지 기각 이유, Catchup 8개 보장 규칙·`.md` 파일 저장 정책)<br>• 8개 시나리오 및 3채널 DB+`.md` 적재→Dreaming 연쇄 회귀·실측 테스트 ([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md))<br>• [`SPEC.md`](SPEC.md)·[`DB_SPEC.md`](DB_SPEC.md) 동기화 |
+| **M11. GUI 트러블슈팅 세부 로그 뷰어 (디스크 기록 시점 마스킹 · 기동 실패 화면 지원)** (`feat/T35-gui-troubleshooting-logs`) | • **M11-1 안전한 로그 기록 & 1세대 회전**: [`src-tauri/src/main.rs`](../src-tauri/src/main.rs) 기동 시 기존 `sidecar.log`를 `sidecar.prev.log`로 1세대 회전해 직전 크래시 로그 보존(조회 시 끝에서 최대 256KB / 500줄 제한). **디스크 기록 시점부터 시크릿 마스킹(§4.5)**: Rust가 sidecar stdout/stderr를 `sidecar.log`로 쓸 때 API 키(`S16`·`sk-*`·`AIza*`), Notion 토큰(`ntn_*`·`secret_*`), `Bearer`·`X-Wikify-Local-Token` 패턴을 즉시 `[REDACTED]`로 치환해 `[로그 폴더 열기]`로 여는 원본 파일 자체의 안전성을 보장하고, `get_logs` IPC 반환 시에도 이중 검증<br>• **M11-2 이중 진입점 GUI 로그 뷰어**: **기동 실패 화면 진입점** — [`frontend/src/desktop.js`](../frontend/src/desktop.js) `bootDesktop()` 실패 게이트에 `[로그 보기]`·`[로그 복사]` 추가(Django 없이 Rust `get_logs` IPC로 직접 조회). **정상 실행 진입점** — [`DesktopSettings.vue`](../frontend/src/components/DesktopSettings.vue) `고급 ▸ 문제 해결 로그`에 현재/직전 실행 로그 탭, `ERROR·WARNING` 필터, 최근 비동기 `Job` 실행·실패 요약, `[로그 복사]`·`[로그 폴더 열기]` 추가 및 작업 실패 배너 1클릭 이동 연결 | • 합성 시크릿 6종 디스크 원본 로그 및 IPC 응답 유출 0건 단위 테스트<br>• sidecar 기동 실패 상태에서의 로그 조회·복사 확인<br>• 강제 종료 후 `sidecar.prev.log` 보존 및 256KB 상한 동작 실측 ([`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md)), [`SPEC.md`](SPEC.md) IPC 계약 동기화 |
+
+### 남은 구현 세부 순서 (`M10-1` ~ `M11-2`)
+
+| 순서 | 작업 | 완료 기준 |
+| --- | --- | --- |
+| `M10-1` | 토픽 수집·DB+`.md` 파일 저장·Notion 동의 보관 | 3채널 수집, `feed_url`·`last_collected_at`, 중복 차단·파일 생성, Keychain 동의 저장 |
+| `M10-2` | 일일 스케줄러 | 앱 실행 중 예약 중복 실행 0건 |
+| `M10-3` | Catchup 실행 보장 | 오프라인·강제 종료·부분 실패 등 8개 시나리오 복구 |
+| `M11-1` | 안전한 로그 기록 | 디스크 기록 시점 마스킹·유출 0건 & 1세대 회전 |
+| `M11-2` | GUI 로그 조회 | 기동 실패 화면·설정 화면 모두에서 조회·복사 가능 |
+
+---
+
+## 6. 비목표 및 보류 (오버엔지니어링 방지)
 
 - **인프라/운영 복잡도 차단**: 다중 사용자 중앙 호스팅 SaaS, Azure VM OAuth Secret Broker·24/7 공용 토픽 수집 서버, 로컬 Airflow·Redis·Celery 재도입, Tauri 자동 업데이터(Ed25519 배포 인프라).
-- **불필요한 AI/에이전트·UX 복잡도 차단**: 상시 백그라운드 파일 감시·자동 스케줄러(수동 1클릭 Dreaming으로 제어·비용 예측성 유지), HyDE·Multi-Query·출처 검증 없는 웹검색 결과의 RAG 답변 혼합, 실시간 양방향 다중 기기 동기화·지식 그래프 시각화 UI, 챗봇 토큰 스트리밍(SSE — Tauri 응답 버퍼링 및 §6.6 출력 전 출처·보류 검증 규칙과 충돌), DB 기반 다중 대화방(세션) 관리(`chat_log.session_id` 표시만 둠).
+- **불필요한 AI/에이전트·UX 복잡도 차단**: OS 부팅 상주 외부 백그라운드 데몬(`launchd`·Windows Task Scheduler·systemd)·실시간 파일시스템 감시(watcher)(앱 실행 중 내장 경량 스케줄러 + 기동 시 1회 Catchup으로 대체), HyDE·Multi-Query·출처 검증 없는 웹검색 결과의 RAG 답변 혼합, 실시간 양방향 다중 기기 동기화·지식 그래프 시각화 UI, 챗봇 토큰 스트리밍(SSE — Tauri 응답 버퍼링 및 §6.6 출력 전 출처·보류 검증 규칙과 충돌), DB 기반 다중 대화방(세션) 관리(`chat_log.session_id` 표시만 둠).
