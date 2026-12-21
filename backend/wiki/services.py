@@ -154,6 +154,7 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
             created = compact_page(
                 page_id,
                 change_summary=f"원문 「{title}」에서 인용한 문단이 바뀌어 최신 버전으로 다시 구성",
+                processed=processed,
             )["proposal_id"]
         except Exception as exc:
             logger.warning(
@@ -184,7 +185,7 @@ def _trigger_auto_compaction(summary: dict) -> None:
         if not needs_compaction(page):
             continue
         try:
-            compacted = compact_page(page.id)
+            compacted = compact_page(page.id, processed=set(summary["source_version_ids"]))
         except Exception as exc:
             logger.warning(
                 "Auto compaction failed for page %s with %s", page.id, type(exc).__name__

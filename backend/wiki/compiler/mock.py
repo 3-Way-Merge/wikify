@@ -113,14 +113,14 @@ def compaction_result(
         LlmSentence(sentence_id=f"s{i}", text=text, citations=citations)
         for i, (text, citations) in enumerate(picked, 1)
     ]
+    # 링크로 끝나는 사용자 문장은 `]` 바로 뒤 마커가 인식되지 않으므로 한 칸 띄운다
+    marked = [
+        f"{s.text}{' ' if s.text.endswith(']') else ''}[{i}]" for i, s in enumerate(sentences, 1)
+    ]
     if len(sentences) > 1 and len(sections) > 1:
-        head = f"## {sections[0]}\n{sentences[0].text}[1]"
-        rest = " ".join(f"{s.text}[{i}]" for i, s in enumerate(sentences[1:], 2))
-        body = f"{head}\n\n## {sections[1]}\n{rest}"
+        body = f"## {sections[0]}\n{marked[0]}\n\n## {sections[1]}\n" + " ".join(marked[1:])
     else:
-        body = f"## {sections[0]}\n" + " ".join(
-            f"{s.text}[{i}]" for i, s in enumerate(sentences, 1)
-        )
+        body = f"## {sections[0]}\n" + " ".join(marked)
     category = (current.metadata_json or {}).get("category")
     return LlmCompileResult(
         pages=[

@@ -292,6 +292,31 @@ def test_compaction_keeps_user_edited_sentence_and_its_flag_through_accept(api):
     assert _edited_citations(v3) == {(str(cited.source_chunk_id), cited.quote_text)}
 
 
+def test_user_edited_sentences_keep_flag_when_links_differ(api):
+    """링크 표기만 다른 사용자 문장은 같은 문장이다. 재구성이 제목에 링크를 넣어도 보호가 남는다."""
+    page = WikiPage.objects.get(pk=HYBRID_ID)
+    v1 = current_version(page)
+    texts = {s["sentence_id"]: s["text"] for s in v1.sentences_json}
+    plain = "직접 고친 문장으로 청킹과 함께 쓰면 결과가 안정적이다."
+    linked = "자세한 비교는 [[bm25|BM25]]"
+    body = v1.body_md.replace(texts["s3"], plain).replace(f"{texts['s5']}[5]", f"{linked} [5]")
+    save_user_edit(page.pk, 1, body)
+
+    proposal = Proposal.objects.get(pk=compact_page(HYBRID_ID)["proposal_id"])
+
+    flagged = [s["text"] for s in proposal.candidate_json["sentences"] if s["user_edited"]]
+    assert flagged == [
+        "직접 고친 문장으로 [[chunking|청킹]]과 함께 쓰면 결과가 안정적이다.",
+        linked,
+    ]
+    response = api.post(
+        f"/api/proposals/{proposal.id}/decision/", {"decision": "accept"}, format="json"
+    )
+    assert response.status_code == 200
+    v3 = current_version(WikiPage.objects.get(pk=HYBRID_ID))
+    assert [s["text"] for s in v3.sentences_json if s["user_edited"]] == flagged
+
+
 def test_compaction_dropping_user_edited_sentence_is_repaired_once_then_rejected(
     demo, monkeypatch, settings
 ):

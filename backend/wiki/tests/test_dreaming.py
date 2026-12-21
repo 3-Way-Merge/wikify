@@ -11,7 +11,7 @@ from rest_framework.test import APIClient
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
 from wiki import llm
-from wiki.compaction import linked_source_chunks
+from wiki.compaction import compact_page, linked_source_chunks
 from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
@@ -20,7 +20,8 @@ from wiki.compiler.output import (
     LlmDreamingUpdate,
 )
 from wiki.errors import CitationVerificationFailed
-from wiki.models import Job, Proposal, WikiPage, WikiSchema, WikiVersion
+from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
+from wiki.review.services import decide_proposal
 from wiki.services import (
     _check_op,
     _new_chunks,
@@ -471,9 +472,9 @@ def _note_v2(edit):
     return v2
 
 
-def _linked_texts(slug):
+def _linked_texts(slug, processed=frozenset()):
     page = WikiPage.objects.get(slug=slug)
-    sources = linked_source_chunks(current_version(page))
+    sources = linked_source_chunks(current_version(page), processed)
     return {chunk.body_text for _, chunks in sources for chunk in chunks}
 
 
@@ -519,9 +520,12 @@ def test_source_v2_edit_and_delete_reach_every_citing_page(demo, monkeypatch):
         assert "RAG 스터디 노트" in proposal.candidate_json["change_summary"]
     # 고친 문단은 고친 판으로 이어지고, 지운 문단은 어디에도 남지 않으며 다른 문서로 새지 않는다
     edited = v1_texts[7].replace("500토큰", "300토큰")
-    assert edited in _linked_texts("chunking") and v1_texts[7] not in _linked_texts("chunking")
-    assert edited not in _linked_texts("embedding")
-    assert all(v1_texts[5] not in _linked_texts(s) for s in ("rag", "chunking", "embedding"))
+    # (직접 부른 run_dreaming은 Job에 처리 목록을 남기지 않으므로 이번 실행분을 넘긴다)
+    done = {str(v2.id)}
+    chunking = _linked_texts("chunking", done)
+    assert edited in chunking and v1_texts[7] not in chunking
+    assert edited not in _linked_texts("embedding", done)
+    assert all(v1_texts[5] not in _linked_texts(s, done) for s in ("rag", "chunking", "embedding"))
 
 
 def test_source_v2_that_only_deletes_a_paragraph_still_proposes_recompaction(demo, monkeypatch):
@@ -556,3 +560,43 @@ def test_user_edit_citing_a_deleted_paragraph_is_left_to_review(demo, monkeypatc
     after = Proposal.objects.get(wiki_page=page).candidate_json
     assert kept in after["after_body_md"] and lost not in after["after_body_md"]
     assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [kept]
+
+
+def test_compaction_before_dreaming_does_not_consume_the_unprocessed_v2(demo):
+    """Dreaming 전 다듬기는 처리 전 v2로 인용을 옮기지 않아, 수락해도 v2가 Dreaming 대상이다."""
+    v2 = _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰"))
+    proposal_id = compact_page(PAGE_IDS["rag"])["proposal_id"]
+
+    cited = {
+        c["source_chunk_id"]
+        for c in Proposal.objects.get(pk=proposal_id).candidate_json["citations"]
+    }
+    assert not cited & {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    decide_proposal(proposal_id, "accept")
+    assert [v.id for v in select_sources()] == [v2.id]
+
+
+def test_user_edit_citing_an_edited_paragraph_stays_protected(demo, monkeypatch):
+    """인용 문단이 고쳐져도 인용 구간이 고친 판에 그대로 있으면 사용자 문장은 보존된다."""
+    page = WikiPage.objects.get(slug="chunking")
+    v1 = current_version(page)
+    citation = next(
+        c
+        for c in WikiCitation.objects.filter(wiki_version=v1, source_chunk__ordinal=7)
+        if "500" not in c.quote_text
+    )
+    original = next(
+        s["text"] for s in v1.sentences_json if s["sentence_id"] == citation.sentence_id
+    )
+    edited = "직접 고친 청크 겹침 설명 문장이다."
+    save_user_edit(page.id, 1, v1.body_md.replace(original, edited))
+    _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰"))
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+
+    run_dreaming()
+
+    after = Proposal.objects.get(wiki_page=page).candidate_json
+    assert edited in after["after_body_md"]
+    assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [edited]

@@ -18,6 +18,7 @@ from collector.models import SourceChunk, SourceDocument, SourceVersion
 from config.exceptions import ApiError
 from wiki import credentials, llm
 from wiki.compiler import mock, prompt
+from wiki.compiler.links import LINK
 from wiki.compiler.output import CompileOutput, LlmCompileResult
 from wiki.compiler.service import _final_bodies, check_pages
 from wiki.errors import (
@@ -30,19 +31,23 @@ from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
 from wiki.sentences import build_sentences
+from wiki.validator.citations import match_quote
 from wiki.versions import citations_of, current_version
 
 logger = logging.getLogger(__name__)
 
-# 인용 문단이 원문 새 버전에서 사라졌을 때, 이만큼 비슷한 새 문단을 그 문단을 고친 판으로 본다
+# 인용 문단이 원문 새 버전에서 사라졌을 때, 단어 단위로 이만큼 비슷한 새 문단을 고친 판으로 본다
 SUCCESSOR_RATIO = 0.5
 
 
-def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, list[SourceChunk]]]:
+def linked_source_chunks(
+    version: WikiVersion, processed: set[str] = frozenset()
+) -> list[tuple[SourceDocument, list[SourceChunk]]]:
     """현재 위키 버전의 `WikiCitation`에 연결된 원문 청크를 원문 문서별로 모아 돌려준다.
 
     삭제해 숨긴 원문(`archived_at`)의 청크는 뺀다. 재구성 결과가 그 원문을 다시 인용하지 않게 한다.
-    원문의 이전 버전 청크는 최신 버전 청크로 바꾼다(`_latest_chunks`).
+    원문의 이전 버전 청크는 Dreaming이 처리한 가장 새 버전의 청크로 바꾼다(`_newest_chunks`).
+    `processed`는 아직 Job에 기록되지 않은 이번 Dreaming 실행의 처리 원문 버전 ID다.
     """
     chunk_ids = list(
         WikiCitation.objects.filter(wiki_version=version)
@@ -65,20 +70,33 @@ def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, lis
         if key not in grouped:
             grouped[key] = (doc, [])
         grouped[key][1].append(chunk)
+    # services가 이 모듈을 불러 오므로 순환 import를 피해 여기서 부른다
+    from wiki.services import processed_source_versions
+
+    done = processed_source_versions() | set(processed)
     return [
-        (doc, chunks) for doc, cited in grouped.values() if (chunks := _latest_chunks(doc, cited))
+        (doc, chunks)
+        for doc, cited in grouped.values()
+        if (chunks := _newest_chunks(doc, cited, done))
     ]
 
 
-def _latest_chunks(document: SourceDocument, cited: list[SourceChunk]) -> list[SourceChunk]:
-    """인용한 청크를 원문 최신 버전의 같은 본문 청크로 바꾼다.
+def _newest_chunks(
+    document: SourceDocument, cited: list[SourceChunk], done: set[str]
+) -> list[SourceChunk]:
+    """인용한 청크를 Dreaming이 처리한 가장 새 원문 버전(`done`)의 같은 본문 청크로 바꾼다.
 
-    인용한 문단이 최신 버전에 없으면, 새로 생긴 문단 중 가장 비슷한 문단(`SUCCESSOR_RATIO` 이상)을
-    그 문단의 고친 판으로 보고 대신 넣는다. 비슷한 문단이 없으면 지운 문단이라 뺀다. `local_file`은
-    사용자가 시작한 컴파일로만 LLM에 보내므로(ADR 0004) 컴파일하지 않은 새 버전으로 바꾸지 않는다.
+    처리 전 버전으로 바꾸면, 제안을 수락해 생긴 인용이 그 버전을 처리됨으로 만들어 Dreaming이 그
+    버전을 건너뛴다. 인용한 문단이 그 버전에 없으면, 새로 생긴 문단 중 단어 단위로 가장 비슷한
+    문단(`SUCCESSOR_RATIO` 이상)을 그 문단의 고친 판으로 보고 대신 넣는다. 비슷한 문단이 없으면 지운
+    문단이라 뺀다. `local_file`은 사용자가 시작한 컴파일로만 LLM에 보내므로(ADR 0004) 바꾸지 않는다.
     """
-    latest = SourceVersion.objects.filter(document=document).order_by("-version_no").first()
-    if document.source_type == "local_file" or all(c.source_version_id == latest.id for c in cited):
+    versions = SourceVersion.objects.filter(document=document).order_by("-version_no")
+    # 인용한 버전은 늘 처리됨이라, 그보다 오래된 버전을 고르지 않는다
+    target = next(
+        v for v in versions if str(v.id) in done or v.id in {c.source_version_id for c in cited}
+    )
+    if document.source_type == "local_file" or all(c.source_version_id == target.id for c in cited):
         return cited
 
     def norm(text: str) -> str:
@@ -88,16 +106,22 @@ def _latest_chunks(document: SourceDocument, cited: list[SourceChunk]) -> list[S
     old_texts = {
         norm(text)
         for text in SourceChunk.objects.filter(
-            source_version_id__in={c.source_version_id for c in cited} - {latest.id}
+            source_version_id__in={c.source_version_id for c in cited} - {target.id}
         ).values_list("body_text", flat=True)
     }
-    chunks = list(SourceChunk.objects.filter(source_version=latest).order_by("ordinal"))
+    chunks = list(SourceChunk.objects.filter(source_version=target).order_by("ordinal"))
     added = [c for c in chunks if norm(c.body_text) not in old_texts]
     successors = set()
     for gone in cited_texts - {norm(c.body_text) for c in chunks}:
+        # 글자 단위로 재면 짧은 문단은 "참고:" 같은 공통 머리만으로도 비슷해 보인다
         ratio, pk = max(
             (
-                (SequenceMatcher(None, gone, norm(c.body_text), autojunk=False).ratio(), c.pk)
+                (
+                    SequenceMatcher(
+                        None, gone.split(), c.body_text.split(), autojunk=False
+                    ).ratio(),
+                    c.pk,
+                )
                 for c in added
             ),
             default=(0.0, None),
@@ -182,24 +206,33 @@ def _generate(
         return llm.invoke_structured(messages, LlmCompileResult)
 
 
-def _protected_sentences(current: WikiVersion, chunk_texts: dict[str, str]) -> list[dict]:
-    """재구성 결과에 글자 그대로 남아야 하는 사용자 수정 문장(`user_edited=True`)과 그 출처.
+def _plain(text: str) -> str:
+    """보존 비교용 문장. 위키 링크는 표시제목만 남기고 공백을 하나로 줄인다.
 
-    출처는 같은 본문의 입력 청크로 옮긴다. 인용 문단이 최신 원문에서 바뀌었거나 지워졌거나
-    숨긴 원문이라 옮길 청크가 없으면, 출처를 검증할 수 없으므로 보존 대상에서 뺀다.
+    `_final_bodies`가 제목 첫 등장을 `[[slug|제목]]`으로 바꾸므로 링크 표기만 다르면 같은 문장이다.
+    """
+    return " ".join(LINK.sub(lambda m: m.group(2) or m.group(1), text).split())
+
+
+def _protected_sentences(current: WikiVersion, sources) -> list[dict]:
+    """재구성 결과에 그대로 남아야 하는 사용자 수정 문장(`user_edited=True`)과 그 출처.
+
+    출처는 같은 원문의 입력 청크 중 `quote_text`가 그대로 있는 청크로 옮긴다. 인용 구간이 바뀌었거나
+    지워졌거나 숨긴 원문이라 옮길 청크가 없으면, 출처를 검증할 수 없으므로 보존 대상에서 뺀다.
     """
     edited = {s["sentence_id"]: s["text"] for s in current.sentences_json if s.get("user_edited")}
     if not edited:
         return []
-    by_text = {" ".join(text.split()): cid for cid, text in chunk_texts.items()}
+    chunks_of = {doc.id: chunks for doc, chunks in sources}
     kept: dict[str, list[dict]] = {}
     for c in WikiCitation.objects.filter(
         wiki_version=current, sentence_id__in=edited
-    ).select_related("source_chunk"):
-        chunk_id = by_text.get(" ".join(c.source_chunk.body_text.split()))
-        if chunk_id:
+    ).select_related("source_chunk__source_version"):
+        same_source = chunks_of.get(c.source_chunk.source_version.document_id, [])
+        chunk = next((x for x in same_source if match_quote(c.quote_text, x.body_text)), None)
+        if chunk is not None:
             kept.setdefault(c.sentence_id, []).append(
-                {"source_chunk_id": chunk_id, "quote_text": c.quote_text}
+                {"source_chunk_id": str(chunk.id), "quote_text": c.quote_text}
             )
     return [{"text": text, "citations": kept[sid]} for sid, text in edited.items() if sid in kept]
 
@@ -215,8 +248,8 @@ def _validate_single(
     failed = check_pages(result, chunk_texts, passed)
     if target_slug in passed:
         compiled = passed[target_slug]
-        texts = {" ".join(s["text"].split()) for s in build_sentences(compiled.body_md)}
-        missing = [p["text"] for p in protected if " ".join(p["text"].split()) not in texts]
+        texts = {_plain(s["text"]) for s in build_sentences(compiled.body_md)}
+        missing = [p["text"] for p in protected if _plain(p["text"]) not in texts]
         if not missing:
             return compiled, []
         errors = [f"사용자가 고친 문장을 글자 그대로 남기지 않았습니다: {t}" for t in missing]
@@ -237,15 +270,18 @@ def _validate_single(
     return None, errors_for_repair
 
 
-def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> dict:
+def compact_page(
+    page_id, schema_id=None, change_summary: str | None = None, processed: set[str] = frozenset()
+) -> dict:
     """연결된 원문 청크로 문서 하나를 재구성하고 출처 검증 뒤 compaction Proposal을 만든다.
 
     `change_summary`를 주면 LLM이 쓴 요약 대신 제안에 싣는다(원문 삭제에 따른 재구성 사유).
     인용한 원문이 모두 삭제(숨김)되어 남은 청크가 없으면 LLM 없이 빈 본문 제안을 만든다.
+    `processed`는 Dreaming이 넘기는 이번 실행의 처리 원문 버전 ID다(`linked_source_chunks`).
     """
     page = get_object_or_404(WikiPage, pk=page_id)
     current = current_version(page)
-    sources = linked_source_chunks(current)
+    sources = linked_source_chunks(current, processed)
     if not sources:
         if not WikiCitation.objects.filter(wiki_version=current).exists():
             raise CompactionNotReady()
@@ -255,7 +291,7 @@ def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> 
     schema = WikiSchema.objects.get(pk=_resolve_schema_id(current, schema_id))
     rules = schema.rules_json
     chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
-    protected = _protected_sentences(current, chunk_texts)
+    protected = _protected_sentences(current, sources)
     all_pages = list(WikiPage.objects.order_by("title", "id"))
     messages = prompt.build_compaction_messages(rules, page, current, sources, all_pages, protected)
 
@@ -276,10 +312,9 @@ def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> 
         raise CitationVerificationFailed()
     final_body = bodies[page.slug]
     # 문장 번호는 새로 매겨지므로 사용자 수정 표시는 텍스트로 이어받는다
-    kept_texts = {" ".join(p["text"].split()) for p in protected}
+    kept_texts = {_plain(p["text"]) for p in protected}
     sentences = [
-        {**s, "user_edited": " ".join(s["text"].split()) in kept_texts}
-        for s in build_sentences(final_body)
+        {**s, "user_edited": _plain(s["text"]) in kept_texts} for s in build_sentences(final_body)
     ]
     cited_map = {s.sentence_id: s.citations for s in compiled.sentences}
     citations = [
