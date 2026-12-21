@@ -45,7 +45,7 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 | 엔드포인트 | `views.LocalFolderListView`(`GET /api/sources/local-folders/`), `views.LocalFolderCollectView`(`POST /api/sources/local/`), `services.start_local_folder_collect` |
 | 설정 | `config/settings.py`의 `LOCAL_SOURCE_ROOTS`(`<폴더ID>=<컨테이너 안 절대 경로>`, 쉼표 구분, 비우면 꺼짐), `LOCAL_SOURCE_MAX_FILES=100`, `LOCAL_SOURCE_MAX_TOTAL_BYTES=20MiB`. 파일당 1MiB는 `ingest/extractors.MAX_TEXT_BYTES` |
 | 모델 | `SourceDocument.SourceType.LOCAL_FILE`(`migrations/0002_source_type_local_file.py`) |
-| Dreaming 제외 | `wiki/services.py`의 `select_sources`가 `local_file`을 뺌 |
+| Dreaming 연동 | `run_dreaming()`이 `LOCAL_SOURCE_ROOTS`에서 위키가 인용한(컴파일한) 문서의 파일만 재스캔(`mtime_ns`·`size` 선필터)하고, `select_sources()`도 그 문서만 포함 |
 | 화면 | `frontend/src/components/SourceAddForm.vue`의 "로컬 폴더" 탭, `CitationInspector.vue`의 메타 줄(유형·버전) |
 | 테스트 | `tests/test_local_folder_api.py`, `tests/test_local_folder_engine.py`, `wiki/tests/test_dreaming_local.py`, `wiki/tests/test_jobs.py`(Job 실행기의 결과 저장 실패·로그 경로 2개) |
 
@@ -53,17 +53,17 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 
 - 클라이언트는 서버가 내려준 폴더 ID만 보냅니다. 등록되지 않은 ID, 경로 문자열, 꺼진 상태는 모두 `400 INVALID_SOURCE_INPUT`("등록되지 않은 로컬 폴더입니다.", `detail: {}`)이고 입력값을 되싣지 않습니다. 인증은 기본값(`DEFAULT_PERMISSION_CLASSES`)을 따릅니다.
 - 가져오기는 `202` + 수집 Job입니다. `result_summary.counts`는 `scanned = created + updated + unchanged + restored_unsupported + excluded + failed`가 언제나 성립합니다. `source_document_ids`에는 이번 Job이 새 버전을 만든 문서만 들어가고, 화면은 이것을 컴파일 후보로 미리 고릅니다.
-- **파일 정체성:** `external_id = "local:" + sha256("<폴더ID>/<NFC로 정규화한 상대 경로>")`. 파일 이름을 바꾸거나 옮기면 다른 문서가 됩니다. 내용 변경은 기존 `content_hash`로 판정하고 같은 문서에 새 `version_no`를 만듭니다(`ingest/storage.save_source_version` 재사용).
+- **파일 정체성:** `external_id = "local:" + sha256("<폴더ID>/<NFC로 정규화한 상대 경로>")`. 파일 이름을 바꾸거나 옮기면 다른 문서가 됩니다. `mtime_ns`·`size`가 직전 버전과 같고 수정 후 1초 이상 지났으면 파일을 다시 읽지 않고 `unchanged`로 건너뛰며, 바뀌었으면 `content_hash`로 판정해 같은 문서에 새 `version_no`를 만듭니다(`ingest/storage.save_source_version` 재사용).
 - **제외·실패:** 심볼릭 링크, UTF-8로 디코딩되지 않는 이름(`invalid_name`), 일반 파일이 아닌 항목, 숨김 파일·디렉터리, `.md`가 아닌 파일, 1MiB 초과, NFC 상대 경로가 같은 파일들(`name_conflict`), 스캔 상한 초과는 내용을 읽기 전에 "제외"합니다. 삭제해 숨긴 문서의 파일도 "제외"(`archived`)로 세고 새 버전을 만들지 않습니다. UTF-8이 아님, 빈 본문, 읽기·저장 오류는 "실패"입니다.
 - **노출 금지:** 절대 경로와 파일 본문은 목록·가져오기 응답, `result_summary`, `error_message`, 오류 메시지, 로그 어디에도 싣지 않습니다. 항목은 상대 경로로만 가리킵니다. `original_url`은 `null`이고 `file://` 링크를 만들지 않습니다.
-- **동의 없는 전송 없음:** 가져오기는 컴파일 Job을 만들지 않고 LLM·임베딩을 부르지 않습니다. 예약 Dreaming은 `local_file`을 고르지 않습니다. 로컬 문서는 사용자가 골라 시작한 컴파일로만 LLM에 갑니다.
+- **변경 감지와 Dreaming:** 가져오기는 컴파일 Job을 만들지 않고 LLM·임베딩을 부르지 않습니다. 단, 등록된 로컬 `.md` 폴더는 Dreaming 실행 시 기본적으로 변경 감지(재스캔)되고 `archived`가 아닌 `local_file` 버전은 `select_sources()`와 Compaction 리매핑에 포함됩니다.
 
 ### 5.3 정해 둔 한계 (Run 2 이후)
 
 1. **복원 미지원:** 파일을 예전 내용으로 되돌리면(A → B → A) 새 버전을 만들지 않고 `restored_unsupported`로 세기만 합니다. DB의 최신 버전은 B로 남아 로컬 파일과 다를 수 있고, 화면에 그 안내가 나옵니다(코드의 `shortcut:` 주석). 같은 내용의 버전을 재사용하고 현재 버전을 `SourceDocument`에서 가리키는 구조는 Run 2의 과제입니다(`docs/PLAN.md` §5.4).
 2. **상한:** 상한은 정렬된 상대 경로 순서로 적용되어 같은 폴더에서는 언제나 같은 파일이 빠집니다. 재스캔해도 상한 뒤의 파일은 계속 빠지고, 이미 수집한 파일도 앞쪽에 새 파일이 생기면 상한에 걸려 갱신되지 않습니다(12/14 구현 후 기준선에서 `bulk/` 아래 101개를 넣자 기존 `rag-notes.md`·`tokenizer.md`가 `scan_limit`으로 제외됨). 증분 동기화는 Run 2의 과제입니다.
 3. **목록 첫 페이지 50건:** 원문 화면은 `GET /api/sources/`의 첫 페이지 50건만 읽습니다(`SourcesView.vue`의 `shortcut:` 주석). 원문이 50건을 넘으면 새로 가져온 로컬 문서가 자리표시 제목 "로컬 문서"(버전 `-`)로 남고, 새로 고침한 뒤에는 목록 머리의 건수도 "50건"으로 보입니다(같은 기준선에서 원문 108건일 때 재현).
-4. **Dreaming 제외와 동의:** 로컬 문서는 컴파일 여부와 상관없이 예약 Dreaming에서 빠집니다. 문서별 동의를 받아 Dreaming에 넣는 기능은 Run 2에서 만듭니다(`docs/SPEC.md` §8.2).
+4. **Dreaming 연동 (M9.5 해소):** 등록된 로컬 `.md` 폴더는 Dreaming 시 기본적으로 재스캔·증분 처리되며 숨긴(`archived`) 문서만 제외됩니다.
 5. **UTF-8이 아닌 파일 이름(Linux 호스트):** 해결됨. 그런 이름은 규칙 2(`invalid_name`)로 제외하고 디렉터리면 안으로 내려가지 않으며, `issues`에는 깨진 바이트를 U+FFFD로 바꿔 싣습니다. 공용 Job 실행기(`wiki/jobs.py`의 `_run`)는 결과 저장 예외도 `failed`로 끝내 `running`으로 남기지 않습니다. 남은 일: macOS(APFS)는 그런 이름을 만들 수 없어 테스트는 `os.scandir`를 바꿔 확인했고, 실제 Linux 파일 시스템에서는 확인하지 않았습니다.
 6. **NFC/NFD 이름 충돌:** 파일끼리는 해결됨. NFC 상대 경로가 같은 파일은 규칙 7(`name_conflict`)로 정렬·상한보다 먼저 모두 제외하고, 이미 수집된 문서와 버전은 바꾸지 않습니다. 남은 일: 파일과 디렉터리가 NFC로 같은 이름이 되는 경우는 규칙 7(파일끼리) 밖이라 다루지 않습니다. 실제 Linux 파일 시스템의 NFC·NFD 쌍둥이 파일로는 확인하지 않았습니다(테스트는 `os.scandir`를 바꿔 흉내 냄).
 7. **디렉터리 교체 경쟁:** 스캔 중 디렉터리를 심볼릭 링크로 바꾸는 경쟁은 `realpath`·`samestat` 확인으로 좁힐 뿐 막지는 못합니다. 경쟁에 이기면 허용 루트 밖의 파일을 읽을 수 있습니다. 마운트의 `:ro`는 쓰기만 막고 이 읽기는 막지 못합니다.

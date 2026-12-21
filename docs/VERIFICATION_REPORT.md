@@ -640,3 +640,16 @@ Gemini 4 Neon medium의 첫 리뷰에서 기본 섹션 복원 버튼의 오류 1
 - 원문 변경 추적은 Dreaming이 고른 원문에서만 돈다. 그래서 `local_file` 원문과, Dreaming 전에 명시적 컴파일이 먼저 인용한 v2(이미 처리됨)는 이전 버전을 인용 중인 다른 문서에 재구성 제안을 만들지 않는다.
 - 이전 버전을 인용 중인 문서는 개수 제한 없이 후보가 되므로, 많이 인용된 원문의 v2는 후보 수만큼(후보당 최대 2,000자) Dreaming 입력이 커진다. 비용은 재지 않았다.
 - 미확인: PostgreSQL(`DB=postgres`), 실패한 원문과 같은 실행에서 도는 자동 재구성 경로(코드로만 확인), 실키 제안의 수락 단계, 실제 Notion 재수집으로 생긴 v2, ES·SQLite 검색 색인과 함께 돈 실제 후보 검색, 데스크톱 번들, 제안 검수 화면의 바뀐 문구 육안 확인, 여러 문서에서 실제 LLM이 보존 검증에 실패하는 비율.
+
+### 12.6 M9.5 후속 보완 (`feat/T40-m9-dreaming-hardening`)
+
+PR #80 병합 뒤 남은 보완 과제(컴파일한 로컬 `.md` 변경 감지·URL 자동 재수집, 미인용 사용자 메모·커스텀 소제목 보존, v2 재구성 부분 실패 자동 재시도, 중복 제안 정리, 후보 상한)를 추가 테이블·마이그레이션·패키지 없이 반영했다.
+
+| 보완 항목 | 테스트 | 확인한 것 |
+| --- | --- | --- |
+| `local_file` `mtime_ns`·`size` 선필터 | `test_settled_unchanged_file_skips_read_via_mtime_and_size_fast_path` | 1초 이상 지난 미변경 `.md`는 `open()` 없이 `unchanged`, 수정 시 v2 생성 |
+| 컴파일한 로컬 `.md` Dreaming 감지·리매핑 | `test_uncompiled_or_archived_local_document_is_not_sent_by_dreaming`, `test_compiled_local_document_v2_is_dreamed_and_remapped_in_compaction`, `test_run_dreaming_rescans_only_compiled_local_files` | 컴파일한 문서의 파일만 재스캔 → v2 선택 → Compaction v2 청크 리매핑, 미컴파일·숨긴 원문 제외 |
+| URL 원문 자동 재수집 | `test_refresh_tracked_sources_updates_changed_url_and_isolates_errors` | 변경 URL만 v2 생성, 실패 URL은 경고 후 격리 |
+| 미인용 메모·커스텀 소제목 보존 | `test_uncited_user_memo_and_custom_heading_survive_repeated_compaction` | `[99]` 포함 메모·커스텀 소제목이 1·2차 Compaction 및 수락 뒤에도 유지, `sentences`·`citations` 미오염 |
+| 부분 실패 자동 복구 | `test_partial_recompaction_failure_retries_only_failed_page` | 1차에서 실패한 문서만 다음 Dreaming에서 자동 재시도 |
+| 중복 제안 정리·후보 상한 | `test_recompaction_supersedes_duplicate_patch_proposal_for_same_v2`, `test_dreaming_candidates_capped_at_max_limit` | 동일 v2 `conflict` 제안 `rejected` 처리, 후보 최대 8건 제한 |

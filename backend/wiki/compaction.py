@@ -32,8 +32,8 @@ from wiki.errors import (
 from wiki.jobs import start_job_once
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
-from wiki.sentences import build_sentences
-from wiki.validator.citations import match_quote, summarize_errors
+from wiki.sentences import FENCE, HEADING, build_sentences, mask_code, parse_markers
+from wiki.validator.citations import SKIPPED_LINE, TABLE_SEP, match_quote, summarize_errors
 from wiki.versions import _reindex, citations_of, create_version, current_version
 
 logger = logging.getLogger(__name__)
@@ -91,12 +91,12 @@ def _newest_chunks(
     처리 전 버전으로 바꾸면, 제안을 수락해 생긴 인용이 그 버전을 처리됨으로 만들어 Dreaming이 그
     버전을 건너뛴다. 인용한 문단이 그 버전에 없으면, 새로 생긴 문단 중 단어 단위로 가장 비슷한
     문단(`SUCCESSOR_RATIO` 이상)을 그 문단의 고친 판으로 보고 대신 넣는다. 비슷한 문단이 없으면 지운
-    문단이라 뺀다. `local_file`은 사용자가 시작한 컴파일로만 LLM에 보내므로(ADR 0004) 바꾸지 않는다.
+    문단이라 뺀다.
     """
     versions = SourceVersion.objects.filter(document=document).order_by("-version_no")
     # 인용한 버전은 늘 처리됨(`done`)이라 반드시 찾고, 그보다 오래된 버전을 고르지 않는다
     target = next(v for v in versions if str(v.id) in done)
-    if document.source_type == "local_file" or all(c.source_version_id == target.id for c in cited):
+    if all(c.source_version_id == target.id for c in cited):
         return cited
 
     def norm(text: str) -> str:
@@ -212,6 +212,116 @@ def _plain(text: str) -> str:
     `_final_bodies`가 제목 첫 등장을 `[[slug|제목]]`으로 바꾸므로 링크 표기만 다르면 같은 문장이다.
     """
     return " ".join(LINK.sub(lambda m: m.group(2) or m.group(1), text).split())
+
+
+def _extract_user_blocks(current: WikiVersion) -> list[tuple[str | None, str]]:
+    """직전 비-사용자 버전 이후 남은 미인용 사용자 메모·코드 블록을 소제목별로 뽑는다."""
+    user_ver = (
+        WikiVersion.objects.filter(
+            wiki_page=current.wiki_page,
+            version_no__lte=current.version_no,
+            author_type=WikiVersion.AuthorType.USER,
+        )
+        .order_by("-version_no")
+        .first()
+    )
+    if user_ver is None:
+        return []
+    base = (
+        WikiVersion.objects.filter(wiki_page=current.wiki_page, version_no__lt=user_ver.version_no)
+        .exclude(author_type=WikiVersion.AuthorType.USER)
+        .order_by("-version_no")
+        .first()
+    )
+    base_fences = {m.group().strip() for m in FENCE.finditer(base.body_md)} if base else set()
+    body = current.body_md
+    masked = mask_code(body)
+    known_ids = {s["sentence_id"] for s in current.sentences_json}
+    ends = {end for n, _, _, end in parse_markers(body) if f"s{n}" in known_ids}
+    fences = list(FENCE.finditer(body))
+    fence_start_line = {body.count("\n", 0, m.start()): m for m in fences}
+    fence_lines: set[int] = set()
+    for line_no, m in fence_start_line.items():
+        fence_lines.update(range(line_no, body.count("\n", 0, m.end()) + 1))
+
+    blocks: list[tuple[str | None, str]] = []
+    section: str | None = None
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            blocks.append((section, "\n".join(buf).strip()))
+            buf.clear()
+
+    lines = masked.split("\n")
+    offset = 0
+    for idx, line in enumerate(lines):
+        raw_line = body[offset : offset + len(line)]
+        heading = HEADING.match(line)
+        if heading and len(heading.group(1)) in (2, 3):
+            flush()
+            section = (HEADING.match(raw_line) or heading).group(2).strip()
+        elif idx in fence_lines:
+            fence = fence_start_line.get(idx)
+            if fence is not None:
+                flush()
+                text = fence.group().strip()
+                if text not in base_fences:
+                    blocks.append((section, text))
+        else:
+            content_end = offset + len(line.rstrip(" \t|"))
+            is_table_header = (
+                "|" in line and idx + 1 < len(lines) and bool(TABLE_SEP.fullmatch(lines[idx + 1]))
+            )
+            if SKIPPED_LINE.fullmatch(line) or is_table_header or content_end in ends:
+                flush()
+            else:
+                buf.append(raw_line.rstrip())
+        offset += len(line) + 1
+    flush()
+    return [(sec, text) for sec, text in blocks if text]
+
+
+def _merge_user_blocks(body: str, blocks: list[tuple[str | None, str]]) -> str:
+    """출처 검증이 끝난 본문에 미인용 사용자 메모·커스텀 소제목을 결정론적으로 다시 붙인다."""
+    for section_title, block_text in blocks:
+        if block_text.strip() in body:
+            continue
+        title = " ".join((section_title or "").split())
+        if title:
+            masked = mask_code(body)
+            headings = list(HEADING.finditer(masked))
+            inserted = False
+            for i, h in enumerate(headings):
+                if len(h.group(1)) > 3:
+                    continue
+                h_title = (HEADING.match(body, h.start()) or h).group(2).strip()
+                if " ".join(h_title.split()) != title:
+                    continue
+                level = len(h.group(1))
+                end = next(
+                    (n.start() for n in headings[i + 1 :] if len(n.group(1)) <= level), len(body)
+                )
+                cut = h.end() + len(body[h.end() : end].rstrip())
+                body = f"{body[:cut]}\n\n{block_text}{body[cut:]}"
+                inserted = True
+                break
+            if not inserted:
+                body = f"{body.rstrip()}\n\n## {title}\n{block_text}\n"
+        else:
+            first_h = next(
+                (h for h in HEADING.finditer(mask_code(body)) if len(h.group(1)) in (2, 3)),
+                None,
+            )
+            if first_h is not None and first_h.start() > 0:
+                head = body[: first_h.start()].rstrip()
+                tail = body[first_h.start() :]
+                body = f"{head}\n\n{block_text}\n\n{tail}" if head else f"{block_text}\n\n{tail}"
+            elif first_h is not None:
+                body = f"{block_text}\n\n{body}"
+            else:
+                body = f"{body.rstrip()}\n\n{block_text}\n"
+    return body
 
 
 def _protected_sentences(current: WikiVersion, sources) -> list[dict]:
@@ -341,11 +451,13 @@ def compact_page(
             page.slug,
         )
         raise CitationVerificationFailed()
-    final_body = bodies[page.slug]
-    # 문장 번호는 새로 매겨지므로 사용자 수정 표시는 텍스트로 이어받는다
+    verified_body = bodies[page.slug]
+    # 문장 번호는 새로 매겨지므로 사용자 수정 표시는 텍스트로 이어받는다.
+    # 메모에 `[99]` 같은 글자가 있어도 키 오류가 나지 않게 검증 본문에서만 문장·출처를 만든다.
     kept_texts = {_plain(p["text"]) for p in protected}
     sentences = [
-        {**s, "user_edited": _plain(s["text"]) in kept_texts} for s in build_sentences(final_body)
+        {**s, "user_edited": _plain(s["text"]) in kept_texts}
+        for s in build_sentences(verified_body)
     ]
     cited_map = {s.sentence_id: s.citations for s in compiled.sentences}
     citations = [
@@ -357,6 +469,7 @@ def compact_page(
         for s in sentences
         for c in cited_map[s["sentence_id"]]
     ]
+    final_body = _merge_user_blocks(verified_body, _extract_user_blocks(current))
     category_names = {c["name"] for c in rules.get("categories", [])}
     metadata = {"category": compiled.category} if compiled.category in category_names else {}
 

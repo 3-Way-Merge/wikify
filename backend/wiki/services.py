@@ -9,7 +9,7 @@ import re
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import F, OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceVersion
@@ -42,6 +42,7 @@ from wiki.versions import create_version, current_version
 logger = logging.getLogger(__name__)
 
 CANDIDATE_PAGES = 3
+MAX_DREAMING_CANDIDATES = 8
 # Dreaming은 입력과 상관없이 한 번에 하나만 돌도록 고정 키를 쓴다
 DREAMING_HASH = hashlib.sha256(b"dreaming").hexdigest()
 
@@ -99,6 +100,10 @@ def run_dreaming() -> dict:
     원문 하나를 트랜잭션 하나로 처리한다. 실패한 원문은 흔적 없이 남아 다음 실행에서 다시 고른다.
     성공한 원문이 하나도 없을 때만 첫 예외를 다시 낸다 (docs/SPEC.md §8.2).
     """
+    # collector.services가 wiki 모듈들을 불러오므로 순환 import를 피해 여기서 부른다
+    from collector.services import refresh_tracked_sources
+
+    refresh_tracked_sources(include_urls=not settings.USE_MOCK_LLM)
     schema = new_page_schema()
     done = processed_source_versions()
     versions = select_sources(done)
@@ -133,28 +138,65 @@ def run_dreaming() -> dict:
     return summary
 
 
+def _stale_citing_pages(done: set[str], already: set[str]) -> dict[str, tuple[str, set[str]]]:
+    """이전 실행 실패나 선행 컴파일로 구버전 원문을 인용 중인 위키 문서(재구성 제안 없음)."""
+    from collector.models import SourceDocument
+
+    recovered: dict[str, tuple[str, set[str]]] = {}
+    doc_ids = (
+        SourceVersion.objects.filter(
+            id__in=done, version_no__gt=1, document__archived_at__isnull=True
+        )
+        .values_list("document_id", flat=True)
+        .distinct()
+    )
+    for document in SourceDocument.objects.filter(pk__in=doc_ids).order_by("collected_at", "id"):
+        latest_done = (
+            SourceVersion.objects.filter(document=document, id__in=done)
+            .order_by("-version_no")
+            .first()
+        )
+        if latest_done is None or latest_done.version_no <= 1:
+            continue
+        for page_id, changed in _citing_pages(latest_done).items():
+            if not changed or page_id in already or page_id in recovered:
+                continue
+            # 대기 중이거나, 문서의 현재 버전에서 이미 만든(거절 포함) 재구성 제안이 있으면 건너뛴다
+            if Proposal.objects.filter(
+                Q(status=Proposal.Status.PENDING)
+                | Q(base_version__version_no=F("wiki_page__current_version_no")),
+                wiki_page_id=page_id,
+                reason=Proposal.Reason.COMPACTION,
+            ).exists():
+                continue
+            recovered[page_id] = (document.title, {str(latest_done.id)})
+    return recovered
+
+
 def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -> None:
-    """이번에 처리한 v2 이상 원문이 인용 문단을 바꾸거나 지운 위키 문서마다 최신 원문 기준
+    """v2 이상 원문이 인용 문단을 바꾸거나 지운 위키 문서마다 최신 원문 기준
     재구성 Proposal(reason="compaction")을 만든다.
 
-    모든 add를 반영한 뒤 문서당 한 번 만들어 제안의 기준 버전이 밀리지 않게 한다. 실패한 문서는
-    건너뛰고(이미 커밋된 Dreaming 갱신은 되돌리지 않는다), 그 문서에서 Compaction을 다시 실행하면
-    `linked_source_chunks`가 같은 최신 원문 기준으로 제안을 다시 만든다.
+    모든 add를 반영한 뒤 문서당 한 번 만들고, 이전 실행에서 실패하거나 선행 컴파일로 처리됨 표시만
+    남은 구버전 인용 문서도 자동 복구한다. 같은 원문 버전에서 생긴 중복 문장 패치 제안은 닫는다.
     """
-    processed = set(summary["source_version_ids"])
-    titles: dict[str, str] = {}
+    run_version_ids = set(summary["source_version_ids"])
+    done = processed_source_versions() | run_version_ids
+    targets: dict[str, tuple[str, set[str]]] = {}
     for version in versions:
-        if str(version.id) not in processed:
+        if str(version.id) not in run_version_ids:
             continue
         for page_id, changed in _citing_pages(version).items():
             if changed:
-                titles.setdefault(page_id, version.document.title)
-    for page_id, title in titles.items():
+                entry = targets.setdefault(page_id, (version.document.title, set()))
+                entry[1].add(str(version.id))
+    targets.update(_stale_citing_pages(done, set(targets)))
+    for page_id, (title, trigger_ids) in targets.items():
         try:
             created = compact_page(
                 page_id,
                 change_summary=f"원문 「{title}」에서 인용한 문단이 바뀌어 최신 버전으로 다시 구성",
-                processed=processed,
+                processed=run_version_ids,
             )["proposal_id"]
         except Exception as exc:
             logger.warning(
@@ -164,7 +206,27 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
             )
             continue
         if created:
-            summary["proposals_created"] += 1
+            dups = Proposal.objects.filter(
+                wiki_page_id=page_id,
+                status=Proposal.Status.PENDING,
+            ).exclude(reason=Proposal.Reason.COMPACTION)
+            dup_ids = [
+                p.pk
+                for p in dups
+                if str((p.candidate_json or {}).get("source_version_id") or "") in trigger_ids
+            ]
+            closed_this_run = 0
+            if dup_ids:
+                for p in dups.filter(pk__in=dup_ids):
+                    if (
+                        str((p.candidate_json or {}).get("source_version_id") or "")
+                        in run_version_ids
+                    ):
+                        closed_this_run += 1
+                Proposal.objects.filter(pk__in=dup_ids).update(status=Proposal.Status.REJECTED)
+            summary["proposals_created"] = max(
+                0, summary["proposals_created"] + 1 - closed_this_run
+            )
 
 
 def _trigger_auto_compaction(summary: dict) -> None:
@@ -221,8 +283,8 @@ def processed_source_versions() -> set[str]:
 def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     """아직 처리하지 않은 원문 최신 버전 (`processed_source_versions`에 없는 것).
 
-    `local_file` 문서는 동의 없이 외부 LLM으로 보내지 않도록 컴파일 여부와 상관없이 뺀다
-    (docs/SPEC.md §8.2). 삭제해 숨긴 문서(`archived_at`)도 뺀다.
+    `local_file` 문서는 위키가 인용한 것(사용자가 컴파일한 문서)만 포함해, 컴파일하지 않은
+    로컬 파일을 외부 LLM으로 보내지 않는다. 삭제해 숨긴 문서(`archived_at`)도 뺀다.
     """
     done = processed_source_versions() if done is None else done
     # DISTINCT ON은 PostgreSQL 전용이라 SQLite·PG 공용 상관 서브쿼리로 문서별 최신 버전을 고른다
@@ -231,8 +293,15 @@ def select_sources(done: set[str] | None = None) -> list[SourceVersion]:
     )
     latest = (
         SourceVersion.objects.select_related("document")
-        .exclude(document__source_type="local_file")
         .filter(document__archived_at__isnull=True)
+        .exclude(
+            Q(document__source_type="local_file")
+            & ~Q(
+                document_id__in=WikiCitation.objects.values(
+                    "source_chunk__source_version__document_id"
+                )
+            )
+        )
         .filter(version_no=Subquery(newest.values("version_no")[:1]))
     )
     return sorted((v for v in latest if str(v.id) not in done), key=lambda v: v.created_at)
@@ -304,13 +373,16 @@ def _candidates(
 ) -> tuple[list[tuple[WikiPage, WikiVersion]], dict[str, list[str]]]:
     """원문과 관련된 위키 문서, 현재 버전, 그리고 매칭된 소제목 목록.
 
-    검색 상위 3개 앞에, 이 원문의 이전 버전을 인용 중인 문서를 개수 제한 없이 넣는다.
+    인용 중인 문서(미변경 우선, 변경 문서는 별도 재구성 대상)와 검색 상위 3건을
+    `MAX_DREAMING_CANDIDATES`개까지 넣는다.
     """
     document = version.document
     query = " ".join([document.title, *(c.body_text for c in chunks[:3])])
     hits = contracts.search_wiki(query, top_k=CANDIDATE_PAGES * 3)
     searched = list(dict.fromkeys(str(hit["wiki_page_id"]) for hit in hits))[:CANDIDATE_PAGES]
-    ids = list(dict.fromkeys([*_citing_pages(version), *searched]))
+    citing = _citing_pages(version)
+    ordered_citing = sorted(citing, key=lambda pid: citing[pid])
+    ids = list(dict.fromkeys([*ordered_citing, *searched]))[:MAX_DREAMING_CANDIDATES]
     matched_sections: dict[str, list[str]] = {}
     for hit in hits:
         pid = str(hit["wiki_page_id"])

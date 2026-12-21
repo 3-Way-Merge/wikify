@@ -723,3 +723,198 @@ def test_dreaming_repair_keeps_alias_and_logs_safe_rule_codes(demo, monkeypatch,
     assert "quote_mismatch" in caplog.text and "non_candidate_slug" in caplog.text
     assert secret_quote not in caplog.text
     assert str(conflict.id) in caplog.text
+
+
+def test_refresh_tracked_sources_updates_changed_url_and_isolates_errors(demo, monkeypatch):
+    from collector import services as collector_services
+    from collector.ingest.extractors import extract_text_source
+
+    ok_doc = SourceDocument.objects.create(
+        source_type="url",
+        external_id="url:https://example.com/ok",
+        title="OK",
+        original_url="https://example.com/ok",
+    )
+    SourceVersion.objects.create(
+        document=ok_doc, version_no=1, content_hash="0" * 64, body_md="기존 내용"
+    )
+    bad_doc = SourceDocument.objects.create(
+        source_type="url",
+        external_id="url:https://example.com/bad",
+        title="BAD",
+        original_url="https://example.com/bad",
+    )
+    SourceVersion.objects.create(
+        document=bad_doc, version_no=1, content_hash="1" * 64, body_md="실패 문서"
+    )
+
+    def fake_extract(url, title=None):
+        from dataclasses import replace
+
+        if "bad" in url:
+            raise RuntimeError("network down")
+        draft = extract_text_source(title=title, text="새로 바뀐 충분한 원문 문장이다.")
+        return replace(
+            draft,
+            source_type=SourceDocument.SourceType.URL,
+            external_id=ok_doc.external_id,
+            original_url=url,
+        )
+
+    monkeypatch.setattr(collector_services, "extract_url_source", fake_extract)
+
+    first = collector_services.refresh_tracked_sources(include_urls=True)
+    second = collector_services.refresh_tracked_sources(include_urls=True)
+
+    assert first == {"local_updated": 0, "url_updated": 1}
+    assert second == {"local_updated": 0, "url_updated": 0}
+    assert SourceVersion.objects.filter(document=ok_doc).count() == 2
+
+
+def test_partial_recompaction_failure_retries_only_failed_page(demo, monkeypatch):
+    def edit(ordinal, text):
+        if ordinal == 5:
+            return None
+        return text.replace("500토큰", "300토큰") if ordinal == 7 else text
+
+    v2 = _note_v2(edit)
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+
+    from wiki import services as wiki_services
+
+    embedding_id = str(WikiPage.objects.get(slug="embedding").id)
+    real_compact = wiki_services.compact_page
+    calls = []
+    failed_once = False
+
+    def fail_embedding_once(page_id, **kwargs):
+        nonlocal failed_once
+        calls.append(str(page_id))
+        if str(page_id) == embedding_id and not failed_once:
+            failed_once = True
+            raise RuntimeError("transient llm error")
+        return real_compact(page_id, **kwargs)
+
+    monkeypatch.setattr(wiki_services, "compact_page", fail_embedding_once)
+    first = run_dreaming()
+    Job.objects.create(
+        job_type="dreaming", input_hash="m95", status="succeeded", result_summary=first
+    )
+
+    assert Proposal.objects.filter(wiki_page__slug="chunking", reason="compaction").count() == 1
+    assert Proposal.objects.filter(wiki_page__slug="embedding", reason="compaction").count() == 0
+
+    calls.clear()
+    run_dreaming()
+
+    # 이미 대기 제안이 있는 chunking은 건너뛰고 실패했던 embedding만 다시 재구성한다
+    assert calls == [embedding_id]
+    assert Proposal.objects.filter(wiki_page__slug="embedding", reason="compaction").count() == 1
+    assert Proposal.objects.filter(wiki_page__slug="chunking", reason="compaction").count() == 1
+    assert str(v2.id) in first["source_version_ids"]
+
+
+def test_rejected_recompaction_proposal_is_not_regenerated(demo, monkeypatch):
+    _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰") if ordinal == 7 else text)
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+
+    first = run_dreaming()
+    Job.objects.create(
+        job_type="dreaming", input_hash="m95", status="succeeded", result_summary=first
+    )
+    proposals = Proposal.objects.filter(reason="compaction")
+    assert proposals.count() >= 1
+    for proposal in proposals:
+        decide_proposal(proposal.id, "reject")
+    created = proposals.count()
+
+    from wiki import services as wiki_services
+
+    calls = []
+    monkeypatch.setattr(wiki_services, "compact_page", lambda *a, **k: calls.append(a))
+    run_dreaming()
+
+    assert calls == []
+    assert Proposal.objects.filter(reason="compaction").count() == created
+
+
+def test_recompaction_supersedes_duplicate_patch_proposal_for_same_v2(demo, monkeypatch):
+    v2 = _note_v2(
+        lambda ordinal, text: text.replace("500토큰", "300토큰") if ordinal == 7 else text
+    )
+    changed_chunk = SourceChunk.objects.get(source_version=v2, ordinal=7)
+    quote = _sentence(changed_chunk.body_text)
+
+    def dreaming(document, chunks, pages):
+        return LlmDreamingResult(
+            relevant=True,
+            updates=[
+                LlmDreamingUpdate(
+                    slug="chunking",
+                    change_summary="충돌 패치",
+                    ops=[
+                        LlmDreamingOp(
+                            op="replace",
+                            sentence_id="s1",
+                            section_title=None,
+                            text=quote,
+                            citations=[
+                                LlmCitation(source_chunk_id=str(changed_chunk.id), quote_text=quote)
+                            ],
+                        )
+                    ],
+                )
+            ],
+            new_pages=[],
+        )
+
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", dreaming)
+
+    summary = run_dreaming()
+
+    pending = list(Proposal.objects.filter(wiki_page__slug="chunking", status="pending"))
+    rejected = list(Proposal.objects.filter(wiki_page__slug="chunking", status="rejected"))
+    assert len(pending) == 1 and pending[0].reason == "compaction"
+    assert len(rejected) == 1 and rejected[0].reason == "conflict"
+    assert summary["proposals_created"] == 1
+
+
+def test_dreaming_candidates_capped_at_max_limit(demo, monkeypatch):
+    from wiki import services as wiki_services
+
+    v1 = SourceVersion.objects.get(document_id=RAG_NOTE_DOC, version_no=1)
+    chunk = SourceChunk.objects.filter(source_version=v1).order_by("ordinal").first()
+    # 시드 위키 3건에 더해 7건을 추가해 총 10건이 v1을 인용하게 만든다
+    schema = WikiSchema.objects.first()
+    for i in range(7):
+        page = WikiPage.objects.create(slug=f"extra-{i}", title=f"Extra {i}", current_version_no=1)
+        version = WikiVersion.objects.create(
+            wiki_page=page,
+            version_no=1,
+            schema=schema,
+            body_md=f"## 개요\n추가 문서 {i}다.[1]",
+            sentences_json=[
+                {"sentence_id": "s1", "text": f"추가 문서 {i}다.", "user_edited": False}
+            ],
+            metadata_json={},
+            author_type=WikiVersion.AuthorType.LLM,
+        )
+        WikiCitation.objects.create(
+            wiki_version=version,
+            sentence_id="s1",
+            source_chunk=chunk,
+            quote_text=chunk.body_text[:20],
+        )
+    v2 = _note_v2(
+        lambda ordinal, text: text.replace("500토큰", "300토큰") if ordinal == 7 else text
+    )
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+
+    candidates, _ = wiki_services._candidates(
+        v2, list(SourceChunk.objects.filter(source_version=v2))
+    )
+
+    assert len(candidates) == wiki_services.MAX_DREAMING_CANDIDATES

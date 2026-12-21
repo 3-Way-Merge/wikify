@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections import deque
 from datetime import timedelta
@@ -29,7 +30,7 @@ from collector.ingest.extractors import (
     extract_text_source,
     extract_url_source,
 )
-from collector.ingest.local_folder import collect_local_folder, get_folder
+from collector.ingest.local_folder import allowed_folders, collect_local_folder, get_folder
 from collector.ingest.normalization import compute_job_input_hash
 from collector.ingest.notion import (
     build_notion_ingest_draft,
@@ -449,6 +450,58 @@ def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, 
             lambda: recompact_without_archived_sources(page_ids, title),
         )
         return "archived", job, len(orphan_ids)
+
+
+def refresh_tracked_sources(*, include_urls: bool = True) -> dict[str, int]:
+    """컴파일된 로컬 `.md` 원문과 URL 원문의 변경분을 재수집해 새 `SourceVersion`을 만든다.
+
+    로컬 파일은 위키가 인용한 문서(사용자가 컴파일한 문서)만 다시 읽는다. 가져오기만 했거나
+    한 번도 가져오지 않은 파일은 읽지 않는다. 개별 폴더·URL 실패는 경고 로그만 남기고 계속한다.
+    절대 경로와 예외 문구는 로그에 싣지 않는다.
+    """
+    counts = {"local_updated": 0, "url_updated": 0}
+    tracked = set(
+        SourceDocument.objects.filter(
+            source_type=SourceDocument.SourceType.LOCAL_FILE,
+            archived_at__isnull=True,
+            pk__in=WikiCitation.objects.values("source_chunk__source_version__document_id"),
+        ).values_list("external_id", flat=True)
+    )
+    for folder in allowed_folders() if tracked else []:
+        if not os.path.isdir(folder.root):
+            logger.warning("Local folder %s is unavailable for refresh", folder.id)
+            continue
+        try:
+            summary = collect_local_folder(folder, tracked)
+        except Exception as exc:
+            logger.warning(
+                "Local folder refresh failed for %s with %s", folder.id, type(exc).__name__
+            )
+            continue
+        counts["local_updated"] += int(summary.get("versions_created", 0))
+    if not include_urls:
+        return counts
+    urls = (
+        SourceDocument.objects.filter(
+            source_type=SourceDocument.SourceType.URL, archived_at__isnull=True
+        )
+        .exclude(original_url__isnull=True)
+        .exclude(original_url="")
+        .order_by("collected_at", "id")
+    )
+    for document in urls:
+        try:
+            draft = extract_url_source(url=document.original_url, title=document.title)
+            if SourceVersion.objects.filter(
+                document=document, content_hash=draft.content_hash
+            ).exists():
+                continue
+            save_source_version(draft)
+        except Exception as exc:
+            logger.warning("URL refresh failed for %s with %s", document.id, type(exc).__name__)
+            continue
+        counts["url_updated"] += 1
+    return counts
 
 
 def create_topic(*, keyword: str, channel: str, exclude_rules: str | None = None) -> Topic:
