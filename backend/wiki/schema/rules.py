@@ -27,4 +27,4 @@ class RulesJson(BaseModel):
 
 
 class RecommendedTree(BaseModel):
-    paths: list[list[str]] = Field(min_length=1, max_length=50)
+    paths: list[list[str]] = Field(min_length=1)

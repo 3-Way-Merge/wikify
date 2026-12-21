@@ -40,7 +40,9 @@ def test_schema_list_returns_paginated_schemas_oldest_first(settings):
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {"count", "next", "previous", "results"}
-    assert [item["name"] for item in body["results"]] == ["older", "newer"]
+    # 마이그레이션이 넣은 프리셋 3종은 생성 시각이 더 늦어 뒤에 온다.
+    assert [item["name"] for item in body["results"]][:2] == ["older", "newer"]
+    assert body["count"] == 5
     assert all(set(item) == SCHEMA_KEYS for item in body["results"])
     assert body["results"][0]["created_at"] == "2026-12-07T00:00:00Z"
 

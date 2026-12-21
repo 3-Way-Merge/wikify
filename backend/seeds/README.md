@@ -3,7 +3,7 @@
 로컬 시연과 단위 테스트용 고정 데이터입니다.
 
 - **가상 원문 시드 5건 + 가상 위키 5건**: 초기 2 · 보강 1 · 충돌 1 · 노이즈 1 구성 (`sources/`, `wiki/`)
-- **프리셋 `WikiSchema` 3종 (`schemas.json`)**: `개념 위키`, `논문 리서치`, `이슈 브리핑`
+- **프리셋 `WikiSchema` 3종 (`schemas.json`)**: `개념 위키`, `논문 리서치`, `이슈 브리핑`. `migrate`(`wiki/migrations/0009_seed_preset_schemas.py`)가 `demo.json`과 같은 pk로 넣으므로 새 설치에도 있습니다.
 
 ## 가상 원문 5건 (`sources/`)
 
@@ -51,7 +51,7 @@ export DB=sqlite SQLITE_PATH=/tmp/wikify-eval/g.sqlite3
 
 ### `gold.json`을 만든 방법 (2026-12-18, `gpt-6-sol`, LLM 호출 11회)
 
-1. 빈 임시 SQLite에서 `migrate`하고 `schemas.json`의 프리셋 3종을 `WikiSchema(mode="preset", revision=1)`로 만듭니다.
+1. 빈 임시 SQLite에서 `migrate`하고 `schemas.json`의 프리셋 3종을 `WikiSchema(mode="preset", revision=1)`로 만듭니다. 지금은 `migrate`가 프리셋을 넣으므로 다시 만들 때는 아래 스크립트의 `WikiSchema.objects.create` 두 줄을 뺍니다(그대로 두면 같은 이름이 두 벌 생깁니다).
 2. 초기 원문 10건을 `text` 종류로 넣습니다(`extract_text_source` → `save_source_version`, 첫 줄 `# 제목`은 제목, 나머지는 본문).
 3. 프리셋 `개념 위키`로 `compile_sources`를 3·3·2·2건씩 네 번 부릅니다(호출 5회, 53문서, 실패 0).
 4. 보강·충돌·노이즈 6건을 같은 방법으로 넣고 `select_sources()`가 이 6건뿐인지 확인한 뒤 `run_dreaming()`을 부릅니다(호출 6회).

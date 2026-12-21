@@ -318,7 +318,6 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
                 ></span
               >
             </label>
-            <small v-if="preview.limit_reached">최대 50개까지 표시합니다.</small>
           </fieldset>
           <button class="btn btn-primary" type="submit" :disabled="!!preview && !checked.length">
             {{

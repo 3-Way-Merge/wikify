@@ -158,6 +158,51 @@ def fetch_notion_blocks_recursive(
     http_client = client or httpx.Client(follow_redirects=False)
     visited_count = 0
 
+    def _query_database_rows(database_id: str) -> list[dict[str, Any]]:
+        """DB 행(페이지) 메타 목록. 링크된 뷰·미공유 DB(400/403/404)는 그 DB만 건너뛴다."""
+        rows: list[dict[str, Any]] = []
+        body: dict[str, Any] = {"page_size": 100}
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise NotionUpstreamError("Notion 블록 조회 제한 시간을 초과했습니다.")
+            try:
+                response = http_client.post(
+                    f"{NOTION_API_BASE}/databases/{database_id}/query",
+                    headers=_notion_headers(token),
+                    json=body,
+                    timeout=min(remaining, 10.0),
+                )
+            except httpx.HTTPError as exc:
+                raise NotionUpstreamError("Notion 블록 조회 중 오류가 발생했습니다.") from exc
+            if response.status_code in (400, 403, 404):
+                return []
+            _handle_notion_status(response)
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise NotionUpstreamError("Notion 블록 응답을 해석할 수 없습니다.") from exc
+            for row in data.get("results", []):
+                if not row.get("id"):
+                    continue
+                rows.append(
+                    {
+                        "id": str(row["id"]),
+                        "title": _extract_page_title(row),
+                        "last_edited_time": (
+                            row.get("last_edited_time")
+                            if isinstance(row.get("last_edited_time"), str)
+                            else None
+                        ),
+                        "properties": (
+                            row.get("properties") if isinstance(row.get("properties"), dict) else {}
+                        ),
+                    }
+                )
+            if not data.get("has_more") or not data.get("next_cursor"):
+                return rows
+            body["start_cursor"] = data["next_cursor"]
+
     def _fetch_children(
         block_id: str,
         depth: int,
@@ -231,6 +276,8 @@ def fetch_notion_blocks_recursive(
                             depth + 1,
                             ancestors | {b_id},
                         )
+                elif b_type == "child_database" and b_id:
+                    block["_row_pages"] = _query_database_rows(b_id)
                 elif (
                     b_type not in ("child_page", "child_database")
                     and block.get("has_children")
@@ -368,6 +415,107 @@ def _render_table(table_block: dict[str, Any]) -> tuple[str, str]:
     return markdown, plain
 
 
+def _render_property_value(prop: Any) -> str:
+    if not isinstance(prop, dict):
+        return ""
+    ptype = prop.get("type")
+    val = prop.get(ptype)
+    text = ""
+    if ptype in ("title", "rich_text"):
+        text = render_rich_text(val, preserve_links=False)
+    elif ptype == "number":
+        text = "" if val is None else str(val)
+    elif ptype in ("select", "status", "created_by", "last_edited_by"):
+        text = str(val.get("name") or "") if isinstance(val, dict) else ""
+    elif ptype in ("multi_select", "people", "files"):
+        if isinstance(val, list):
+            text = ", ".join(
+                str(x.get("name") or "").strip()
+                for x in val
+                if isinstance(x, dict) and str(x.get("name") or "").strip()
+            )
+    elif ptype == "date":
+        if isinstance(val, dict):
+            start = str(val.get("start") or "")
+            end = str(val.get("end") or "")
+            text = f"{start} ~ {end}" if start and end else start
+    elif ptype == "checkbox":
+        text = "" if val is None else ("true" if val else "false")
+    elif ptype in ("url", "email", "phone_number", "created_time", "last_edited_time"):
+        text = str(val).strip() if val else ""
+    elif ptype == "unique_id":
+        if isinstance(val, dict) and val.get("number") is not None:
+            prefix = str(val.get("prefix") or "")
+            text = f"{prefix}-{val['number']}" if prefix else str(val["number"])
+    elif ptype == "formula":
+        if isinstance(val, dict):
+            ftype = val.get("type")
+            if ftype == "string":
+                text = str(val.get("string") or "")
+            elif ftype == "boolean":
+                text = "" if val.get("boolean") is None else ("true" if val["boolean"] else "false")
+            elif ftype:
+                text = _render_property_value({"type": ftype, ftype: val.get(ftype)})
+    elif ptype == "rollup" and isinstance(val, dict):
+        rtype = val.get("type")
+        if rtype == "array" and isinstance(val.get("array"), list):
+            items = [_render_property_value(item) for item in val["array"]]
+            text = ", ".join(item for item in items if item)
+        elif rtype:
+            text = _render_property_value({"type": rtype, rtype: val.get(rtype)})
+    return normalize_newlines(text).replace("\n", " ").strip()
+
+
+def _render_database_table(db_block: dict[str, Any]) -> tuple[str, str]:
+    rows = db_block.get("_row_pages") or []
+    if not rows:
+        return "", ""
+
+    title_cols: list[str] = []
+    other_cols: list[str] = []
+    seen_cols: set[str] = set()
+    for row in rows:
+        props = row.get("properties") or {}
+        for col, prop in props.items():
+            if col in seen_cols:
+                continue
+            seen_cols.add(col)
+            if isinstance(prop, dict) and prop.get("type") == "title":
+                title_cols.append(col)
+            else:
+                other_cols.append(col)
+    columns = [*title_cols, *other_cols]
+    if not columns:
+        return "", ""
+
+    matrix = [
+        [_render_property_value((row.get("properties") or {}).get(col)) for col in columns]
+        for row in rows
+    ]
+    kept_indices = [idx for idx in range(len(columns)) if any(r[idx] for r in matrix)]
+    if not kept_indices:
+        return "", ""
+
+    headers = [columns[idx] for idx in kept_indices]
+    data_rows = [[r[idx] for idx in kept_indices] for r in matrix]
+    data_rows = [r for r in data_rows if any(r)]
+    if not data_rows:
+        return "", ""
+
+    db_title = str((db_block.get("child_database") or {}).get("title") or "").strip()
+    plain_lines = [" | ".join(headers), *(" | ".join(r) for r in data_rows)]
+    if db_title:
+        plain_lines.insert(0, db_title)
+    plain = "\n".join(plain_lines)
+
+    table_rows = [headers, ["---"] * len(headers), *data_rows]
+    md_table = "\n".join(
+        "| " + " | ".join(cell.replace("|", r"\|") for cell in row) + " |" for row in table_rows
+    )
+    markdown = f"### {db_title}\n\n{md_table}" if db_title else md_table
+    return markdown, plain
+
+
 def compile_notion_blocks(
     blocks: list[dict[str, Any]],
     *,
@@ -422,6 +570,13 @@ def compile_notion_blocks(
                 child_page_ids.append(UUID(b_id).hex)
                 continue
             if b_type == "child_database":
+                # 속성 표는 부모 페이지 본문·청크로 포함하고, 본문·하위 페이지가 있는 행은
+                # 별도 원문으로 수집한다.
+                db_md, db_plain = _render_database_table(block)
+                if db_md:
+                    rendered_sections.append(db_md)
+                    _add_chunk(b_id, occ_path, db_plain)
+                child_page_ids.extend(UUID(row["id"]).hex for row in block.get("_row_pages", []))
                 continue
 
             if b_type in ("heading_1", "heading_2", "heading_3"):

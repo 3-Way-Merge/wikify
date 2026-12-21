@@ -160,15 +160,38 @@ def collect_tree(monkeypatch, settings, caplog):
     settings.ROOT_URLCONF = __name__
     settings.DEV_BYPASS_AUTH = True
 
-    def collect(blocks, *, edited=None, denied=None):
+    def collect(blocks, *, edited=None, denied=None, rows=None):
         calls = []
 
-        def request(_client, method, url, **_kwargs):
-            assert method == "GET"
+        def request(_client, method, url, **kwargs):
             path = url.removeprefix("https://api.notion.com/v1/")
             calls.append(path)
             if denied and path in denied:
                 return httpx.Response(denied[path], json={"message": SENTINEL_TOKEN})
+            if path.startswith("databases/"):
+                assert method == "POST" and path.endswith("/query")
+                # 행을 2개씩 끊어 돌려줘 start_cursor 이어 읽기를 확인한다.
+                ids = (rows or {})[path.split("/")[1]]
+                start = int(kwargs["json"].get("start_cursor", 0))
+                more = start + 2 < len(ids)
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "id": i,
+                                "properties": {
+                                    "title": {"type": "title", "title": [{"plain_text": i}]}
+                                },
+                                "last_edited_time": (edited or {}).get(i, "2024-01-01T00:00:00Z"),
+                            }
+                            for i in ids[start : start + 2]
+                        ],
+                        "has_more": more,
+                        "next_cursor": str(start + 2) if more else None,
+                    },
+                )
+            assert method == "GET"
             if path.startswith("pages/"):
                 page_id = path.removeprefix("pages/")
                 title = {"type": "title", "title": [{"plain_text": page_id}]}
@@ -287,12 +310,18 @@ def test_notion_hub_skips_inaccessible_children_databases_and_links(collect_tree
         ],
         child: [_paragraph("접근 가능")],
     }
-    denied = {f"pages/{forbidden}": 403, f"blocks/{missing}/children": 404}
+    # 링크된 DB 뷰는 조회가 거부된다. 그 DB만 건너뛰고 나머지는 계속 수집한다.
+    denied = {
+        f"pages/{forbidden}": 403,
+        f"blocks/{missing}/children": 404,
+        "databases/db/query": 404,
+    }
     assert collect_tree(blocks, denied=denied) == (
         2,
         [
             f"pages/{NOTION_UUID}",
             f"blocks/{NOTION_UUID}/children",
+            "databases/db/query",
             f"pages/{forbidden}",
             f"pages/{missing}",
             f"blocks/{missing}/children",
@@ -371,14 +400,33 @@ def test_archived_source_cannot_be_uploaded_again():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_notion_page_limit_includes_root(collect_tree):
-    children = [str(UUID(int=i)) for i in range(1, 51)]
+def test_notion_collects_database_rows_with_body_and_drops_plain_rows(collect_tree):
+    written, plain, nested, leaf = (str(UUID(int=i)) for i in range(1, 5))
+    blocks = {
+        NOTION_UUID: [{"id": "db", "type": "child_database", "has_children": False}],
+        written: [_paragraph("행 본문")],
+        plain: [],
+        nested: [_child(leaf)],
+        leaf: [_paragraph("행 아래 페이지")],
+    }
+    created, _calls = collect_tree(blocks, rows={"db": [written, plain, nested]})
+    assert created == 4
+    saved = set(SourceDocument.objects.values_list("external_id", flat=True))
+    assert saved == {NOTION_HEX_ID, *(UUID(p).hex for p in (written, nested, leaf))}
+
+    # 행을 건너뛰던 시절에 "수정 전까지 스킵"으로 저장한 상위 버전도 다시 읽는다.
+    hub = SourceVersion.objects.get(document__external_id=NOTION_HEX_ID)
+    hub.metadata_json["skip_until_edited"] = True
+    SourceVersion.objects.filter(pk=hub.pk).update(metadata_json=hub.metadata_json)
+    assert "databases/db/query" in collect_tree(blocks, rows={"db": [written, plain, nested]})[1]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_has_no_page_count_limit(collect_tree):
+    children = [str(UUID(int=i)) for i in range(1, 61)]
     blocks = {page: [_paragraph("본문")] for page in children}
     blocks[NOTION_UUID] = [dict(_child(page), has_children=False) for page in children]
-    created, calls = collect_tree(blocks)
-    assert created == 50
-    assert len(calls) == 100
-    assert all(children[-1] not in path for path in calls)
+    assert collect_tree(blocks)[0] == 61
 
 
 @pytest.fixture
@@ -877,7 +925,7 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
     assert not Job.objects.exists()
     assert not SourceDocument.objects.exists()
     calls.clear()
-    for invalid in [[], None, ["bad"], [child] * 51]:
+    for invalid in [[], None, ["bad"]]:
         assert (
             client.post(url, {**body, "selected_page_ids": invalid}, format="json").status_code
             == 400
@@ -932,10 +980,247 @@ def test_preview_limits_and_timeout(monkeypatch):
         lambda **kw: [_child(str(UUID(int=i))) for i in range(1, 60)],
     )
     tree = services.preview_notion(**args)
-    assert len(tree["pages"]) == 50 and tree["limit_reached"]
+    assert len(tree["pages"]) == 60 and not tree["limit_reached"]
     from types import SimpleNamespace
 
     clock = iter([0, 0, 31])
     monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     with pytest.raises(NotionUpstreamError):
         services.preview_notion(**args)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_and_select_collect_includes_database_rows_and_nested_children(
+    monkeypatch, settings, django_assert_num_queries
+):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    written_row, nested_row, leaf = (str(UUID(int=i)) for i in (1, 2, 3))
+    titles = {
+        NOTION_UUID: "Learning Logs",
+        written_row: "행 본문",
+        nested_row: "일자 기록",
+        leaf: "하위 학습 노트",
+    }
+    edited = {
+        NOTION_UUID: "2024-01-01T00:00:00Z",
+        written_row: "2024-01-02T00:00:00Z",
+        nested_row: "2024-01-03T00:00:00Z",
+        leaf: "2024-01-04T00:00:00Z",
+    }
+    calls = []
+
+    def request(_client, method, url, **kwargs):
+        path = url.removeprefix("https://api.notion.com/v1/")
+        calls.append((method, path))
+        if path == "databases/db/query":
+            assert method == "POST"
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": row_id,
+                            "properties": {
+                                "title": {
+                                    "type": "title",
+                                    "title": [{"plain_text": titles[row_id]}],
+                                }
+                            },
+                            "last_edited_time": edited[row_id],
+                        }
+                        for row_id in (written_row, nested_row)
+                    ],
+                    "has_more": False,
+                },
+            )
+        assert method == "GET"
+        if path.startswith("pages/"):
+            page_id = path.removeprefix("pages/")
+            return httpx.Response(
+                200,
+                json={
+                    "properties": {
+                        "title": {"type": "title", "title": [{"plain_text": titles[page_id]}]}
+                    },
+                    "last_edited_time": edited[page_id],
+                },
+            )
+        block_id = path.split("/")[1]
+        if block_id == NOTION_UUID:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [{"id": "db", "type": "child_database", "has_children": False}],
+                    "has_more": False,
+                },
+            )
+        if block_id == written_row:
+            return httpx.Response(
+                200, json={"results": [_paragraph("본문이 있는 행")], "has_more": False}
+            )
+        if block_id == nested_row:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": leaf,
+                            "type": "child_page",
+                            "child_page": {"title": titles[leaf]},
+                            "last_edited_time": edited[leaf],
+                            "has_children": False,
+                        }
+                    ],
+                    "has_more": False,
+                },
+            )
+        if block_id == leaf:
+            return httpx.Response(
+                200, json={"results": [_paragraph("하위 페이지 본문")], "has_more": False}
+            )
+        return httpx.Response(200, json={"results": [], "has_more": False})
+
+    monkeypatch.setattr(httpx.Client, "request", request)
+    body = {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL}
+    client = APIClient()
+    url = "/api/sources/notion/"
+    with django_assert_num_queries(1) as queries:
+        res = client.post(url + "preview/", body, format="json")
+    assert queries[0]["sql"].startswith("SELECT")
+    assert res.status_code == 200
+    assert not Job.objects.exists()
+    assert not SourceDocument.objects.exists()
+    pages = res.json()["pages"]
+    assert res.json()["limit_reached"] is False
+    assert [(p["page_id"], p["title"], p["depth"], p["last_edited_time"]) for p in pages] == [
+        (NOTION_HEX_ID, "Learning Logs", 0, edited[NOTION_UUID]),
+        (UUID(written_row).hex, "행 본문", 1, edited[written_row]),
+        (UUID(nested_row).hex, "일자 기록", 1, edited[nested_row]),
+        (UUID(leaf).hex, "하위 학습 노트", 2, edited[leaf]),
+    ]
+    assert all(len(p["path"]) == p["depth"] + 1 for p in pages)
+    assert ("GET", f"pages/{written_row}") not in calls
+    assert ("GET", f"pages/{nested_row}") not in calls
+
+    job = _wait_job(
+        client.post(
+            url,
+            {**body, "selected_page_ids": [written_row, nested_row, leaf]},
+            format="json",
+        ).json()["job_id"]
+    )
+    assert job.status == Job.Status.SUCCEEDED
+    summary = job.result_summary
+    assert summary["documents_collected"] == 2
+    assert set(SourceDocument.objects.values_list("external_id", flat=True)) == {
+        UUID(written_row).hex,
+        UUID(leaf).hex,
+    }
+    assert summary["skipped_page_ids"] == [UUID(nested_row).hex]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_notion_extracts_property_only_database_as_table_chunk(monkeypatch, settings):
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    row1, row2 = (str(UUID(int=i)) for i in (1, 2))
+    db_rows = [
+        {
+            "id": row1,
+            "last_edited_time": "2024-01-01T00:00:00Z",
+            "properties": {
+                "이름": {"type": "title", "title": [{"plain_text": "BM25"}]},
+                "분류": {"type": "select", "select": {"name": "검색"}},
+                "태그": {"type": "multi_select", "multi_select": [{"name": "키워드"}]},
+                "점수": {"type": "number", "number": 8},
+                "날짜": {"type": "date", "date": {"start": "2026-12-01"}},
+                "완료": {"type": "checkbox", "checkbox": True},
+                "메모": {"type": "rich_text", "rich_text": [{"plain_text": "희소 검색"}]},
+                "빈열": {"type": "rich_text", "rich_text": []},
+            },
+        },
+        {
+            "id": row2,
+            "last_edited_time": "2024-01-02T00:00:00Z",
+            "properties": {
+                "이름": {"type": "title", "title": [{"plain_text": "RRF"}]},
+                "분류": {"type": "select", "select": {"name": "결합"}},
+                "태그": {"type": "multi_select", "multi_select": [{"name": "랭킹"}]},
+                "점수": {"type": "number", "number": 60},
+                "날짜": {
+                    "type": "date",
+                    "date": {"start": "2026-12-02", "end": "2026-12-03"},
+                },
+                "완료": {"type": "checkbox", "checkbox": False},
+                "메모": {"type": "rich_text", "rich_text": [{"plain_text": "순위|합산"}]},
+                "빈열": {"type": "rich_text", "rich_text": []},
+            },
+        },
+    ]
+
+    def request(_client, method, url, **kwargs):
+        path = url.removeprefix("https://api.notion.com/v1/")
+        if path == "databases/db/query":
+            assert method == "POST"
+            return httpx.Response(200, json={"results": db_rows, "has_more": False})
+        assert method == "GET"
+        if path == f"pages/{NOTION_UUID}":
+            return httpx.Response(
+                200,
+                json={
+                    "properties": {
+                        "title": {"type": "title", "title": [{"plain_text": "학습 허브"}]}
+                    },
+                    "last_edited_time": "2024-01-01T00:00:00Z",
+                },
+            )
+        if path.startswith("pages/"):
+            return httpx.Response(
+                200,
+                json={"properties": {}, "last_edited_time": "2024-01-01T00:00:00Z"},
+            )
+        if path == f"blocks/{NOTION_UUID}/children":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "db",
+                            "type": "child_database",
+                            "child_database": {"title": "학습 용어집"},
+                            "has_children": False,
+                        }
+                    ],
+                    "has_more": False,
+                },
+            )
+        return httpx.Response(200, json={"results": [], "has_more": False})
+
+    monkeypatch.setattr(httpx.Client, "request", request)
+    res = APIClient().post(
+        "/api/sources/notion/",
+        {"notion_token": SENTINEL_TOKEN, "page_url": NOTION_URL},
+        format="json",
+    )
+    assert res.status_code == 202
+    job = _wait_job(res.json()["job_id"])
+    assert job.status == Job.Status.SUCCEEDED
+    assert SourceDocument.objects.count() == 1
+
+    hub = SourceVersion.objects.get()
+    assert "### 학습 용어집" in hub.body_md
+    assert "| 이름 | 분류 | 태그 | 점수 | 날짜 | 완료 | 메모 |" in hub.body_md
+    assert "| --- | --- | --- | --- | --- | --- | --- |" in hub.body_md
+    assert (
+        "| RRF | 결합 | 랭킹 | 60 | 2026-12-02 ~ 2026-12-03 | false | 순위\\|합산 |" in hub.body_md
+    )
+    assert "빈열" not in hub.body_md
+
+    chunk = SourceChunk.objects.get(source_version=hub)
+    assert chunk.body_text.splitlines() == [
+        "학습 용어집",
+        "이름 | 분류 | 태그 | 점수 | 날짜 | 완료 | 메모",
+        "BM25 | 검색 | 키워드 | 8 | 2026-12-01 | true | 희소 검색",
+        "RRF | 결합 | 랭킹 | 60 | 2026-12-02 ~ 2026-12-03 | false | 순위|합산",
+    ]

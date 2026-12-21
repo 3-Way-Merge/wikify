@@ -40,7 +40,7 @@ class SelectedDocument(serializers.Serializer):
 
 class RecommendationRequest(serializers.Serializer):
     collection_job_id = serializers.UUIDField()
-    documents = SelectedDocument(many=True, allow_empty=False, max_length=50)
+    documents = SelectedDocument(many=True, allow_empty=False)
 
 
 class RecommendationView(APIView):
