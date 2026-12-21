@@ -55,6 +55,8 @@ const removeJob = ref(null);
 const removeNote = ref("");
 const removeError = ref("");
 const hasProposals = ref(false);
+// 이 원문만 인용한 위키 문서(고아): 이력을 남기고 목록에서 빼기(hide) 또는 이력까지 지우기(purge)
+const orphanMode = ref("hide");
 // 삭제 확인이 열리면 누른 버튼 대신 [취소]로 포커스를 옮긴다
 const vFocus = { mounted: (el) => el.focus() };
 
@@ -184,15 +186,18 @@ async function removeSelected() {
   hasProposals.value = false;
   const gone = [];
   const failed = [];
+  const mode = orphanMode.value;
   let archived = 0;
+  let orphans = 0;
   try {
     // 원문 삭제는 위키 작업 중에 막히므로(409), 한 건씩 보내고 재구성 Job이 끝난 뒤 다음으로 간다
     for (const id of [...selected.value]) {
       leaving.signal.throwIfAborted();
-      const res = await api(`/sources/${id}/`, { method: "DELETE" });
+      const res = await api(`/sources/${id}/?orphans=${mode}`, { method: "DELETE" });
       gone.push(id);
       if (imported.value?.rows.some((row) => row.id === id)) imported.value = null;
       if (res.result === "archived") archived += 1;
+      orphans += res.orphan_pages;
       if (!res.job_id) continue;
       removeJob.value = res;
       const done = await waitForJob(res.job_id, (j) => (removeJob.value = j), leaving.signal);
@@ -217,6 +222,12 @@ async function removeSelected() {
   if (!gone.length) return;
   const notes = [`${gone.length}건을 삭제했습니다.`];
   if (archived) notes.push(`${archived}건은 위키가 인용한 원문이라 숨겼습니다.`);
+  if (orphans)
+    notes.push(
+      mode === "purge"
+        ? `이 원문만 인용한 위키 문서 ${orphans}개를 이력까지 지웠습니다.`
+        : `이 원문만 인용한 위키 문서 ${orphans}개를 목록에서 뺐습니다. 이전 버전은 기록으로만 남습니다.`
+    );
   if (hasProposals.value)
     notes.push("관련 문서의 재구성 제안을 수락해야 위키와 검색에 반영됩니다.");
   if (failed.length)
@@ -353,9 +364,16 @@ onMounted(async () => {
         </SourceJobProgress>
         <p v-if="compileError" class="save-error" role="alert">{{ compileError }}</p>
         <p v-if="confirming" class="notice">
-          위키가 인용한 원문은 숨기고, 현재 인용 중인 문서마다 재구성 제안을 만듭니다. 제안을
-          수락해야 위키와 검색에 반영됩니다. 인용되지 않은 원문은 바로 지워집니다. 숨긴 원문은 다시
-          수집할 수 없습니다.
+          위키가 인용한 원문은 숨기고, 다른 원문도 인용하는 문서는 남은 원문으로 재구성 제안을
+          만듭니다. 제안을 수락해야 위키와 검색에 반영됩니다. 인용되지 않은 원문은 바로 지워집니다.
+          숨긴 원문은 다시 수집할 수 없고, 나중에 완전 삭제로 바꿀 수도 없습니다.
+          <br />
+          이 원문만 인용한 문서는
+          {{
+            orphanMode === "purge"
+              ? "직접 쓴 메모를 포함한 모든 버전과 제안, 그 문서를 인용한 챗 기록까지 되돌릴 수 없게 지웁니다."
+              : "목록과 검색에서 바로 빠집니다. 직접 쓴 메모를 포함한 이전 버전은 기록으로만 남고 다시 열 수는 없습니다."
+          }}
         </p>
         <SourceJobProgress
           v-if="removeJob"
@@ -399,7 +417,20 @@ onMounted(async () => {
         </p>
         <div v-if="confirming" class="confirm" role="group" aria-label="원문 삭제 확인">
           <span>{{ selected.length }}건을 삭제할까요?</span>
-          <button type="button" class="btn btn-danger" @click="removeSelected">삭제</button>
+          <fieldset>
+            <legend>이 원문만 인용한 위키 문서는</legend>
+            <label
+              ><input v-model="orphanMode" type="radio" name="orphans" value="hide" />목록에서
+              빼기</label
+            >
+            <label
+              ><input v-model="orphanMode" type="radio" name="orphans" value="purge" />이력까지
+              삭제</label
+            >
+          </fieldset>
+          <button type="button" class="btn btn-danger" @click="removeSelected">
+            {{ orphanMode === "purge" ? "완전 삭제" : "삭제" }}
+          </button>
           <button v-focus type="button" class="btn" @click="confirming = false">취소</button>
         </div>
         <template v-else>
@@ -407,7 +438,10 @@ onMounted(async () => {
             type="button"
             class="btn"
             :disabled="!selected.length || adding || compiling || removing"
-            @click="confirming = true"
+            @click="
+              orphanMode = 'hide';
+              confirming = true;
+            "
           >
             삭제
           </button>
@@ -580,5 +614,23 @@ tr.fresh {
 }
 .confirm span {
   margin-right: 4px;
+}
+.confirm fieldset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 0 0;
+  padding: 0;
+  border: none;
+}
+.confirm legend {
+  float: left;
+  padding: 0;
+}
+.confirm label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 </style>
