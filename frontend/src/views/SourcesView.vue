@@ -2,7 +2,7 @@
 import SchemaSetup from "@/components/SchemaSetup.vue";
 // S02 원문 목록·등록·컴파일: 목록에서 원문을 고르고 아래 막대에서 위키를 만든다. 등록 폼은 우측 패널로 연다.
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { RouterLink, useRouter } from "vue-router";
+import { onBeforeRouteLeave, RouterLink, useRouter } from "vue-router";
 import { X } from "lucide-vue-next";
 import { api, apiAll, errorText, waitForJob } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
@@ -54,6 +54,11 @@ const vFocus = { mounted: (el) => el.focus() };
 
 // 화면을 떠나면 폴링을 멈추고, 끝난 컴파일이 사용자를 끌고 가지 않게 한다
 const leaving = new AbortController();
+onBeforeRouteLeave(
+  () =>
+    !removing.value ||
+    window.confirm("이미 요청한 삭제는 계속됩니다. 남은 삭제를 중단하고 이 화면을 떠날까요?")
+);
 onUnmounted(() => leaving.abort());
 
 const rows = computed(() => {
@@ -142,12 +147,14 @@ async function removeSelected() {
   try {
     // 원문 삭제는 위키 작업 중에 막히므로(409), 한 건씩 보내고 재구성 Job이 끝난 뒤 다음으로 간다
     for (const id of [...selected.value]) {
+      leaving.signal.throwIfAborted();
       const res = await api(`/sources/${id}/`, { method: "DELETE" });
       gone.push(id);
+      if (imported.value?.rows.some((row) => row.id === id)) imported.value = null;
       if (res.result === "archived") archived += 1;
       if (!res.job_id) continue;
       removeJob.value = res;
-      const done = await waitForJob(res.job_id, (j) => (removeJob.value = j));
+      const done = await waitForJob(res.job_id, (j) => (removeJob.value = j), leaving.signal);
       if (done.status === "failed") {
         removeError.value = `관련 위키를 다시 구성하지 못했습니다. ${done.error_message.replace(/^[A-Z_]+: /, "")}`;
         break;
@@ -204,6 +211,7 @@ onMounted(async () => {
         class="btn"
         data-panel="add"
         :aria-pressed="adding"
+        :disabled="confirming || removing"
         @click="adding = !adding"
       >
         원문 추가
@@ -262,6 +270,7 @@ onMounted(async () => {
                   <input
                     :id="`source-${row.id}`"
                     v-model="selected"
+                    :disabled="confirming || removing"
                     type="checkbox"
                     :value="row.id"
                   />
@@ -333,7 +342,7 @@ onMounted(async () => {
           <button
             type="button"
             class="btn"
-            :disabled="!selected.length || compiling || removing"
+            :disabled="!selected.length || adding || compiling || removing"
             @click="confirming = true"
           >
             삭제
