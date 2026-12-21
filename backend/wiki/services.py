@@ -9,7 +9,7 @@ import re
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import F, OuterRef, Subquery
 from django.shortcuts import get_object_or_404
 
 from collector.models import SourceChunk, SourceVersion
@@ -127,8 +127,43 @@ def run_dreaming() -> dict:
     summary["sources_read"] = len(summary["source_version_ids"])
     if first_error is not None and not summary["source_version_ids"]:
         raise first_error
+    # 원문 변경 재구성이 먼저다. 그 문서는 대기 중인 compaction 제안이 있어 누적 재구성이 건너뛴다
+    _recompact_changed_citations(versions, summary)
     _trigger_auto_compaction(summary)
     return summary
+
+
+def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -> None:
+    """이번에 처리한 v2 이상 원문이 인용 문단을 바꾸거나 지운 위키 문서마다 최신 원문 기준
+    재구성 Proposal(reason="compaction")을 만든다.
+
+    모든 add를 반영한 뒤 문서당 한 번 만들어 제안의 기준 버전이 밀리지 않게 한다. 실패한 문서는
+    건너뛰고(이미 커밋된 Dreaming 갱신은 되돌리지 않는다), 그 문서에서 Compaction을 다시 실행하면
+    `linked_source_chunks`가 같은 최신 원문 기준으로 제안을 다시 만든다.
+    """
+    processed = set(summary["source_version_ids"])
+    titles: dict[str, str] = {}
+    for version in versions:
+        if str(version.id) not in processed:
+            continue
+        for page_id, changed in _citing_pages(version).items():
+            if changed:
+                titles.setdefault(page_id, version.document.title)
+    for page_id, title in titles.items():
+        try:
+            created = compact_page(
+                page_id,
+                change_summary=f"원문 「{title}」에서 인용한 문단이 바뀌어 최신 버전으로 다시 구성",
+            )["proposal_id"]
+        except Exception as exc:
+            logger.warning(
+                "Recompaction after source change failed for page %s with %s",
+                page_id,
+                type(exc).__name__,
+            )
+            continue
+        if created:
+            summary["proposals_created"] += 1
 
 
 def _trigger_auto_compaction(summary: dict) -> None:
@@ -241,13 +276,40 @@ def _new_chunks(version: SourceVersion, done: set[str]) -> list[SourceChunk]:
     return [c for c in chunks if " ".join(c.body_text.split()) not in seen]
 
 
+def _citing_pages(version: SourceVersion) -> dict[str, bool]:
+    """현재 버전이 이 원문의 이전 버전 청크를 인용 중인 위키 문서와, 인용한 문단이 이 버전에서
+    바뀌었거나 지워졌는지(`{page_id: changed}`). v1이면 빈 dict다."""
+    if version.version_no <= 1:
+        return {}
+    texts = {
+        " ".join(text.split())
+        for text in SourceChunk.objects.filter(source_version=version).values_list(
+            "body_text", flat=True
+        )
+    }
+    changed: dict[str, bool] = {}
+    for page_id, text in WikiCitation.objects.filter(
+        wiki_version__version_no=F("wiki_version__wiki_page__current_version_no"),
+        source_chunk__source_version__document_id=version.document_id,
+        source_chunk__source_version__version_no__lt=version.version_no,
+    ).values_list("wiki_version__wiki_page_id", "source_chunk__body_text"):
+        key = str(page_id)
+        changed[key] = changed.get(key, False) or " ".join(text.split()) not in texts
+    return changed
+
+
 def _candidates(
-    document, chunks
+    version: SourceVersion, chunks
 ) -> tuple[list[tuple[WikiPage, WikiVersion]], dict[str, list[str]]]:
-    """원문과 관련된 위키 문서 상위 3개, 현재 버전, 그리고 매칭된 소제목 목록."""
+    """원문과 관련된 위키 문서, 현재 버전, 그리고 매칭된 소제목 목록.
+
+    검색 상위 3개 앞에, 이 원문의 이전 버전을 인용 중인 문서를 개수 제한 없이 넣는다.
+    """
+    document = version.document
     query = " ".join([document.title, *(c.body_text for c in chunks[:3])])
     hits = contracts.search_wiki(query, top_k=CANDIDATE_PAGES * 3)
-    ids = list(dict.fromkeys(str(hit["wiki_page_id"]) for hit in hits))[:CANDIDATE_PAGES]
+    searched = list(dict.fromkeys(str(hit["wiki_page_id"]) for hit in hits))[:CANDIDATE_PAGES]
+    ids = list(dict.fromkeys([*_citing_pages(version), *searched]))
     matched_sections: dict[str, list[str]] = {}
     for hit in hits:
         pid = str(hit["wiki_page_id"])
@@ -274,7 +336,7 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
     if not chunks:
         return stats
     chunk_texts = {str(c.id): c.body_text for c in chunks}
-    candidates, matched_sections = _candidates(version.document, chunks)
+    candidates, matched_sections = _candidates(version, chunks)
     pages = list(WikiPage.objects.order_by("title", "id"))
     messages = prompt.build_dreaming_messages(
         schema.rules_json,

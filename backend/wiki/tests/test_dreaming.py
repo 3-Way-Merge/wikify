@@ -11,6 +11,8 @@ from rest_framework.test import APIClient
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
 from wiki import llm
+from wiki.compaction import linked_source_chunks
+from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
     LlmDreamingOp,
@@ -26,7 +28,7 @@ from wiki.services import (
     save_user_edit,
     select_sources,
 )
-from wiki.versions import citations_of
+from wiki.versions import citations_of, current_version
 
 SOURCES = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "sources"
 PAGE_IDS = {
@@ -442,3 +444,115 @@ def test_new_pages_use_latest_succeeded_compile_schema_else_concept_preset(demo)
         )
 
     assert run_dreaming()["schema_id"] == "00000005-0000-4000-8000-000000000003"
+
+
+RAG_NOTE_DOC = "00000002-0000-4000-8000-000000000001"  # rag·chunking·embedding이 인용
+
+
+def _note_v2(edit):
+    """시드 원문 「RAG 스터디 노트」 v1을 문단마다 `edit`으로 고쳐 v2를 만든다. None이면 지운다."""
+    v1 = SourceVersion.objects.get(document_id=RAG_NOTE_DOC, version_no=1)
+    paragraphs = [
+        text
+        for chunk in SourceChunk.objects.filter(source_version=v1).order_by("ordinal")
+        if (text := edit(chunk.ordinal, chunk.body_text)) is not None
+    ]
+    body = "\n\n".join(paragraphs)
+    v2 = SourceVersion.objects.create(
+        document_id=RAG_NOTE_DOC,
+        version_no=2,
+        content_hash=hashlib.sha256(body.encode()).hexdigest(),
+        body_md=body,
+    )
+    for i, paragraph in enumerate(paragraphs, 1):
+        SourceChunk.objects.create(
+            source_version=v2, locator=f"p{i}", body_text=paragraph, ordinal=i
+        )
+    return v2
+
+
+def _linked_texts(slug):
+    page = WikiPage.objects.get(slug=slug)
+    sources = linked_source_chunks(current_version(page))
+    return {chunk.body_text for _, chunks in sources for chunk in chunks}
+
+
+def test_source_v2_edit_and_delete_reach_every_citing_page(demo, monkeypatch):
+    """v2에서 고치고 지운 문단을 인용한 문서는 검색에 안 걸려도 빠짐없이 재구성 제안을 받는다."""
+    v1_texts = dict(
+        SourceChunk.objects.filter(source_version__document_id=RAG_NOTE_DOC).values_list(
+            "ordinal", "body_text"
+        )
+    )
+
+    def edit(ordinal, text):
+        if ordinal == 5:  # embedding만 인용
+            return None
+        return text.replace("500토큰", "300토큰") if ordinal == 7 else text  # chunking만 인용
+
+    v2 = _note_v2(edit)
+    candidates = []
+
+    def dreaming(document, chunks, pages):
+        candidates.extend(page.slug for page in pages)
+        return NOT_RELEVANT
+
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", dreaming)
+
+    summary = run_dreaming()
+
+    # 검색이 아무것도 못 찾아도 v1을 인용 중인 문서는 모두 Dreaming 후보다
+    assert set(candidates) == {"rag", "chunking", "embedding"}
+    proposals = {p.wiki_page.slug: p for p in Proposal.objects.all()}
+    # rag는 인용한 문단이 그대로라 재구성하지 않는다
+    assert set(proposals) == {"chunking", "embedding"}
+    assert summary["proposals_created"] == 2 and summary["pages_updated"] == 0
+    v2_ids = {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    for proposal in proposals.values():
+        cited = {c["source_chunk_id"] for c in proposal.candidate_json["citations"]}
+        assert proposal.reason == "compaction" and proposal.status == "pending"
+        assert cited and cited <= v2_ids
+        assert proposal.base_version.version_no == proposal.wiki_page.current_version_no
+        assert "RAG 스터디 노트" in proposal.candidate_json["change_summary"]
+    # 고친 문단은 고친 판으로 이어지고, 지운 문단은 어디에도 남지 않으며 다른 문서로 새지 않는다
+    edited = v1_texts[7].replace("500토큰", "300토큰")
+    assert edited in _linked_texts("chunking") and v1_texts[7] not in _linked_texts("chunking")
+    assert edited not in _linked_texts("embedding")
+    assert all(v1_texts[5] not in _linked_texts(s) for s in ("rag", "chunking", "embedding"))
+
+
+def test_source_v2_that_only_deletes_a_paragraph_still_proposes_recompaction(demo, monkeypatch):
+    v2 = _note_v2(lambda ordinal, text: None if ordinal == 5 else text)
+    calls = []
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: calls.append(args))
+
+    summary = run_dreaming()
+
+    # 새 문단이 없어 Dreaming LLM은 부르지 않지만, 지운 문단을 인용한 문서는 재구성 제안을 받는다
+    assert calls == [] and summary["source_version_ids"] == [str(v2.id)]
+    proposal = Proposal.objects.get()
+    assert (proposal.wiki_page.slug, proposal.reason) == ("embedding", "compaction")
+    v2_ids = {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    assert {c["source_chunk_id"] for c in proposal.candidate_json["citations"]} <= v2_ids
+
+
+def test_user_edit_citing_a_deleted_paragraph_is_left_to_review(demo, monkeypatch):
+    """출처를 다시 검증할 수 있는 사용자 문장만 보존한다(출처 무결성 우선). 나머지는 Diff로 본다."""
+    page = WikiPage.objects.get(slug="embedding")
+    v1 = current_version(page)
+    texts = {s["sentence_id"]: s["text"] for s in v1.sentences_json}
+    kept, lost = "직접 고친 임베딩 정의 문장이다.", "직접 고친 거리 측정 문장이다."
+    body = v1.body_md.replace(texts["s1"], kept).replace(texts["s4"], lost)  # s4만 5번 문단 인용
+    save_user_edit(page.id, 1, body)
+    _note_v2(lambda ordinal, text: None if ordinal == 5 else text)
+
+    run_dreaming()
+
+    after = Proposal.objects.get(wiki_page=page).candidate_json
+    assert kept in after["after_body_md"] and lost not in after["after_body_md"]
+    assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [kept]

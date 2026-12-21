@@ -8,12 +8,13 @@
 import hashlib
 import json
 import logging
+from difflib import SequenceMatcher
 
 from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
-from collector.models import SourceChunk, SourceDocument
+from collector.models import SourceChunk, SourceDocument, SourceVersion
 from config.exceptions import ApiError
 from wiki import credentials, llm
 from wiki.compiler import mock, prompt
@@ -33,11 +34,15 @@ from wiki.versions import citations_of, current_version
 
 logger = logging.getLogger(__name__)
 
+# 인용 문단이 원문 새 버전에서 사라졌을 때, 이만큼 비슷한 새 문단을 그 문단을 고친 판으로 본다
+SUCCESSOR_RATIO = 0.5
+
 
 def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, list[SourceChunk]]]:
     """현재 위키 버전의 `WikiCitation`에 연결된 원문 청크를 원문 문서별로 모아 돌려준다.
 
     삭제해 숨긴 원문(`archived_at`)의 청크는 뺀다. 재구성 결과가 그 원문을 다시 인용하지 않게 한다.
+    원문의 이전 버전 청크는 최신 버전 청크로 바꾼다(`_latest_chunks`).
     """
     chunk_ids = list(
         WikiCitation.objects.filter(wiki_version=version)
@@ -60,7 +65,46 @@ def linked_source_chunks(version: WikiVersion) -> list[tuple[SourceDocument, lis
         if key not in grouped:
             grouped[key] = (doc, [])
         grouped[key][1].append(chunk)
-    return list(grouped.values())
+    return [
+        (doc, chunks) for doc, cited in grouped.values() if (chunks := _latest_chunks(doc, cited))
+    ]
+
+
+def _latest_chunks(document: SourceDocument, cited: list[SourceChunk]) -> list[SourceChunk]:
+    """인용한 청크를 원문 최신 버전의 같은 본문 청크로 바꾼다.
+
+    인용한 문단이 최신 버전에 없으면, 새로 생긴 문단 중 가장 비슷한 문단(`SUCCESSOR_RATIO` 이상)을
+    그 문단의 고친 판으로 보고 대신 넣는다. 비슷한 문단이 없으면 지운 문단이라 뺀다. `local_file`은
+    사용자가 시작한 컴파일로만 LLM에 보내므로(ADR 0004) 컴파일하지 않은 새 버전으로 바꾸지 않는다.
+    """
+    latest = SourceVersion.objects.filter(document=document).order_by("-version_no").first()
+    if document.source_type == "local_file" or all(c.source_version_id == latest.id for c in cited):
+        return cited
+
+    def norm(text: str) -> str:
+        return " ".join(text.split())
+
+    cited_texts = {norm(c.body_text) for c in cited}
+    old_texts = {
+        norm(text)
+        for text in SourceChunk.objects.filter(
+            source_version_id__in={c.source_version_id for c in cited} - {latest.id}
+        ).values_list("body_text", flat=True)
+    }
+    chunks = list(SourceChunk.objects.filter(source_version=latest).order_by("ordinal"))
+    added = [c for c in chunks if norm(c.body_text) not in old_texts]
+    successors = set()
+    for gone in cited_texts - {norm(c.body_text) for c in chunks}:
+        ratio, pk = max(
+            (
+                (SequenceMatcher(None, gone, norm(c.body_text), autojunk=False).ratio(), c.pk)
+                for c in added
+            ),
+            default=(0.0, None),
+        )
+        if ratio >= SUCCESSOR_RATIO:
+            successors.add(pk)
+    return [c for c in chunks if norm(c.body_text) in cited_texts or c.pk in successors]
 
 
 def versions_since_compaction(page: WikiPage, current: WikiVersion | None = None) -> int:
