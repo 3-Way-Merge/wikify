@@ -1,128 +1,144 @@
-# Wikify — 출처 검증 LLM 위키 · Dreaming · 하이브리드 RAG
+# Wikify — 문장마다 출처를 확인할 수 있는 개인 위키
 
-흩어진 개인 노트(Notion·로컬 Markdown·URL·PDF)를 **불변 원문 버전(Bronze)**으로 적재한 뒤, LLM이 스키마에 맞춰 **문장 단위 원문 출처가 코드로 검증된 개념별 위키(Gold)**로 컴파일하고, 새 원문 유입 시 **증분 갱신·문서 재구성(Dreaming & Compaction)**을 거쳐 **SQLite FTS5 + numpy 코사인 하이브리드 RAG**(비교용 Elasticsearch Nori + `dense_vector`)로 답하는 로컬 단독 실행 AI·데이터 파이프라인입니다.
+Wikify는 Notion 페이지, Markdown 파일, 웹 문서, PDF, 텍스트를 개념별 위키로 정리합니다. 본문의 인용 번호를 누르면 해당 문장을 뒷받침하는 원문을 볼 수 있습니다. 위키에 질문하면 챗봇이 근거가 있는 섹션을 찾아 답합니다.
 
-> **한 줄 차별점**: LLM 요약의 비결정성을 **코드 기반 출처 검증(`citations.py`) + 결정론적 `Proposal` 격리(`services.py`) + 타입 안전 후보 스키마(`proposals.py`)**로 통제하고, 패치 누적 시 연결 원문 청크 기반 **Compaction Diff 승인**으로 문서 일관성을 복원합니다.
+## 1. 원문에서 답변까지
 
----
-
-## 1. 아키텍처 및 데이터 흐름 (Bronze → Gold)
-
-로컬 PC에서 Django/DRF + Vue 3를 직접 실행하고, 기본 저장소는 Docker 없이 **SQLite 파일 2개**(SoT `wikify.sqlite3` + 파생 검색 색인 `search.sqlite3`)입니다. **PostgreSQL 16 + Elasticsearch 8.15.3 with Nori**(Docker)는 비교·개발용 스위치(`DB=postgres`, `SEARCH_BACKEND=elasticsearch`)로 남겼습니다([ADR 0006](docs/adr/0006-sqlite-standalone-migration.md)). Airflow 3컨테이너와 서버 전용 배포 설정은 로컬 단독 구조에 맞지 않아 제거했습니다.
+데스크톱 앱은 Docker 없이 실행됩니다. Django와 Vue 3가 로컬에서 동작하며 SQLite 파일 두 개에 데이터를 나눠 저장합니다.
 
 ```mermaid
 flowchart LR
-    S["원문 입력 (Notion / URL / PDF / 로컬 .md)"] --> PG_RAW["SQLite(WAL) · Bronze<br/>source_document / version / chunk (불변)"]
-    PG_RAW --> COMPILE["1. LLM Compile<br/>스키마 기반 위키 생성 + 4단 출처 코드 검증"]
-    PG_RAW --> DREAM["2. Dreaming & Compaction<br/>add 자동 반영 / 충돌·삭제·편집 → Proposal"]
-    COMPILE --> PG_WIKI["SQLite(WAL) · Gold<br/>wiki_page / wiki_version (불변) / wiki_citation"]
-    DREAM -->|자동 add · 사람 수락| PG_WIKI
-    PG_WIKI -->|transaction.on_commit| ES["SQLite FTS5 (파생 색인)<br/>BM25 + 768d float32 BLOB 코사인"]
-    ES -->|Python RRF k=60| RAG["3. 하이브리드 RAG 챗봇<br/>1차 점수 임계값 + 2차 LLM 근거/인용 관문"]
-    PG_WIKI <-->|편집 409 · Diff 검수| UI["Vue 3 워크스페이스 (localhost:5173)"]
+    S["Notion · Markdown · URL · PDF · 텍스트"] --> RAW["원문 버전과 청크"]
+    RAW --> C["위키 만들기<br/>문장별 출처 검증"]
+    C --> W["위키와 인용 이력"]
+    RAW --> D["Dreaming"]
+    D -->|안전한 추가| W
+    D -->|교체·삭제·직접 편집한 문서| P["변경 제안 검토"]
+    W --> M["문서 다듬기"]
+    M --> P
+    P -->|수락| W
+    W --> I["검색 색인<br/>FTS5 + numpy"]
+    I --> R["질문과 답변"]
+    RAW -.->|위키 근거가 부족할 때 한 번 조회| R
 ```
 
-- **SQLite 3 WAL (SoT, 비교용 PostgreSQL 16)**: `source_version`·`wiki_version` 불변 이력(DB·ORM 이중 차단), 문장↔청크 출처 FK, 동시 편집 `409 Conflict`, 중복 없는 `Job` 상태를 단일 진실 공급원으로 관리합니다. SQLite는 `BEGIN IMMEDIATE`로 쓰기 트랜잭션을 직렬화해 PostgreSQL의 행 잠금·advisory lock을 대신합니다.
-- **검색 (`contracts.py` 경계 분리)**: 기본은 SQLite FTS5 `unicode61` BM25와 float32 BLOB numpy 코사인을, 비교용 Elasticsearch는 Nori 형태소 BM25와 768차원 `dense_vector` kNN을 같은 Python-side RRF(`k=60`)로 결합합니다. `wiki/`는 [contracts.py](backend/search_rag/contracts.py)의 함수만 호출하므로 `SEARCH_BACKEND`만 바꿔 같은 10문항으로 비교할 수 있습니다(SQLite `hybrid` Hit@3 `8/8` · 평균 `48~67 ms`, [VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) §9).
+- `wikify.sqlite3`에 원문과 위키의 버전, 인용, 변경 제안, 작업 상태를 저장합니다. SQLite는 WAL 모드로 동작하며 `BEGIN IMMEDIATE`로 쓰기 작업을 직렬화합니다.
+- `search.sqlite3`에는 승인된 위키의 최신 버전을 H2·H3 섹션별로 색인합니다. [검색 모듈](backend/search_rag/contracts.py)은 FTS5의 BM25 순위와 numpy로 계산한 코사인 유사도 순위를 RRF(`k=60`)로 합칩니다. PostgreSQL 16과 Elasticsearch 8.15.3(Nori)은 [개발 및 비교 실험](docs/adr/0006-sqlite-standalone-migration.md)에 사용합니다.
 
----
+## 2. 위키 사용법
 
-## 2. 핵심 로직 3축
+### 원문 가져오기
 
-1. **LLM Compile (원문 → 출처 검증 위키)** — [compiler/service.py](backend/wiki/compiler/service.py), [citations.py](backend/wiki/validator/citations.py)
-   - LLM 출력을 문서 단위로 검증합니다: ① 서술 줄 끝 `[n]` 마커 누락 검사, ② 본문 `[n]`↔`sentences_json` 1:1 매핑, ③ 입력 `source_chunk_id` 실존 여부, ④ 공백·강조·Unicode NFC 정규화 후 10자 이상 원문 부분문자열 일치(`match_quote`) 확인 및 실제 원문 슬라이스로 치환.
-   - 실패한 문서만 오류 사유를 넣어 **1회 수리 재프롬프트**하고, 재실패한 문서는 반영하지 않아 환각을 차단합니다.
-2. **Dreaming & Compaction (증분 갱신 + 충돌 보호 + 재구성)** — [services.py](backend/wiki/services.py), [compaction.py](backend/wiki/compaction.py), [proposals.py](backend/wiki/proposals.py)
-   - **일상 Dreaming**: 이전 버전에 이미 있던 동일 문단 청크를 건너뛰고, 관련 위키 상위 3건과 대조해 모순 없는 추가(`add`)만 자동 반영합니다. 기존 내용 교체(`replace`)·삭제(`delete`)·사용자 직접 편집(`user_edited=True`) 문서의 변경은 모두 `Proposal(status="pending")`으로 격리합니다.
-   - **Compaction**: 패치가 누적(`>=5`회)되거나 문서가 길어지면(`>=4,000`자) 연결된 원문 청크만으로 문서를 재구성하고, 동일한 출처 검증을 통과한 뒤 `diff2html` 전체 Diff 검토·승인을 거쳐 새 버전으로 저장합니다.
-3. **하이브리드 RAG 챗봇 (2단계 보류 관문)** — [sqlite_index.py](backend/search_rag/sqlite_index.py)(기본), [es_client.py](backend/search_rag/es_client.py)(비교용), [chatbot.py](backend/search_rag/chatbot.py)
-   - 승인된 위키 최신 버전의 H2/H3 섹션 단위만 색인합니다(노이즈 원문과 미승인 충돌 제외).
-   - 1차 관문(모드별 원시 점수 임계값)과 2차 관문(답변 LLM의 `insufficient` 판정 및 인용 번호 검증)을 모두 통과하지 못하면 `"현재 위키에서 근거를 찾지 못했습니다."`로 보류합니다.
+데스크톱 앱을 처음 열면 Notion 페이지나 Markdown 폴더를 선택할 수 있습니다. **나중에 하기**를 누르면 위키 화면으로 이동합니다. **원문 추가**에서 URL, PDF, 텍스트도 등록할 수 있습니다.
 
----
+- **Notion** 페이지에 연결을 추가한 뒤 페이지 주소와 Integration 토큰을 입력합니다. **하위 페이지 확인**을 누르면 깊이 3까지 탐색한 페이지와 데이터베이스 행 중 가져올 항목을 고를 수 있습니다. 행의 속성은 상위 문서에 표로 담습니다. 본문이나 하위 페이지가 있는 행은 별도 원문으로도 가져옵니다. 수집이 끝나면 날짜형이나 주제형 추천을 선택하고 정리 기준과 섹션을 확인합니다.
+- **Markdown 폴더**에서는 한 번에 `.md` 파일 100개, 합계 20MiB까지 읽습니다. **원문 화면으로** 이동하면 새로 추가하거나 변경한 파일이 선택돼 있습니다. 스키마를 고르고 **위키 만들기**를 누릅니다.
+
+### 위키 만들기와 출처 확인
+
+[컴파일러](backend/wiki/compiler/service.py)는 LLM이 작성한 문서를 [네 단계로 검증](backend/wiki/validator/citations.py)합니다. 먼저 서술 줄 끝에 `[n]` 표시가 있는지, 본문 인용과 `sentences_json`이 일대일로 대응하는지 확인합니다. 그런 다음 `source_chunk_id`가 입력에 포함됐는지 확인하고 인용문을 원문과 대조합니다. 공백·강조 표기와 유니코드를 정규화한 뒤 10자 이상 일치한 구간을 실제 원문으로 바꿔 저장합니다. 검증에 실패한 문서만 한 번 더 작성합니다. 다시 실패하면 해당 문서는 반영하지 않습니다.
+
+### 편집과 갱신
+
+- **편집**과 **버전 기록**에서 문서를 수정하거나 이전 내용으로 되돌리면 새 버전이 생깁니다. 편집 중 다른 곳에서 먼저 저장하면 서버가 `409 Conflict`를 반환하고 편집기에 초안이 남습니다. 문서 메뉴에서 현재 문서는 Markdown으로, 전체 위키는 Vault ZIP으로 내보낼 수 있습니다.
+- [Dreaming 실행](backend/wiki/services.py)을 누르면 아직 처리하지 않은 원문에서 달라진 문단을 찾아 관련 위키 상위 3건과 대조합니다. 기존 내용과 모순 없이 추가할 수 있는 문단만 자동으로 반영합니다. 기존 내용을 교체하거나 삭제할 때, 또는 사용자가 직접 편집한 문서를 변경할 때는 [제안](backend/wiki/proposals.py)으로 남겨 사용자가 검토합니다. 로컬 Markdown은 원문 화면에서 직접 컴파일합니다.
+- [문서 다듬기](backend/wiki/compaction.py)는 연결된 원문으로 문서를 다시 구성합니다. 기본적으로 패치가 5회 이상 쌓이거나 본문이 4,000자 이상이면 다듬기를 권장합니다. 변경 전후를 비교하고 제안을 수락하면 새 버전이 저장됩니다.
+- **원문 삭제**를 누르면 한 번도 인용하지 않은 원문은 삭제하고 인용 이력이 있는 원문은 숨깁니다. 현재 위키에서 인용 중이면 재구성 제안을 수락해야 위키와 검색 결과가 바뀝니다. 숨긴 원문은 즉시 챗봇의 원문 조회 대상에서 빠집니다.
+
+### 위키에 질문하기
+
+**질문** 패널에서 질문을 보내면 [챗봇](backend/search_rag/chatbot.py)이 검색 점수를 확인한 뒤 위키 섹션을 근거로 답합니다. 답변의 인용 번호를 누르면 해당 위키의 소제목으로 이동합니다.
+
+검색 점수는 충분하지만 모델이 위키만으로 답하기 어렵다고 판단하면 현재 버전이 인용한 원문을 최대 4,000자까지 한 번 더 조회해 LLM에 보냅니다. 원문 청크 ID와 인용 구간도 다시 검증합니다. 검색 점수가 낮거나 근거와 인용을 확인할 수 없으면 “현재 위키에서 근거를 찾지 못했습니다.”라고 답합니다.
 
 ## 3. 검색 평가 현황 (`python manage.py eval_search`)
 
-시드 위키 5문서·14섹션(ES `wiki_sections`)에 대한 10문항(`Q01~Q08` 정답 섹션 Hit@3, `Q09~Q10` 무관 질문 보류율) 실측 결과입니다.
+2026년 12월 18일에 시드 위키 문서 5개(14개 섹션)를 대상으로 10문항을 3회 평가했습니다. 검색에는 SQLite FTS5와 numpy 코사인 유사도를, 임베딩에는 로컬 Qwen3를 사용했습니다.
 
-| 검색 모드 | Hit@3 (전체 8) | 한국어 정확/의역 (`Q01~Q05`) | 한영 교차 (`Q06~Q08`) | 보류 정확도 (`Q09~Q10`) | 평균 지연 (측정 시) | 상태 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `keyword` (ES Nori BM25) | **6 / 8** | 5 / 5 | 1 / 3 (`Q07`, `Q08` 누락) | **2 / 2** (`100%`) | 23.3 ms | 실측 완료 |
-| `vector` (`gemini-embedding-2` 768d kNN) | **8 / 8** | 5 / 5 | **3 / 3** | **2 / 2** (`100%`) | 897.3 ms | 실측 완료 |
-| `hybrid` (Nori + kNN RRF `k=60`) | **8 / 8** | 5 / 5 | **3 / 3** | **2 / 2** (`100%`) | 803.7 ms | 실측 완료 |
+| 검색 모드 | 상위 3개 검색 결과에 정답 키워드 포함 (Hit@3) | 1차 검색 관문 통과 (Gate) | 무관 질문 보류 (Refusal) | 평균 검색 지연 시간(3회 범위) |
+| --- | ---: | ---: | ---: | ---: |
+| `keyword` (FTS5 BM25) | 6/8 | 6/8 | 2/2 | 3.8~5.6 ms |
+| `vector` (numpy 코사인) | 8/8 | 6/8 | 2/2 | 154~185 ms |
+| **`hybrid`** (RRF `k=60`) | **8/8** | **7/8** | **2/2** | **48~67 ms** |
 
-- **실제 RAG 챗봇 검증 (`POST /api/chat/`, `gpt-6-sol` + ES Hybrid)**: 한국어 질의·영문 교차 질의(`Q07`에서 `keyword` 보류 → `hybrid` 한국어 인용 답변 복원)·무관 질문 2건(1차 임계값 보류)·인도메인 무근거 질문(2차 LLM `insufficient` 보류) 모두 기대대로 동작함을 확인했습니다.
+- **검색과 보류** — `hybrid`로 검색한 결과, 정답이 있는 8문항(`Q01~Q08`) 모두에서 상위 3개 결과에 정답 키워드가 포함됐습니다. 다만 영어 질문 `Q07`은 벡터 점수(`0.7292`)가 임계값(`0.735`)보다 낮아 답변 생성 전에 보류했습니다. 무관한 두 질문(`Q09~Q10`)도 모두 보류했습니다.
+- **측정 조건** — `vector` 평균에는 첫 질의 때 모델을 불러오는 시간도 포함됩니다. 첫 질의 지연과 Elasticsearch 비교 결과는 [검증 보고서 §9.1](docs/VERIFICATION_REPORT.md#91-eval_search-3조합-조합마다-3회)에서 확인할 수 있습니다.
 
----
+<a id="미서명-데스크톱-데모-실행-m5"></a>
 
-## 4. 트러블슈팅 기록 (What Broke & How We Fixed It)
+## 4. 데스크톱 앱 설치와 설정
 
-1. **ES Nori 단일 형태소 오매칭 (`Refusal 1/2 → 2/2`)**: 임시 DB BM25에 맞춰 둔 `RAG_SCORE_THRESHOLD_KEYWORD=1.0`을 ES Nori에 그대로 적용하자, 무관한 질문 `"2026년 프로야구 한국시리즈 우승팀은?"`의 `"한국"` 형태소가 본문 `"한국어 문서..."`에 걸려 `2.2739`점으로 통과했습니다. 실측 분포(정답 `6.34~17.81` vs 노이즈 `2.274`)를 확인해 임계값을 **`3.5`**로 보정해 보류율 100%를 복구했습니다.
-2. **RRF 순위 점수 임계값 함정**: RRF(`1 / (60 + rank)`)는 질문 관련성과 무관하게 항상 `0.016~0.033` 범위를 가집니다. [chatbot.py](backend/search_rag/chatbot.py)에서 RRF 결합 점수 대신 응답에 함께 실어 보낸 raw `vector_score`(cosine)와 `keyword_score`(BM25)로 1차 관문을 판정하도록 분리했습니다.
-3. **ES Cosine 점수 스케일링 보정 (`Refusal 0/2 → 2/2`)**: ES `dense_vector(similarity: cosine)`는 원시 코사인 `[-1, 1]`이 아니라 `(1 + cos) / 2`(`[0, 1]`) 점수를 반환합니다. 원시 코사인 기준값 `0.55`를 그대로 쓰자 무관 질의(`Q09=0.715`, `Q10=0.724`, 평가 세트 외 질의 최대 `0.736`)가 전부 1차 관문을 통과(`Refusal 0/2`)했습니다. 정답 최소(`0.806`)와의 중간값이자 원시 코사인 `0.55`의 ES 환산값(`0.775`)에 맞춰 `RAG_SCORE_THRESHOLD_VECTOR=0.77`로 보정해 `vector`·`hybrid` 모두 `Hit@3 8/8` · `Refusal 2/2`를 달성했습니다.
-4. **영어 논문/질의의 Nori BM25 재현율 0% 한계**: `eval_search` 실측 결과 `"chunking split size..."`(`Q07`), `"cosine similarity dense vector..."`(`Q08`)가 `keyword`에서 0건을 반환했지만, `gemini-embedding-2` 768차원 벡터·하이브리드 결합 후 `Q06~Q08` 재현율이 `1/3 → 3/3`으로 회복되었습니다.
-5. **프론트엔드 빌드 실패 (`lucide-vue-next` 누락 & PostCSS 상위 탐색)**: `node_modules` 미설치 및 `frontend/` 내 PostCSS 설정 부재로 Vite가 상위 디렉터리를 탐색하던 문제를 `npm install` + `vite.config.js` `css.postcss` 고정으로 해결했습니다.
+[GitHub Releases](https://github.com/3-Way-Merge/wikify/releases)에서 운영체제에 맞는 설치 파일을 받습니다. 미서명 빌드는 출처를 확인하고 파일의 SHA-256을 함께 배포한 `SHA256SUMS-*.txt`와 대조하세요.
 
----
+- **macOS**에서는 `.dmg`를 열고 Wikify를 응용 프로그램 폴더로 복사합니다.
+- **Windows**에서는 `.msi` 또는 `.exe`를 실행합니다.
+- **Linux**에서는 AppImage에 실행 권한을 부여해 실행하거나 `.deb`를 설치합니다.
 
-## 5. 빠른 실행 (로컬 개발)
+새로 설치하면 **개념 위키**, **논문 리서치**, **이슈 브리핑** 프리셋이 자동으로 등록됩니다. 위키를 만들기 전에 **설정**에서 LLM API 키를 입력하세요. 임베딩을 로컬 Qwen3로 바꾸면 처음 사용할 때 모델을 내려받습니다. 기존 문서가 있다면 **지금 바로 재색인**을 누르세요.
+
+로컬 임베딩을 선택해도 위키 생성과 답변에는 설정한 LLM을 사용합니다. 주제형 추천을 요청할 때는 제목과 첫 문단 일부, 페이지 경로를 모델에 보냅니다. 위키를 생성할 때는 선택한 문서의 본문을 보냅니다.
+
+데이터는 운영체제별 앱 데이터 폴더의 `Wikify/`(Linux는 `wikify/`)에 저장됩니다. `v0.1.0`의 Docker PostgreSQL 데이터는 자동으로 이전되지 않습니다.
+
+## 5. 로컬 개발 환경
+
+CI에서는 Python 3.13과 Node.js 22를 사용합니다. 저장소 루트에서 시작합니다.
 
 ```bash
-# 1) 환경변수 준비 (.env에 LLM_API_KEY 입력: S16=GMS / sk-ant- / AIza / sk-proj-)
-cp .env.example .env
-
-# 2) (비교용만) PostgreSQL + Elasticsearch(Nori) 기동 — 기본 DB=sqlite·SEARCH_BACKEND=sqlite는 Docker가 필요 없다
-# docker compose -f infra/docker-compose.yml up -d --build   # .env에 DB=postgres, SEARCH_BACKEND=elasticsearch, RAG_SCORE_THRESHOLD_KEYWORD=3.5
-
-# 3) 백엔드 초기화 · 재색인 · 실행
+cp -n .env.example .env
 cd backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python manage.py migrate
+```
+
+루트의 `.env`에 `LLM_API_KEY`를 입력합니다. 기본값은 `DB=sqlite`, `SEARCH_BACKEND=sqlite`, `EMBEDDING_BACKEND=api`입니다. §3과 같은 로컬 임베딩을 쓰려면 `EMBEDDING_BACKEND=local`, `RAG_SCORE_THRESHOLD_VECTOR=0.735`로 설정합니다.
+
+로컬 Qwen3를 처음 쓸 때는 `.venv/bin/python manage.py download_embedding_model`로 모델을 먼저 내려받습니다.
+
+빈 위키로 시작하려면 아래에서 `runserver`만 실행합니다. 데모를 보려면 새 개발용 DB에 시드를 넣고 검색 색인을 만듭니다.
+
+```bash
 .venv/bin/python manage.py loaddata demo
 .venv/bin/python manage.py reindex_wiki
 .venv/bin/python manage.py runserver
-
-# 4) 프론트엔드 실행 (새 터미널)
-cd frontend && npm install && npm run dev
 ```
 
-- 기본 접속: `http://localhost:5173` (위키 화면 우측 상단 **"Dreaming 실행"** 버튼으로 즉시 Dreaming 시연 가능)
-- 테스트·린트:
-  - 백엔드: `cd backend && .venv/bin/ruff check . && SEARCH_BACKEND=db .venv/bin/pytest -q` (기본 SQLite, PostgreSQL은 `DB=postgres`)
-  - 프론트엔드: `cd frontend && npm run lint && npm run build`
-- CI/CD (GitHub Actions):
-  - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` PR·push 시 커밋 컨벤션, Ruff, Django/마이그레이션/`pytest`, ESLint/Prettier/`vite build`, Compose·ES Nori 이미지를 자동 검증합니다.
-  - [**CD**](.github/workflows/cd-release.yml)는 CI 통과 후 설치 파일과 체크섬을 Actions에 올립니다. GitHub Release에는 `main`에 병합될 때마다(`v<앱 버전>-build.<실행 번호>` 사전 릴리스), `v*` 태그, 수동 실행 시 `publish_release=true`인 경우에 게시합니다. GHCR 이미지는 `v*` 태그와 `publish_release=true`에서만 올립니다.
+새 터미널에서 저장소 루트로 이동해 프론트엔드를 실행하고 [로컬 위키](http://localhost:5173)를 엽니다.
 
-### 미서명 데스크톱 데모 실행 (M5)
-
-- M6부터 Docker가 필요 없습니다. 데이터는 OS 앱 데이터 폴더의 `Wikify/wikify.sqlite3`·`search.sqlite3`에 저장합니다. `v0.1.0`의 Docker PostgreSQL 데이터는 자동으로 옮기지 않습니다. 신뢰하는 빌드에서 받은 설치 파일의 SHA-256이 동봉된 `SHA256SUMS-*.txt`와 일치하는지 확인합니다.
-- **macOS**에서 `.dmg`를 열어 Wikify를 **응용 프로그램** 폴더로 복사한 뒤 실행합니다. Gatekeeper가 차단하면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택합니다.
-- **Windows**에서 `.msi` 또는 `.exe`를 엽니다. SmartScreen 경고가 뜨면 **추가 정보 → 실행**을 선택합니다.
-- **Linux**에서 실제 파일명으로 `chmod +x Wikify_0.1.0_amd64.AppImage` 후 `./Wikify_0.1.0_amd64.AppImage`를 실행하거나 `sudo apt install ./Wikify_0.1.0_amd64.deb`로 설치합니다.
-- 빈 DB에는 컴파일용 프리셋이 없습니다. 데모용 DB만 `SQLITE_PATH=<앱 데이터 폴더>/Wikify/wikify.sqlite3`(Linux는 소문자 `wikify/`)로 위 3단계의 `loaddata demo`와 `reindex_wiki`를 둘 다 실행해 초기화하고(`loaddata`는 검색 색인을 만들지 않음) 앱 설정에 API 키를 입력합니다.
-- **로컬 Qwen3**를 선택하면 첫 실행 시 모델을 내려받습니다. 데모 데이터는 다운로드 후 같은 `SQLITE_PATH`와 `EMBEDDING_BACKEND=local`로 `reindex_wiki`를 실행합니다.
-
----
-
-## 6. 저장소 구조 및 주요 문서
-
-```text
-├── backend/
-│   ├── collector/    # Notion·URL·PDF·텍스트·로컬 Markdown 수집, 불변 SourceVersion/Chunk (11 테이블 중 4)
-│   ├── wiki/         # Compile·출처 4단 검증·Dreaming·Compaction·Proposal·불변 버전 이력 (6)
-│   ├── search_rag/   # contracts.py 경계 · SQLite FTS5+numpy / ES(Nori + dense_vector) + RRF · RAG 챗봇 · eval_search (1)
-│   ├── seeds/        # 시드 원문 5건 · 위키 5건 · 프리셋 스키마 3종
-│   └── config/       # Django 설정 · 인증 · 공통 에러 형식
-├── frontend/         # Vue 3 + Vite + Pinia (워크스페이스·원문 등록·제안 검수·버전 Diff·챗봇)
-├── infra/            # docker-compose.yml (비교·개발용 PostgreSQL 16 + ES 8.15 Nori)
-└── docs/             # SPEC.md · DB_SPEC.md · CONVENTIONS.md · PLAN.md · VERIFICATION_REPORT.md · adr/
+```bash
+cd frontend
+npm ci
+npm run dev
 ```
 
-| 문서 | 용도 |
+### 검색 설정과 문제 해결
+
+- 임베딩 모델이나 차원을 바꾼 뒤 검색에서 `503`이 발생하면 새 설정으로 `reindex_wiki`를 실행합니다. 데모 DB에서 `.venv/bin/python manage.py eval_search`를 실행하면 §3의 세 검색 모드를 비교할 수 있습니다.
+- SQLite FTS5의 `unicode61`은 ‘검색’과 ‘검색은’을 다른 단어로 처리합니다. 키워드 검색이 놓친 문서는 하이브리드 검색에서 벡터로 찾을 수 있습니다.
+- 순위를 합칠 때는 RRF 점수를 쓰고 답변을 보류할지는 BM25와 벡터 점수로 판단합니다. 키워드 임계값은 SQLite에서 `0.73`, ES Nori에서 `3.5`입니다. 벡터 점수는 `(1 + cos) / 2`로 환산합니다. API 임베딩을 쓸 때의 임계값은 `0.77`입니다. [검색 설정과 비교 실행 방법](backend/search_rag/README.md)을 참고하세요.
+
+### 테스트와 배포
+
+저장소 루트에서 다음 명령을 실행합니다.
+
+```bash
+(cd backend && .venv/bin/ruff check . && .venv/bin/ruff format --check . && USE_MOCK_LLM=true SEARCH_BACKEND=db .venv/bin/pytest -q)
+(cd frontend && npm run lint && npm run build)
+```
+
+[CI](.github/workflows/ci.yml)는 `main` 대상 PR과 푸시에서 커밋 규칙, 백엔드 테스트와 마이그레이션, 프론트엔드 검사와 빌드, Compose와 Nori 이미지를 확인합니다. [CD](.github/workflows/cd-release.yml)는 설치 파일과 체크섬을 Actions에 올리고 `main`에 병합할 때마다 사전 릴리스를 게시합니다. `v*` 태그를 붙이거나 `publish_release=true`로 수동 실행하면 GitHub Release와 GHCR 이미지도 게시합니다.
+
+## 6. 코드와 문서 안내
+
+| 경로 | 내용 |
 | --- | --- |
-| [docs/SPEC.md](docs/SPEC.md) | 활성 API 엔드포인트, ES 색인 매핑, Compile·Dreaming/Compaction·RAG 계약 |
-| [docs/DB_SPEC.md](docs/DB_SPEC.md) | 11개 테이블 스키마(SQLite 기본 · PostgreSQL) 및 불변 규칙 |
-| [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, 실키 검증 및 Phase 2 토픽 자동 수집 계획 |
-| [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 백엔드 테스트 · ES 10문항 검색 평가 · 실시간 RAG 챗봇 검증 결과 |
-| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Git 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
-| [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005), SQLite 단독 실행(0006) |
+| [backend/collector](backend/collector/) | 원문 수집, 버전 관리, 삭제 |
+| [backend/wiki](backend/wiki/) | 컴파일, 출처 검증, Dreaming, 문서 다듬기와 제안 검수 |
+| [backend/search_rag](backend/search_rag/) | 검색 색인, 챗봇, `eval_search`와 `eval_rag` |
+| [backend/seeds](backend/seeds/) | 데모 데이터, 스키마 프리셋, 평가 질문 |
+| [frontend](frontend/) · [src-tauri](src-tauri/) | Vue 3 워크스페이스와 Tauri 데스크톱 앱 |
+| [infra](infra/) | 비교용 PostgreSQL과 Elasticsearch 실행 환경 |
+| [API 명세](docs/SPEC.md) · [DB 명세](docs/DB_SPEC.md) | API 동작과 데이터 보존 규칙 |
+| [개발 계획](docs/PLAN.md) · [개발 규칙](docs/CONVENTIONS.md) | 진행 상황, Git과 코드 작성 규칙 |
+| [검증 보고서](docs/VERIFICATION_REPORT.md) · [설계 결정](docs/adr/) | SQLite 전환 실험, 검색과 RAG 평가, 설계 근거 |
