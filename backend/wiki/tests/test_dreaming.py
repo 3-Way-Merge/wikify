@@ -26,6 +26,7 @@ from wiki.services import (
     save_user_edit,
     select_sources,
 )
+from wiki.versions import citations_of
 
 SOURCES = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "sources"
 PAGE_IDS = {
@@ -187,16 +188,46 @@ def test_add_with_delete_on_one_page_applies_add_first_and_bases_proposal_on_it(
     assert proposal.candidate_json["after_text"] == ""
 
 
-def test_user_edited_page_gets_proposal_instead_of_add(demo, monkeypatch, settings):
-    WikiPage.objects.filter(slug="hybrid-search").update(user_edited=True)
+def test_user_edited_page_auto_applies_add_and_routes_patches_by_sentence(
+    demo, monkeypatch, settings
+):
+    """직접 편집한 문서도 add는 자동 반영하고, 고친 문장을 겨눈 패치만 user_edited 제안이다."""
+    page = WikiPage.objects.get(slug="hybrid-search")
+    v1 = WikiVersion.objects.get(wiki_page=page, version_no=1)
+    edited = "사용자가 직접 고친 하이브리드 검색 설명 문장이다."
+    save_user_edit(page.id, 1, v1.body_md.replace(v1.sentences_json[2]["text"], edited))
+    v2 = WikiVersion.objects.get(wiki_page=page, version_no=2)
     reinforce = _add_source("03-reinforce-hybrid-rrf.md")
-    _fake(monkeypatch, settings, {"RRF": _update("hybrid-search", _op("add", reinforce))})
+    _fake(
+        monkeypatch,
+        settings,
+        {
+            "RRF": _update(
+                "hybrid-search",
+                _op("add", reinforce, section_title="개념"),
+                _op("replace", reinforce, sentence_id="s3"),
+                _op("replace", reinforce, sentence_id="s5"),
+                _op("delete", reinforce, sentence_id="s6"),
+            )
+        },
+    )
 
     summary = run_dreaming()
 
-    assert summary["pages_updated"] == 0
-    assert Proposal.objects.get().reason == "user_edited"
-    assert WikiPage.objects.get(slug="hybrid-search").current_version_no == 1
+    v3 = WikiVersion.objects.get(wiki_page=page, version_no=3)
+    assert summary["pages_updated"] == 1 and v3.author_type == "llm"
+    # 고친 문장과 그 출처는 글자·플래그 그대로 남고, 새 문장 하나만 붙는다
+    before = {s["sentence_id"]: s for s in v2.sentences_json}
+    after = {s["sentence_id"]: s for s in v3.sentences_json}
+    assert before["s3"] == {"sentence_id": "s3", "text": edited, "user_edited": True}
+    assert {sid: after[sid] for sid in before} == before
+    assert set(after) - set(before) == {"s8"} and after["s8"]["user_edited"] is False
+    assert citations_of(v2) <= citations_of(v3)
+    reasons = {
+        p.candidate_json["sentence_id"]: p.reason for p in Proposal.objects.filter(wiki_page=page)
+    }
+    assert reasons == {"s3": "user_edited", "s5": "conflict", "s6": "delete"}
+    assert set(Proposal.objects.values_list("base_version", flat=True)) == {v3.id}
 
 
 def test_forged_source_is_left_for_next_run(demo, monkeypatch, settings):

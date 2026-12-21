@@ -376,15 +376,16 @@ def _check_op(op: LlmDreamingOp, sentence_ids: set[str], chunk_texts) -> list[st
 def _apply_update(
     update: LlmDreamingUpdate, snapshot: WikiPage, stats: dict, source_version_id: str
 ) -> None:
-    """add는 자동 반영하고, replace·delete와 보호 문서의 모든 op는 Proposal로 만든다.
+    """기존 문장을 건드리지 않는 add는 `user_edited` 문서여도 자동 반영하고, replace·delete는
+    Proposal로 만든다.
 
-    LLM을 기다리는 동안 `user_edited`가 켜졌으면 그 문서도 보호 문서로 본다. 자동 버전을 먼저 만든
-    뒤 Proposal을 만들어 제안의 기준 버전이 새 현재 버전이 되게 한다.
+    사용자가 고친 문장(`user_edited=True`)을 겨눈 op는 `user_edited`, 나머지는 `conflict`·`delete`
+    제안이다. 문장 플래그는 잠근 뒤의 현재 버전에서 읽는다. 자동 버전을 먼저 만든 뒤 Proposal을
+    만들어 제안의 기준 버전이 새 현재 버전이 되게 한다.
     """
     page = WikiPage.objects.select_for_update().get(pk=snapshot.pk)
     current = current_version(page)
-    protected = page.user_edited or snapshot.user_edited
-    auto = [] if protected else [op for op in update.ops if op.op == "add"]
+    auto = [op for op in update.ops if op.op == "add"]
     if auto:
         old = {s["sentence_id"]: s for s in current.sentences_json}
         body, added = current.body_md, []
@@ -417,22 +418,22 @@ def _apply_update(
         stats["pages_updated"] += 1
         stats["wiki_version_ids"].append(str(version.id))
     base = current_version(page)
-    texts = {s["sentence_id"]: s["text"] for s in base.sentences_json}
-    auto_ids = {id(op) for op in auto}
+    targets = {s["sentence_id"]: s for s in base.sentences_json}
     for op in update.ops:
-        if id(op) in auto_ids:
+        if op.op == "add":
             continue
-        if op.op != "add" and op.sentence_id not in texts:
+        target = targets.get(op.sentence_id)
+        if target is None:
             # LLM을 기다리는 동안 직접 편집으로 대상 문장이 사라졌다. 조용히 건너뛰면 처리 완료로
             # 기록되므로, 이 원문을 실패시켜 다음 실행에서 현재 본문 기준으로 다시 대조한다
             raise ValueError(f"target sentence {op.sentence_id} vanished before applying")
-        if protected:
+        if target.get("user_edited"):
             reason = Proposal.Reason.USER_EDITED
         else:
             reason = Proposal.Reason.CONFLICT if op.op == "replace" else Proposal.Reason.DELETE
         candidate = SentencePatchCandidate(
             op=op.op,
-            before_text=texts.get(op.sentence_id, ""),
+            before_text=target["text"],
             after_text="" if op.op == "delete" else op.text,
             citations=[
                 ProposalCitation(source_chunk_id=c.source_chunk_id, quote_text=c.quote_text)
