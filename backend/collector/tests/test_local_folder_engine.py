@@ -134,3 +134,39 @@ def test_scan_limit_caps_number_of_files_and_does_not_create_compile_job(tmp_pat
     assert summary["counts"]["excluded"] == 1
     assert summary["limit_reached"] is True
     assert not Job.objects.filter(job_type=Job.JobType.COMPILE).exists()
+
+
+@pytest.mark.django_db
+def test_settled_unchanged_file_skips_read_via_mtime_and_size_fast_path(tmp_path, monkeypatch):
+    import builtins
+    import os
+    import time
+
+    folder = _folder(tmp_path)
+    md = tmp_path / "inbox" / "note.md"
+    md.write_text("# v1\n\n첫 번째 내용.", encoding="utf-8")
+    old_ts = time.time() - 10
+    os.utime(md, (old_ts, old_ts))
+
+    first = collect_local_folder(folder)
+    assert first["counts"]["created"] == 1
+    meta = SourceVersion.objects.get().metadata_json
+    assert meta["size"] == md.stat().st_size and meta["mtime_ns"] == md.stat().st_mtime_ns
+
+    real_open = builtins.open
+
+    def fail_if_read(path, *args, **kwargs):
+        if str(path) == str(md.resolve()):
+            raise AssertionError("unchanged settled file should not be opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fail_if_read)
+    second = collect_local_folder(folder)
+    assert second["counts"]["unchanged"] == 1
+
+    # 파일이 수정되면 다시 읽어 새 버전을 만든다
+    monkeypatch.setattr(builtins, "open", real_open)
+    md.write_text("# v2\n\n바뀐 내용이다.", encoding="utf-8")
+    third = collect_local_folder(folder)
+    assert third["counts"]["updated"] == 1
+    assert SourceVersion.objects.count() == 2
