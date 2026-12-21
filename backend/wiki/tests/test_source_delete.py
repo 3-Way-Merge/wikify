@@ -158,9 +158,9 @@ def test_archiving_cited_source_proposes_recompaction_only_for_pages_citing_it_n
     recompiled = []
     real = compaction.mock.compaction_result
 
-    def spy(page, current, sources, rules):
+    def spy(page, current, sources, rules, protected):
         recompiled.append((page.slug, {str(document.id) for document, _ in sources}))
-        return real(page, current, sources, rules)
+        return real(page, current, sources, rules, protected)
 
     monkeypatch.setattr(compaction.mock, "compaction_result", spy)
 

@@ -11,6 +11,8 @@ from rest_framework.test import APIClient
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
 from wiki import llm
+from wiki.compaction import compact_page, linked_source_chunks
+from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
     LlmDreamingOp,
@@ -18,7 +20,8 @@ from wiki.compiler.output import (
     LlmDreamingUpdate,
 )
 from wiki.errors import CitationVerificationFailed
-from wiki.models import Job, Proposal, WikiPage, WikiSchema, WikiVersion
+from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
+from wiki.review.services import decide_proposal
 from wiki.services import (
     _check_op,
     _new_chunks,
@@ -26,6 +29,7 @@ from wiki.services import (
     save_user_edit,
     select_sources,
 )
+from wiki.versions import citations_of, current_version
 
 SOURCES = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "sources"
 PAGE_IDS = {
@@ -187,16 +191,46 @@ def test_add_with_delete_on_one_page_applies_add_first_and_bases_proposal_on_it(
     assert proposal.candidate_json["after_text"] == ""
 
 
-def test_user_edited_page_gets_proposal_instead_of_add(demo, monkeypatch, settings):
-    WikiPage.objects.filter(slug="hybrid-search").update(user_edited=True)
+def test_user_edited_page_auto_applies_add_and_routes_patches_by_sentence(
+    demo, monkeypatch, settings
+):
+    """직접 편집한 문서도 add는 자동 반영하고, 고친 문장을 겨눈 패치만 user_edited 제안이다."""
+    page = WikiPage.objects.get(slug="hybrid-search")
+    v1 = WikiVersion.objects.get(wiki_page=page, version_no=1)
+    edited = "사용자가 직접 고친 하이브리드 검색 설명 문장이다."
+    save_user_edit(page.id, 1, v1.body_md.replace(v1.sentences_json[2]["text"], edited))
+    v2 = WikiVersion.objects.get(wiki_page=page, version_no=2)
     reinforce = _add_source("03-reinforce-hybrid-rrf.md")
-    _fake(monkeypatch, settings, {"RRF": _update("hybrid-search", _op("add", reinforce))})
+    _fake(
+        monkeypatch,
+        settings,
+        {
+            "RRF": _update(
+                "hybrid-search",
+                _op("add", reinforce, section_title="개념"),
+                _op("replace", reinforce, sentence_id="s3"),
+                _op("replace", reinforce, sentence_id="s5"),
+                _op("delete", reinforce, sentence_id="s6"),
+            )
+        },
+    )
 
     summary = run_dreaming()
 
-    assert summary["pages_updated"] == 0
-    assert Proposal.objects.get().reason == "user_edited"
-    assert WikiPage.objects.get(slug="hybrid-search").current_version_no == 1
+    v3 = WikiVersion.objects.get(wiki_page=page, version_no=3)
+    assert summary["pages_updated"] == 1 and v3.author_type == "llm"
+    # 고친 문장과 그 출처는 글자·플래그 그대로 남고, 새 문장 하나만 붙는다
+    before = {s["sentence_id"]: s for s in v2.sentences_json}
+    after = {s["sentence_id"]: s for s in v3.sentences_json}
+    assert before["s3"] == {"sentence_id": "s3", "text": edited, "user_edited": True}
+    assert {sid: after[sid] for sid in before} == before
+    assert set(after) - set(before) == {"s8"} and after["s8"]["user_edited"] is False
+    assert citations_of(v2) <= citations_of(v3)
+    reasons = {
+        p.candidate_json["sentence_id"]: p.reason for p in Proposal.objects.filter(wiki_page=page)
+    }
+    assert reasons == {"s3": "user_edited", "s5": "conflict", "s6": "delete"}
+    assert set(Proposal.objects.values_list("base_version", flat=True)) == {v3.id}
 
 
 def test_forged_source_is_left_for_next_run(demo, monkeypatch, settings):
@@ -411,3 +445,158 @@ def test_new_pages_use_latest_succeeded_compile_schema_else_concept_preset(demo)
         )
 
     assert run_dreaming()["schema_id"] == "00000005-0000-4000-8000-000000000003"
+
+
+RAG_NOTE_DOC = "00000002-0000-4000-8000-000000000001"  # rag·chunking·embedding이 인용
+
+
+def _note_v2(edit):
+    """시드 원문 「RAG 스터디 노트」 v1을 문단마다 `edit`으로 고쳐 v2를 만든다. None이면 지운다."""
+    v1 = SourceVersion.objects.get(document_id=RAG_NOTE_DOC, version_no=1)
+    paragraphs = [
+        text
+        for chunk in SourceChunk.objects.filter(source_version=v1).order_by("ordinal")
+        if (text := edit(chunk.ordinal, chunk.body_text)) is not None
+    ]
+    body = "\n\n".join(paragraphs)
+    v2 = SourceVersion.objects.create(
+        document_id=RAG_NOTE_DOC,
+        version_no=2,
+        content_hash=hashlib.sha256(body.encode()).hexdigest(),
+        body_md=body,
+    )
+    for i, paragraph in enumerate(paragraphs, 1):
+        SourceChunk.objects.create(
+            source_version=v2, locator=f"p{i}", body_text=paragraph, ordinal=i
+        )
+    return v2
+
+
+def _linked_texts(slug, processed=frozenset()):
+    page = WikiPage.objects.get(slug=slug)
+    sources = linked_source_chunks(current_version(page), processed)
+    return {chunk.body_text for _, chunks in sources for chunk in chunks}
+
+
+def test_source_v2_edit_and_delete_reach_every_citing_page(demo, monkeypatch):
+    """v2에서 고치고 지운 문단을 인용한 문서는 검색에 안 걸려도 빠짐없이 재구성 제안을 받는다."""
+    v1_texts = dict(
+        SourceChunk.objects.filter(source_version__document_id=RAG_NOTE_DOC).values_list(
+            "ordinal", "body_text"
+        )
+    )
+
+    def edit(ordinal, text):
+        if ordinal == 5:  # embedding만 인용
+            return None
+        return text.replace("500토큰", "300토큰") if ordinal == 7 else text  # chunking만 인용
+
+    v2 = _note_v2(edit)
+    candidates = []
+
+    def dreaming(document, chunks, pages):
+        candidates.extend(page.slug for page in pages)
+        return NOT_RELEVANT
+
+    monkeypatch.setattr(contracts, "search_wiki", lambda query, top_k=5, mode="hybrid": [])
+    monkeypatch.setattr(mock, "dreaming_result", dreaming)
+
+    summary = run_dreaming()
+
+    # 검색이 아무것도 못 찾아도 v1을 인용 중인 문서는 모두 Dreaming 후보다
+    assert set(candidates) == {"rag", "chunking", "embedding"}
+    proposals = {p.wiki_page.slug: p for p in Proposal.objects.all()}
+    # rag는 인용한 문단이 그대로라 재구성하지 않는다
+    assert set(proposals) == {"chunking", "embedding"}
+    assert summary["proposals_created"] == 2 and summary["pages_updated"] == 0
+    v2_ids = {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    for proposal in proposals.values():
+        cited = {c["source_chunk_id"] for c in proposal.candidate_json["citations"]}
+        assert proposal.reason == "compaction" and proposal.status == "pending"
+        assert cited and cited <= v2_ids
+        assert proposal.base_version.version_no == proposal.wiki_page.current_version_no
+        assert "RAG 스터디 노트" in proposal.candidate_json["change_summary"]
+    # 고친 문단은 고친 판으로 이어지고, 지운 문단은 어디에도 남지 않으며 다른 문서로 새지 않는다
+    edited = v1_texts[7].replace("500토큰", "300토큰")
+    # (직접 부른 run_dreaming은 Job에 처리 목록을 남기지 않으므로 이번 실행분을 넘긴다)
+    done = {str(v2.id)}
+    chunking = _linked_texts("chunking", done)
+    assert edited in chunking and v1_texts[7] not in chunking
+    assert edited not in _linked_texts("embedding", done)
+    assert all(v1_texts[5] not in _linked_texts(s, done) for s in ("rag", "chunking", "embedding"))
+
+
+def test_source_v2_that_only_deletes_a_paragraph_still_proposes_recompaction(demo, monkeypatch):
+    v2 = _note_v2(lambda ordinal, text: None if ordinal == 5 else text)
+    calls = []
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: calls.append(args))
+
+    summary = run_dreaming()
+
+    # 새 문단이 없어 Dreaming LLM은 부르지 않지만, 지운 문단을 인용한 문서는 재구성 제안을 받는다
+    assert calls == [] and summary["source_version_ids"] == [str(v2.id)]
+    proposal = Proposal.objects.get()
+    assert (proposal.wiki_page.slug, proposal.reason) == ("embedding", "compaction")
+    v2_ids = {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    assert {c["source_chunk_id"] for c in proposal.candidate_json["citations"]} <= v2_ids
+
+
+def test_user_edit_citing_a_deleted_paragraph_is_left_to_review(demo, monkeypatch):
+    """출처를 다시 검증할 수 있는 사용자 문장만 보존한다(출처 무결성 우선). 나머지는 Diff로 본다."""
+    page = WikiPage.objects.get(slug="embedding")
+    v1 = current_version(page)
+    texts = {s["sentence_id"]: s["text"] for s in v1.sentences_json}
+    kept, lost = "직접 고친 임베딩 정의 문장이다.", "직접 고친 거리 측정 문장이다."
+    body = v1.body_md.replace(texts["s1"], kept).replace(texts["s4"], lost)  # s4만 5번 문단 인용
+    save_user_edit(page.id, 1, body)
+    _note_v2(lambda ordinal, text: None if ordinal == 5 else text)
+
+    run_dreaming()
+
+    after = Proposal.objects.get(wiki_page=page).candidate_json
+    assert kept in after["after_body_md"] and lost not in after["after_body_md"]
+    assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [kept]
+
+
+def test_compaction_before_dreaming_does_not_consume_the_unprocessed_v2(demo):
+    """Dreaming 전 다듬기는 처리 전 v2로 인용을 옮기지 않아, 수락해도 v2가 Dreaming 대상이다."""
+    v2 = _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰"))
+    proposal_id = compact_page(PAGE_IDS["rag"])["proposal_id"]
+
+    cited = {
+        c["source_chunk_id"]
+        for c in Proposal.objects.get(pk=proposal_id).candidate_json["citations"]
+    }
+    assert not cited & {
+        str(pk) for pk in SourceChunk.objects.filter(source_version=v2).values_list("pk", flat=True)
+    }
+    decide_proposal(proposal_id, "accept")
+    assert [v.id for v in select_sources()] == [v2.id]
+
+
+def test_user_edit_citing_an_edited_paragraph_stays_protected(demo, monkeypatch):
+    """인용 문단이 고쳐져도 인용 구간이 고친 판에 그대로 있으면 사용자 문장은 보존된다."""
+    page = WikiPage.objects.get(slug="chunking")
+    v1 = current_version(page)
+    citation = next(
+        c
+        for c in WikiCitation.objects.filter(wiki_version=v1, source_chunk__ordinal=7)
+        if "500" not in c.quote_text
+    )
+    original = next(
+        s["text"] for s in v1.sentences_json if s["sentence_id"] == citation.sentence_id
+    )
+    edited = "직접 고친 청크 겹침 설명 문장이다."
+    save_user_edit(page.id, 1, v1.body_md.replace(original, edited))
+    _note_v2(lambda ordinal, text: text.replace("500토큰", "300토큰"))
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+
+    run_dreaming()
+
+    after = Proposal.objects.get(wiki_page=page).candidate_json
+    assert edited in after["after_body_md"]
+    assert [s["text"] for s in after["sentences"] if s["user_edited"]] == [edited]
