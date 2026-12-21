@@ -43,14 +43,13 @@ from collector.ingest.storage import (
 from collector.ingest.types import NotionPageMeta, SaveSourceResult
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from wiki.compaction import recompact_without_archived_sources
-from wiki.jobs import has_active_job, start_job, start_job_once
+from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job, start_job, start_job_once
+from wiki.locks import advisory_xact_lock
 from wiki.models import Job, WikiCitation
 from wiki.review.services import reject_proposals_citing
 
 MAX_NOTION_PAGES = 50
 MAX_NOTION_PAGE_DEPTH = 3
-# 원문 청크를 읽어 위키 인용을 쓰는 작업. 실행 중에는 원문을 삭제하지 않는다
-WIKI_WRITE_JOB_TYPES = (Job.JobType.COMPILE, Job.JobType.DREAMING, Job.JobType.COMPACT)
 
 
 def _edit_minute_passed(page: NotionPageMeta) -> bool:
@@ -147,15 +146,16 @@ def preview_notion(*, notion_token: str, page_url: str):
                 )
                 if len(pages) == MAX_NOTION_PAGES:
                     break
-    existing = set(
+    existing = dict(
         SourceDocument.objects.filter(source_type="notion", external_id__in=seen).values_list(
-            "external_id", flat=True
+            "external_id", "archived_at"
         )
     )
-    for page in pages:
+    visible = [page for page in pages if existing.get(page["page_id"]) is None]
+    for page in visible:
         page["already_collected"] = page["page_id"] in existing
     remaining()
-    return {"pages": pages, "limit_reached": len(pages) == MAX_NOTION_PAGES}
+    return {"pages": visible, "limit_reached": len(pages) == MAX_NOTION_PAGES}
 
 
 def start_notion_collect(
@@ -173,10 +173,18 @@ def start_notion_collect(
 
     def _collect() -> dict[str, object]:
         recursive = selected_page_ids is None
-        queue = deque(
-            [(page_meta.external_id, 0)] if recursive else [(i, 0) for i in selected_page_ids]
-        )
+        queue = deque([(page_meta.external_id, 0)])
         skipped = []
+        if not recursive:
+            hidden = set(
+                SourceDocument.objects.filter(
+                    source_type="notion",
+                    external_id__in=selected_page_ids,
+                    archived_at__isnull=False,
+                ).values_list("external_id", flat=True)
+            )
+            skipped = [i for i in selected_page_ids if i in hidden]
+            queue = deque((i, 0) for i in selected_page_ids if i not in hidden)
         visited = {page_meta.external_id}
         results = []
         while queue:
@@ -315,13 +323,13 @@ def delete_source(document_id) -> tuple[str, Job | None]:
     있으면 남은 원문으로 다시 구성하는 제안 Job을 시작한다 (docs/SPEC.md §4.4).
     """
     with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
         document = get_object_or_404(
             SourceDocument.objects.select_for_update(), pk=document_id, archived_at__isnull=True
         )
         versions = SourceVersion.objects.filter(document=document)
         chunks = SourceChunk.objects.filter(source_version__document=document)
         citations = WikiCitation.objects.filter(source_chunk__source_version__document=document)
-        cited = citations.exists()
         if has_active_job(WIKI_WRITE_JOB_TYPES):
             # 실행 중인 작업은 시작할 때 읽은 청크로 인용을 쓴다. 그 사이에 지우면 저장이 실패하고,
             # 숨기면 작업이 끝나며 숨긴 원문을 현재 버전에 다시 인용한다
@@ -330,7 +338,7 @@ def delete_source(document_id) -> tuple[str, Job | None]:
             {str(pk) for pk in chunks.values_list("pk", flat=True)},
             {str(pk) for pk in versions.values_list("pk", flat=True)},
         )
-        if not cited:
+        if not citations.exists():
             chunks.delete()
             versions.delete()
             document.delete()

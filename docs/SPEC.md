@@ -35,7 +35,7 @@
 | 인증 | `POST /api/auth/google/` | Google OAuth 로그인 → Bearer JWT 발급 | 동기 |
 | 수집 | `GET /api/sources/` | 원문 목록 (수집 시각 오름차순). 삭제해 숨긴 원문(`archived_at`)은 싣지 않음 | 동기 |
 | 수집 | `DELETE /api/sources/{source_document_id}/` | 원문 삭제(§4.4). 미인용 원문은 행 삭제(`result: "deleted"`), 인용된 원문은 숨김(`result: "archived"`). 현재 위키가 인용 중이면 재구성 제안 Job의 `job_id`·`job_type`·`status`를 함께 반환. 위키 작업(`compile`·`dreaming`·`compact` Job) 중에는 `409 JOB_IN_PROGRESS` | 동기 / `202` |
-| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 30초, 깊이 0~3, 50개, DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
+| 수집 | `POST /api/sources/notion/preview/` | page_url, notion_token → 200 pages(page_id, title, depth, path, last_edited_time, already_collected), limit_reached. 숨긴 원문은 탐색 후 목록에서 제외. 30초, 깊이 0~3, 50개, DB 쓰기·Job·이미지 다운로드 없음 | 동기 |
 | 수집 | `POST /api/sources/notion/` | page_url, notion_token과 선택 필드 selected_page_ids(UUID 1~50개, 빈 배열·null은 400). 지정하면 중복 제거 후 해당 페이지만 수집. 생략하면 루트와 `child_page`를 각각 별도 원문으로 수집 (루트 깊이 0부터 3까지, 루트 포함 최대 50개). DB 행과 외부 링크는 탐색하지 않음 | `202` |
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
@@ -43,7 +43,7 @@
 | 토픽 | `GET·POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | 관심 토픽 CRUD (Phase 2 자율 수집 연계 대상) | 동기 |
 | 작업 | `GET /api/jobs/active/` | sidecar 재시작 전 대기·실행 작업 존재 여부 active | 동기 |
 | 작업 | `GET /api/jobs/{job_id}/` | 비동기 Job 상태·요약·오류 조회 | 동기 |
-| 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증한 뒤 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
+| 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증하고 삭제·숨김 문서가 있으면 400으로 거부. 검증 후 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
 | 스키마 | `GET·POST /api/schemas/` | 정리 규칙(`RulesJson`) 목록 및 새 revision 생성 | 동기 |
 | 재색인 | `POST /api/wiki/reindex/` | reindex Job, 결과 reindexed와 failed. failed가 비어야 완료 | `202` |
 | 컴파일 | `POST /api/wiki/compile/` | 선택한 원문들과 스키마로 위키 컴파일. 선택 필드 source_version_ids가 있으면 실행 시 최신 버전 집합 불일치로 Job 실패 | `202` |

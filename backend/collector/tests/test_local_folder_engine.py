@@ -44,12 +44,26 @@ def test_first_collect_creates_documents_and_rescan_is_unchanged(tmp_path):
 
 
 @pytest.mark.django_db
-def test_archived_file_stays_hidden_when_the_folder_is_collected_again(tmp_path):
+@pytest.mark.parametrize("during_save", [False, True])
+def test_archived_file_stays_hidden_when_the_folder_is_collected_again(
+    tmp_path, monkeypatch, during_save
+):
+    from collector.ingest import local_folder
+
     folder = _folder(tmp_path)
     md = tmp_path / "inbox" / "note.md"
     md.write_text("# v1\n\n첫 번째 내용.", encoding="utf-8")
     collect_local_folder(folder)
-    SourceDocument.objects.update(archived_at=timezone.now())
+    if during_save:
+        save = local_folder.save_source_version
+
+        def archive_then_save(draft):
+            SourceDocument.objects.update(archived_at=timezone.now())
+            return save(draft)
+
+        monkeypatch.setattr(local_folder, "save_source_version", archive_then_save)
+    else:
+        SourceDocument.objects.update(archived_at=timezone.now())
 
     md.write_text("# v2\n\n두 번째 내용.", encoding="utf-8")
     again = collect_local_folder(folder)

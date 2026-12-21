@@ -896,11 +896,15 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
     ]
 
     SourceDocument.objects.update(archived_at=timezone.now())
+    visible = client.post(url + "preview/", body, format="json").json()["pages"]
+    assert [p["page_id"] for p in visible] == [NOTION_HEX_ID, UUID(int=2).hex]
+    calls.clear()
     retry = _wait_job(
         client.post(url, {**body, "selected_page_ids": [child]}, format="json").json()["job_id"]
     )
     assert retry.result_summary["skipped_page_ids"] == [UUID(child).hex]
     assert retry.result_summary["pages"] == []
+    assert not any("/blocks/" in u for u in calls)
     assert SourceVersion.objects.count() == 1
 
 

@@ -1,11 +1,13 @@
 """원문 삭제: 미인용은 행 삭제, 인용된 원문은 숨김과 재구성 제안 (docs/SPEC.md §4.4)."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 
 import pytest
 from django.core.management import call_command
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -297,6 +299,9 @@ def test_archived_source_is_kept_out_of_rollback_compaction_dreaming_and_compile
     )
 
     rollback = api.post(f"/api/wiki/pages/{RAG_ID}/rollback/", {"version_no": 1}, format="json")
+    stale = _patch_proposal([_prose_chunk(NOTES_DOC).pk])
+    accept = api.post(f"/api/proposals/{stale.pk}/decision/", {"decision": "accept"}, format="json")
+    assert accept.status_code == 409 and accept.json()["error_code"] == "SOURCE_ARCHIVED"
     assert rollback.status_code == 409
     assert rollback.json()["error_code"] == "SOURCE_ARCHIVED"
     assert rollback.json()["message"] == "삭제한 원문을 인용한 버전으로는 되돌릴 수 없습니다."
@@ -325,3 +330,31 @@ def test_delete_source_archives_without_touching_wiki_history(api):
     assert WikiCitation.objects.count() == citations_before
     assert WikiVersion.objects.count() == versions_before
     assert SourceVersion.objects.filter(document_id=NOTES_DOC).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_rollback_waits_for_concurrent_archive(api):
+    version = _add_source("03-reinforce-hybrid-rrf.md")
+    _cite_also(RAG_ID, _prose_chunk(version.document_id))
+    url = f"/api/wiki/pages/{RAG_ID}/rollback/"
+    assert api.post(url, {"version_no": 1}, format="json").status_code == 200
+    started = Event()
+
+    def rollback():
+        try:
+            started.set()
+            return APIClient().post(url, {"version_no": 2}, format="json")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            assert delete_source(version.document_id) == ("archived", None)
+            future = pool.submit(rollback)
+            assert started.wait(5)
+            # 커밋 전에 롤백이 완료되면 숨긴 원문이 현재 버전으로 되살아난다.
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.3)
+        response = future.result(timeout=5)
+    assert response.status_code == 409 and response.json()["error_code"] == "SOURCE_ARCHIVED"
+    assert WikiPage.objects.get(pk=RAG_ID).current_version_no == 3

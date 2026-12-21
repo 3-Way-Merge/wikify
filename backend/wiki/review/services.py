@@ -6,7 +6,10 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 
 from collector.exceptions import SourceArchivedError
+from collector.models import SourceChunk
 from wiki.errors import ProposalNotPending, VersionConflict
+from wiki.jobs import SOURCE_LOCK
+from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
 from wiki.sentences import (
@@ -32,6 +35,7 @@ def rollback(page_id, version_no: int) -> WikiPage:
     `user_edited`는 대상 버전이 사용자 작성이거나 사용자가 고친 문장을 가지면 true다.
     """
     with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
         page = get_object_or_404(WikiPage.objects.select_for_update(), pk=page_id)
         target = get_object_or_404(WikiVersion, wiki_page=page, version_no=version_no)
         if WikiCitation.objects.filter(
@@ -81,6 +85,7 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
     같으면 수락한다. 그래야 한 문서의 제안 여러 건을 차례로 수락할 수 있다.
     """
     with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
         proposal = get_object_or_404(Proposal.objects.select_for_update(), pk=proposal_id)
         page = WikiPage.objects.select_for_update().get(pk=proposal.wiki_page_id)
         if proposal.status != Proposal.Status.PENDING:
@@ -89,6 +94,11 @@ def decide_proposal(proposal_id, decision: str) -> tuple[Proposal, int | None]:
             proposal.status = Proposal.Status.REJECTED
             proposal.save(update_fields=["status"])
             return proposal, None
+        ids = {c["source_chunk_id"] for c in proposal.candidate_json.get("citations", [])}
+        if SourceChunk.objects.filter(
+            pk__in=ids, source_version__document__archived_at__isnull=True
+        ).count() != len(ids):
+            raise SourceArchivedError("삭제한 원문을 인용한 제안은 수락할 수 없습니다.")
         _accept(proposal, page)
         proposal.status = Proposal.Status.ACCEPTED
         proposal.save(update_fields=["status"])
