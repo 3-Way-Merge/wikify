@@ -208,6 +208,7 @@ def test_notion_429_without_usable_retry_after_backs_off_then_fails(notion_clock
 
     assert isinstance(error, NotionUpstreamError)
     assert len(attempts) == 4
+    assert SENTINEL_TOKEN not in str(error.detail)
     assert notion_clock == pytest.approx([2, 4, 8])
 
 
@@ -218,6 +219,7 @@ def test_notion_429_fails_at_once_when_retry_after_passes_deadline(notion_clock)
 
     assert isinstance(error, NotionUpstreamError)
     assert len(attempts) == 1
+    assert SENTINEL_TOKEN not in str(error.detail)
     assert isinstance(after, NotionUpstreamError)
     assert after_attempts == []
     assert notion_clock == []
