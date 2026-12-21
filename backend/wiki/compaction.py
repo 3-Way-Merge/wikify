@@ -90,6 +90,18 @@ def needs_compaction(page: WikiPage, current: WikiVersion | None = None) -> bool
     return WikiCitation.objects.filter(wiki_version=version).exists()
 
 
+def _resolve_schema_id(current: WikiVersion, schema_id=None):
+    """지정이 없으면 현재 버전 스키마와 같은 이름의 최신 revision을 쓴다(스키마 편집 반영)."""
+    if schema_id or current.schema_id is None:
+        return schema_id or current.schema_id
+    return (
+        WikiSchema.objects.filter(name=current.schema.name)
+        .order_by("-revision")
+        .values_list("id", flat=True)
+        .first()
+    )
+
+
 def start_compaction(page_id, schema_id=None) -> Job:
     """문서 다듬기(Compaction) 비동기 Job을 시작한다. 같은 기준 버전의 활성 Job은 재사용한다."""
     page = get_object_or_404(WikiPage, pk=page_id)
@@ -97,7 +109,7 @@ def start_compaction(page_id, schema_id=None) -> Job:
     # 인용한 원문이 모두 삭제(숨김)된 문서도 받는다. compact_page가 빈 본문 제안을 만든다
     if not WikiCitation.objects.filter(wiki_version=current).exists():
         raise CompactionNotReady()
-    resolved_schema_id = str(schema_id or current.schema_id)
+    resolved_schema_id = str(_resolve_schema_id(current, schema_id))
     key = [
         str(page.id),
         current.version_no,
@@ -165,7 +177,7 @@ def compact_page(page_id, schema_id=None, change_summary: str | None = None) -> 
         return _propose_empty_page(
             page, current, change_summary or "인용한 원문이 모두 삭제되어 본문을 비움"
         )
-    schema = WikiSchema.objects.get(pk=schema_id or current.schema_id)
+    schema = WikiSchema.objects.get(pk=_resolve_schema_id(current, schema_id))
     rules = schema.rules_json
     chunk_texts = {str(c.id): c.body_text for _, chunks in sources for c in chunks}
     all_pages = list(WikiPage.objects.order_by("title", "id"))

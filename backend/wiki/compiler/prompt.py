@@ -2,13 +2,32 @@
 
 import json
 
+from wiki.schema.rules import RulesJson
 from wiki.sentences import split_sections
 
-SYSTEM = """너는 원문 노트를 개념별 위키 문서로 정리하는 편집자다.
+# 과거 스키마 행에 없는 키는 RulesJson 기본값으로 채워 프롬프트에 항상 드러낸다
+RULE_DEFAULTS = {
+    name: field.default for name, field in RulesJson.model_fields.items() if not field.is_required()
+}
+
+# 컴파일·Compaction이 같은 문구를 쓰도록 한곳에 둔다
+SCHEMA_STYLE = """- body_md 소제목은 스키마 section_mode를 따른다.
+  fixed면 sections를 순서대로 H2(`## `) 소제목으로 쓰고, auto_keywords면 원문과 focus_keywords에서
+  뽑은 핵심 키워드로 H2 소제목(목차)을 만들고 sections는 참고만 한다. 근거가 없는 소제목은 생략한다.
+- focus_keywords가 있으면 그 키워드를 우선 개념·소제목으로 다룬다.
+- summary_depth에 따라 분량을 정한다. concise는 핵심 사실만 간결히, balanced는 핵심과 주요 근거를
+  균형 있게(기본), detailed는 세부 수치·조건·예시를 보존한다.
+- 어떤 summary_depth에서도 출처 규칙은 같다. quote_text는 청크 본문에서 10자 이상을 글자 그대로
+  복사한다.
+"""
+
+SYSTEM = (
+    """너는 원문 노트를 개념별 위키 문서로 정리하는 편집자다.
 아래 규칙을 지켜 pages 목록으로 답한다.
 - 원문을 스키마의 classification_criteria 단위로 나눠 위키 문서를 만든다.
-- body_md는 스키마 sections를 순서대로 H2(`## `) 소제목으로 쓴다. 근거가 없는 소제목은 생략한다.
-- 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
+"""
+    + SCHEMA_STYLE
+    + """- 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
   소제목이 아닌 줄은 모두 마커로 끝난다. 마커 [n]마다 sentences에
   sentence_id "s{n}"인 항목을 하나 넣고, text에는 그 문장을, citations에는 근거를 넣는다.
 - 근거가 여럿이면 citations에 여러 개를 넣는다.
@@ -20,12 +39,13 @@ SYSTEM = """너는 원문 노트를 개념별 위키 문서로 정리하는 편�
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
 - category는 스키마 categories의 name 중 하나이거나 null이다.
 - preserve_questions가 true면 원문의 미해소 질문도 출처 마커를 달아 본문에 남긴다."""
+)
 
 
 def build_messages(rules: dict, sources, pages, related_bodies: dict[str, str]):
     """`sources`는 (원문 문서, 청크 목록) 쌍, `pages`는 기존 WikiPage 목록이다."""
     parts = [
-        "## 스키마 규칙\n" + json.dumps(rules, ensure_ascii=False),
+        "## 스키마 규칙\n" + json.dumps({**RULE_DEFAULTS, **rules}, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
         + ("\n".join(f"{p.slug} | {p.title}" for p in pages) or "(없음)"),
     ]
@@ -145,11 +165,13 @@ def build_dreaming_messages(
     return [("system", DREAMING_SYSTEM), ("human", "\n\n".join(parts))]
 
 
-COMPACT_SYSTEM = """너는 패치가 누적된 위키 문서 하나를 연결된 원문 청크로 다시 정리하는 편집자다.
+COMPACT_SYSTEM = (
+    """너는 패치가 누적된 위키 문서 하나를 연결된 원문 청크로 다시 정리하는 편집자다.
 아래 규칙을 지켜 pages 목록에 대상 문서 1개만 담아 답한다.
 - 대상 문서의 slug는 기존 slug를 그대로 유지하고, title도 기존 제목을 유지한다.
-- body_md는 스키마 sections를 순서대로 H2(`## `) 소제목으로 써서 중복·파편화된 문장을
-  논리적으로 통합·재구성한다. 근거가 없는 소제목은 생략한다.
+"""
+    + SCHEMA_STYLE
+    + """- 중복·파편화된 문장을 논리적으로 통합·재구성한다.
 - 기존 위키 본문의 핵심 논점과 편집 내용은 연결된 원문 청크에서 근거를 찾을 수 있는
   범위 안에서 최대한 보존한다.
 - 모든 문장 끝에 출처 마커 [n]을 붙인다(n은 문서 안에서 1부터).
@@ -161,6 +183,7 @@ COMPACT_SYSTEM = """너는 패치가 누적된 위키 문서 하나를 연결된
   10자 이상을 글자 그대로 복사한다. 원문에 없는 내용은 쓰지 않는다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
 - category는 스키마 categories의 name 중 하나이거나 null이다."""
+)
 
 COMPACT_REPAIR = (
     "아래 문서 다듬기(Compaction) 결과가 출처 또는 형식 검증에 실패했다. "
@@ -171,7 +194,7 @@ COMPACT_REPAIR = (
 def build_compaction_messages(rules: dict, page, current, sources, pages):
     """문서 다듬기(Compaction)용 프롬프트: 현재 위키 본문과 연결된 원문 청크만 전달한다."""
     parts = [
-        "## 스키마 규칙\n" + json.dumps(rules, ensure_ascii=False),
+        "## 스키마 규칙\n" + json.dumps({**RULE_DEFAULTS, **rules}, ensure_ascii=False),
         "## 기존 위키 문서 (slug | 제목)\n"
         + ("\n".join(f"{p.slug} | {p.title}" for p in pages) or "(없음)"),
         f"## 재구성 대상 문서: {page.slug} | {page.title} (현재 버전 {current.version_no})\n"
