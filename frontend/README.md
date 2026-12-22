@@ -26,6 +26,9 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 | S05 제안 검수 | `/proposals` | `views/ProposalsView.vue` |
 | S06 버전 Diff·롤백 + S09 타임라인 | `/wiki/:slug/history` | `views/VersionsView.vue` |
 | S08 관심 토픽 | `/topics` | `views/TopicsView.vue` |
+| 첫 실행 안내(데스크톱) | `/welcome` | `views/OnboardingView.vue`, `components/SchemaSetup.vue` |
+| 설정·문제 해결 로그(데스크톱) | 모든 화면 | `components/DesktopSettings.vue`, `components/LogViewerPanel.vue` |
+| 근거를 잃어 숨긴 문서 확인 | 모든 화면 | `components/OrphanCleanupDialog.vue` |
 
 공용 모듈:
 - `api/client.js`: `api()`(401이면 로그인으로), `waitForJob()`(2.5초 폴링), `errorText()`(오류 문구), 세션 저장
@@ -38,7 +41,7 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 ## 3. 지킬 것
 
 - API 필드명은 그대로(snake_case) 씁니다. API 계약은 `docs/SPEC.md`가 기준입니다.
-- `v-html`은 `WikiReader`(markdown.js 결과)와 `VersionsView`·`ProposalsView`(diff2html 결과)에만 씁니다. 수집한 데이터로 만드는 링크는 `http(s)`만 허용합니다.
+- `v-html`은 `WikiReader`(markdown.js 결과)와 `VersionsView`·`ProposalsView`·`OrphanCleanupDialog`(diff2html 결과)에만 씁니다. 수집한 데이터로 만드는 링크는 `http(s)`만 허용합니다.
 - 에디터는 CodeMirror 6, Diff는 diff2html입니다(AGENTS.md §3). CodeMirror는 편집을 누를 때만 내려받습니다.
 - 챗봇 답의 `[n]`은 응답 `citations[n-1]`입니다(`docs/SPEC.md` 참조).
 - 본문 이미지는 수집기가 저장한 `/media/`만 그립니다(`lib/markdown.js`). 본문은 수집한 글을 LLM이 옮긴 것이라 외부 이미지 주소는 열람 사실을 밖으로 보냅니다.

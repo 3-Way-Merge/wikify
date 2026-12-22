@@ -57,7 +57,7 @@
 | [README.md](README.md) | 프로젝트 전체 개요, 3축, 실측 평가, 로컬 실행 방법 |
 | [docs/SPEC.md](docs/SPEC.md) | 활성 REST API, ES 매핑, 컴파일·Dreaming·Compaction·RAG 계약 |
 | [docs/DB_SPEC.md](docs/DB_SPEC.md) | 11개 테이블 스키마(SQLite 기본 · PostgreSQL) 및 불변 제약 |
-| [docs/PLAN.md](docs/PLAN.md) | 현재 완료 상태, MVP 1(M1~M5 데스크톱·로컬 임베딩) 및 MVP 2 로드맵 |
+| [docs/PLAN.md](docs/PLAN.md) | MVP 1~3(M1~M11)의 작업 범위와 결과, 비목표 |
 | [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 테스트·ES 검색 평가·실시간 RAG 챗봇 검증 결과 |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
 | [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005), SQLite 단독 실행(0006) |
