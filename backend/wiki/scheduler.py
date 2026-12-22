@@ -19,7 +19,7 @@ from collector.models import Topic
 from collector.topic.services import start_topic_collect
 from wiki.credentials import chat_config
 from wiki.errors import LlmKeyInvalid
-from wiki.jobs import has_active_job, reconcile_interrupted_jobs
+from wiki.jobs import reconcile_interrupted_jobs
 from wiki.models import Job
 from wiki.services import start_dreaming
 
@@ -43,7 +43,8 @@ def due_steps(slot, installed_at, has_topics, collected_at, dreamed_at) -> list[
     if slot < installed_at:
         return []
     steps = [TOPIC] if has_topics and collected_at is None else []
-    if dreamed_at is None or dreamed_at < (collected_at or slot):
+    # has_topics가 아니면 그날 몫의 수집이 없었다. 낮에 직접 누른 수집을 기준으로 삼지 않는다
+    if dreamed_at is None or dreamed_at < ((has_topics and collected_at) or slot):
         steps.append(DREAMING)
     return steps
 
@@ -66,7 +67,9 @@ def _llm_reachable() -> bool:
 
 def tick(now, retry_at: dict) -> None:
     """할 일이 있으면 Job 하나만 시작한다. 다음 단계는 다음 tick이 Job 행을 다시 읽어 정한다."""
-    if has_active_job(Job.JobType.values):
+    # 켜질 때 정리했으므로 남은 활성 Job은 모두 살아 있다. has_active_job처럼 2시간이 지난 것을 빼면
+    # 도는 중에 잠든 노트북이 깨어날 때 같은 Dreaming을 하나 더 시작한다
+    if Job.objects.filter(status__in=[Job.Status.QUEUED, Job.Status.RUNNING]).exists():
         return
     slot = latest_slot(now, settings.WIKIFY_DREAMING_TIME_KST)
     done = Job.objects.filter(status=Job.Status.SUCCEEDED)

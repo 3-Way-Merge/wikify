@@ -27,7 +27,7 @@ INSTALLED_AT = scheduler._installed_at  # daily 픽스처가 바꿔 끼우기 �
         (SLOT, SLOT),
         (SLOT - timedelta(seconds=1), SLOT - 24 * H),
         (SLOT + 21 * H, SLOT),
-        (datetime(2026, 12, 31, 16, 59, tzinfo=UTC), datetime(2026, 12, 31, 2, 0, tzinfo=KST)),
+        (datetime(2026, 12, 31, 17, 1, tzinfo=UTC), datetime(2027, 1, 1, 2, 0, tzinfo=KST)),
     ],
 )
 def test_latest_slot(now, slot):
@@ -43,6 +43,7 @@ def test_latest_slot(now, slot):
         (SLOT - 90 * H, True, SLOT + H, SLOT + 2 * H, []),  # 둘 다 끝남
         (SLOT - 90 * H, False, None, SLOT - H, [DREAMING]),  # ⑦ 토픽도 새 원문도 없는 날
         (SLOT - 90 * H, False, None, SLOT + H, []),
+        (SLOT - 90 * H, False, SLOT + 3 * H, SLOT + H, []),  # 낮에 첫 토픽을 등록해 직접 수집
         (SLOT + H, True, None, None, []),  # ⑧ 실행 시각 뒤에 설치
         (SLOT - H, False, None, None, [DREAMING]),  # 설치 다음 날
     ],
@@ -88,11 +89,21 @@ def test_missed_days_run_once_and_a_failed_topic_does_not_stop_dreaming(daily, m
     monkeypatch.setattr(topics, "_collect_topic", collect)
     _topic("정상")
     _topic("고장")
+    before = timezone.now() - 72 * H
+    for job_type in ("topic", "dreaming"):
+        Job.objects.create(job_type=job_type, input_hash="x", status="succeeded")
+    Job.objects.update(created_at=before, finished_at=before)
 
     _ticks(6, {})
 
-    assert _jobs() == [("topic", "succeeded"), ("dreaming", "succeeded")]
-    assert len(Job.objects.get(job_type="topic").result_summary["topics_failed"]) == 1
+    done = [("topic", "succeeded"), ("dreaming", "succeeded")]
+    assert _jobs()[2:] == done
+    collected = Job.objects.filter(job_type="topic").latest("created_at")
+    assert len(collected.result_summary["topics_failed"]) == 1
+
+    topics.start_topic_collect()  # 낮에 누른 [지금 수집]은 Dreaming을 또 부르지 않는다
+    _ticks(3, {})
+    assert _jobs()[2:] == [*done, ("topic", "succeeded")]
 
 
 def test_failed_dreaming_is_retried_alone_after_the_interval(daily, monkeypatch):
@@ -162,9 +173,10 @@ def test_interrupted_dreaming_blocks_until_reconciled_then_runs_again(daily):
         job_type="dreaming",
         input_hash=services.DREAMING_HASH,
         status="running",
-        started_at=timezone.now(),
+        started_at=timezone.now() - 10 * H,
     )
-    tick(timezone.now(), {})
+    Job.objects.update(created_at=timezone.now() - 10 * H)
+    tick(timezone.now(), {})  # 도는 중에 노트북이 오래 잠들었어도 하나 더 시작하지 않는다
     assert Job.objects.count() == 3
 
     reconcile_interrupted_jobs()

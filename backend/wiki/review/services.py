@@ -337,7 +337,7 @@ def latest_briefing() -> dict:
     """가장 최근에 성공한 Dreaming의 요약. 이력이 없으면 값이 빈 카드를 돌려준다.
 
     `last_failed_at`은 그 성공 뒤에 실패한 Dreaming의 시각이다. 없으면 null이다. 앱을 꺼서 중단된
-    것은 실패로 알리지 않는다. 자동 실행이면 앱을 켤 때 이미 다시 돌고 있다.
+    것은 실패로 알리지 않는다. 그날 몫의 자동 실행이면 앱을 켤 때 이미 다시 돌고 있다.
     """
     runs = Job.objects.filter(job_type=Job.JobType.DREAMING).order_by("-finished_at")
     job = runs.filter(status=Job.Status.SUCCEEDED).first()
