@@ -26,7 +26,7 @@
 | `feed_url` | `TEXT` | YES | - | `rss` 채널의 피드 주소(http/https, 필수). 다른 채널은 NULL (키워드로 피드를 만듦) |
 | `is_active` | `BOOLEAN` | NO | - | 기본 `true` |
 | `created_at` | `TIMESTAMPTZ` | NO | - | UTC 저장 |
-| `last_collected_at` | `TIMESTAMPTZ` | YES | - | 마지막으로 성공한 수집(피드 조회·파싱 성공, 항목 저장 실패 0건)의 피드 조회 시작 시각. 다음 수집은 이후 글만 새로 받음 (`docs/SPEC.md` §4.6) |
+| `last_collected_at` | `TIMESTAMPTZ` | YES | - | 마지막으로 성공한 수집의 시작 시각. 다음 수집은 이 시각 7일 전 이후 글까지 새 글로 봄 (`docs/SPEC.md` §4.6) |
 
 ## 2. `source_document` *(원문 문서 · Bronze)*
 | 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
