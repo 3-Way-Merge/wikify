@@ -194,8 +194,16 @@ onMounted(load);
                         : "아직 수집 전"
                     }}
                   </span>
-                  <span v-if="lastRun[topic.id]?.status === 'failed'" class="warn">
+                  <!-- feed_url 도입 전에 등록한 RSS 토픽은 고칠 API가 없어 다시 등록해야 한다 -->
+                  <span v-if="topic.channel === 'rss' && !topic.feed_url" class="warn">
+                    피드 주소가 없어 수집할 수 없음 · 지우고 피드 주소와 함께 다시 등록하세요
+                  </span>
+                  <span v-else-if="lastRun[topic.id]?.status === 'failed'" class="warn">
                     가져오지 못함
+                  </span>
+                  <!-- 상한에 걸린 글도 possible_gap이 되지만 원인이 달라 따로 알린다 -->
+                  <span v-else-if="lastRun[topic.id]?.capped" class="warn">
+                    상한을 넘은 새 글 {{ lastRun[topic.id].capped }}건은 이번에 받지 않음
                   </span>
                   <span
                     v-else-if="lastRun[topic.id]?.possible_gap"
