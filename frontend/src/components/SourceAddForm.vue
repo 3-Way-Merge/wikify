@@ -36,6 +36,8 @@ const folderId = ref("");
 // 데스크톱은 고른 폴더 하나를 id "desktop"으로 등록하므로(src-tauri main.rs) 이름 대신 실제 경로를 보인다
 const desktopFolder = ref("");
 const connecting = ref(false); // 고른 폴더로 로컬 엔진을 다시 시작하는 중
+// 체크 상태는 폼이 갖는다. form.reset()이 함께 지워야 다음 수집에서 보이지 않는 동의가 남지 않는다
+const keepToken = ref(null);
 const summary = ref(null); // 로컬 폴더 수집의 result_summary
 
 async function loadFolders() {
@@ -186,6 +188,11 @@ pick(tab.value);
 async function pickFolder() {
   error.value = "";
   try {
+    // 고르면 엔진을 다시 켜므로 도는 작업이 끊긴다. 셸이 고르는 즉시 저장하니 고르기 전에 본다
+    if ((await api("/jobs/active/")).active) {
+      error.value = "진행 중인 작업이 끝나면 폴더를 고르세요.";
+      return;
+    }
     const path = await invoke("pick_local_folder");
     if (!path) return;
     connecting.value = true;
@@ -264,6 +271,11 @@ async function submit(event) {
       // 접수된 뒤에 비운다. 시작하지 못하면 목록·체크·토큰이 남아 그대로 다시 누를 수 있다
       resetPreview();
       form.elements.notion_token.value = "";
+      // 접수됐으면 Notion이 받아들인 토큰이다. 저장에 실패해도 수집은 계속한다
+      if (keepToken.value?.checked)
+        invoke("save_notion_token", { token: data.get("notion_token") }).catch(
+          () => (error.value = "Notion 토큰을 키체인에 보관하지 못했습니다. 수집은 계속됩니다.")
+        );
     }
     const done = await waitForJob(accepted.job_id, (j) => (job.value = j), leaving.signal);
     if (done.status === "failed") {
@@ -361,7 +373,16 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
               required
               @input="resetPreview"
             />
-            <small>토큰은 미리보기와 수집에만 쓰고 저장하지 않습니다.</small>
+            <small>토큰은 미리보기와 수집에만 쓰고, 따로 동의하지 않으면 저장하지 않습니다.</small>
+          </label>
+          <!-- API 필드가 아니라 name을 주지 않는다 -->
+          <label v-if="isDesktop" class="choice">
+            <input ref="keepToken" type="checkbox" />
+            <span
+              >매일 자동 확인에 쓰도록 토큰을 키체인에 보관<br /><small
+                >앱을 다시 켠 뒤부터 쓰고, 설정의 자동 실행에서 지울 수 있습니다.</small
+              ></span
+            >
           </label>
         </template>
         <template v-else-if="tab === 'local'">

@@ -15,7 +15,7 @@ const KINDS = {
     icon: FileText,
     label: "Notion 페이지",
     desc: "Integration 토큰으로 하위 페이지를 확인하고 선택합니다.",
-    lead: "Notion의 연결(Integration)에서 토큰을 만들고, 가져올 페이지에 그 연결을 추가한 뒤 주소와 토큰을 넣으세요. 토큰은 이번 요청에만 쓰고 저장하지 않습니다.",
+    lead: "Notion의 연결(Integration)에서 토큰을 만들고, 가져올 페이지에 그 연결을 추가한 뒤 주소와 토큰을 넣으세요. 토큰은 따로 동의하지 않으면 저장하지 않습니다.",
   },
   local: {
     icon: FolderOpen,
