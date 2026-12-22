@@ -15,7 +15,8 @@
 | `versions.py` | 위키 새 버전 단일 쓰기 경로(`create_version`), 행 잠금 + `transaction.on_commit` 검색 색인 갱신(`contracts.reindex_wiki_page`) |
 | `review/` | 제안 수락·거절(문장 단위 재검증/`409`), 버전 롤백(숨긴 원문 인용 버전은 `409`), 삭제 원문에서 나온 대기 제안 정리, Dreaming이 숨긴 고아 문서 목록·완전 삭제/숨김 유지(`dreaming_orphans`·`decide_orphans`), 모닝 브리핑, 이슈 타임라인 |
 | `credentials.py` | `.env` 키 접두사(`S16`=GMS, `sk-ant-`, `AIza`, `sk-proj-`) 기반 공급자·URL·모델 해석 |
-| `jobs.py` · `locks.py` | `ThreadPoolExecutor` + `Job` 영속화, 중복 실행 차단(PG는 advisory lock, SQLite는 `transaction_mode="IMMEDIATE"` 쓰기 잠금), 고아 Job 정리 |
+| `jobs.py` · `locks.py` | `ThreadPoolExecutor` + `Job` 영속화, 중복 실행 차단(PG는 advisory lock, SQLite는 `transaction_mode="IMMEDIATE"` 쓰기 잠금), 고아 Job 정리(데스크톱은 켜질 때 `reconcile_interrupted_jobs`가 한 번에) |
+| `scheduler.py` | 데스크톱 sidecar의 일일 자동 실행(토픽 수집 → `start_dreaming`)과 놓친 실행 보충. 판정은 `Job` 행만 읽음([ADR 0009](../../docs/adr/0009-local-catchup-scheduler-and-topic-feeds.md)) |
 
 ## 2. 실행 · 테스트
 
