@@ -126,11 +126,10 @@ function addPages(pages) {
 
 // 하위 페이지는 부모를 따른다(새로 찾은 하위 페이지와 같은 규칙)
 function cascade(page, on) {
-  const list = orderedPages.value;
-  const start = list.indexOf(page) + 1;
-  const end = list.findIndex((p, i) => i >= start && p.depth <= page.depth);
-  const ids = list.slice(start, end < 0 ? undefined : end).map((p) => p.page_id);
-  checked.value = checked.value.filter((id) => !ids.includes(id)).concat(on ? ids : []);
+  const ids = new Set([page.page_id]);
+  for (const p of orderedPages.value)
+    if (page.parent_id === null || ids.has(p.parent_id)) ids.add(p.page_id);
+  checked.value = checked.value.filter((id) => !ids.has(id)).concat(on ? [...ids] : []);
 }
 
 // 미리보기 응답 하나를 반영한다. 계속 찾아도 되면 true
@@ -311,6 +310,7 @@ async function submit(event) {
     emit("collected", rows);
     form.reset();
   } catch (e) {
+    job.value = null;
     if (e.code === "DUPLICATE_SOURCE") {
       error.value = "이미 등록된 원문입니다. 목록에서 기존 원문을 선택해 두었습니다.";
       emit("collected", [{ ...row, id: e.detail.document_id }]);
