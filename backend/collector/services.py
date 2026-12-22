@@ -39,6 +39,7 @@ from collector.ingest.extractors import (
 from collector.ingest.local_folder import allowed_folders, collect_local_folder, get_folder
 from collector.ingest.normalization import compute_job_input_hash, parse_notion_page_id
 from collector.ingest.notion import (
+    MAX_TOTAL_BLOCKS,
     NotionTimeBudgetError,
     build_notion_ingest_draft,
     notion_slot_delay,
@@ -626,8 +627,9 @@ def _refresh_notion_pages(token: str) -> int:
                 chunks = SourceChunk.objects.filter(source_version__in=latest)
                 known = set(chunks.values_list("locator", flat=True))
                 draft, _ = _read_notion_page(token, page, client, known)
-                # 본문을 모두 지운 페이지는 빈 버전을 만들지 않는다(선택 수집과 같다)
-                if draft.chunks:
+                # 본문을 모두 지운 페이지는 빈 버전을 만들지 않는다(선택 수집과 같다). 블록 상한에서
+                # 잘린 본문도 저장하지 않는다. 잘린 문단만 인용한 위키 문서가 근거를 잃고 숨는다
+                if draft.chunks and draft.metadata_json["block_count"] < MAX_TOTAL_BLOCKS:
                     updated += save_source_version(draft).created_version
             except Exception as exc:
                 logger.warning(

@@ -1047,6 +1047,19 @@ def test_refresh_skips_unreadable_pages_and_stops_only_when_every_page_would_fai
     assert run() == 0 and len(fake.calls) == 2  # 첫 문서가 한도로 포기하면 남은 문서도 그만둔다
 
 
+def test_refresh_does_not_save_a_body_cut_at_the_block_limit(refresh):
+    t = Tree()
+    # 하위 페이지가 있으면 수정 시각과 무관하게 매번 본문을 읽는다
+    paragraphs = [t.para(f"문단 {i}") for i in range(notion.MAX_TOTAL_BLOCKS - 5)]
+    page = t.page(t.child(t.page()), *paragraphs)
+    _, run = refresh(t, page)
+    t.containers[page].insert(0, t.para("맨 위 문단"))
+    assert run() == 1 and "맨 위 문단" in _bodies(page)[1]
+
+    t.containers[page][:0] = [t.para(f"더한 문단 {i}") for i in range(10)]
+    assert run() == 0 and len(_bodies(page)) == 2
+
+
 @pytest.mark.parametrize("status", [400, 403, 404])
 def test_refresh_keeps_the_version_when_a_database_it_used_to_read_is_rejected(refresh, status):
     t = Tree()
