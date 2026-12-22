@@ -209,6 +209,7 @@ def preview_notion(
         seen = {root_id}
         # 이번 요청에서 큐에 넣은 컨테이너. 같은 동기화 원본을 두 번 읽거나 순환하지 않게 한다
         queued = {item["block_id"] for item in queue}
+        skipped_database_ids = []
         moved = False  # 이번 요청이 컨테이너를 하나라도 끝냈는지
         stop_reason = None
         while queue and left() > PREVIEW_SOFT_MARGIN_SECONDS:
@@ -241,6 +242,8 @@ def preview_notion(
                     item["kind"] == "database" and item["cursor"]
                 ):
                     raise
+                if item["kind"] == "database":
+                    skipped_database_ids.append(item["block_id"])
                 queue.popleft()
                 moved = True
                 continue
@@ -305,6 +308,8 @@ def preview_notion(
         "limit_reached": next_cursor is not None,
         "next_cursor": next_cursor,
         "stop_reason": stop_reason,
+        # 거절돼 행이 목록에 없는 하위 DB. 동기화 블록 안의 DB는 응답마다 다시 올 수 있어 id로 준다
+        "skipped_database_ids": skipped_database_ids,
         # 요청 한도로 멈췄을 때 공용 제한기가 다시 열릴 때까지 남은 초. 그 전에 이어 요청하면
         # Notion을 부르지 않고 같은 자리에서 다시 멈춘다
         "retry_after": (

@@ -758,6 +758,32 @@ def test_descendant_lost_during_discovery_is_skipped_and_discovery_finishes(harn
     assert run.error[:2] == (400, "NOTION_AUTH_ERROR")
 
 
+@pytest.mark.django_db
+def test_rejected_child_databases_are_reported_by_id(harness):
+    # 거절된 DB는 목록에 없으므로 따로 알린다. 읽지 못한 하위 페이지는 넣지 않는다
+    tree, root = descendants(160)()
+    parents = _depth1(tree, root)
+    rejected = [tree.database([], linked=True) for _ in range(3)]
+    for page, db in zip((root, parents[0], parents[-1]), rejected, strict=True):
+        tree.containers[page].append(tree.db_block(db))
+    # 여러 페이지에 놓인 동기화 블록의 DB는 이어 찾는 응답마다 다시 온다. 화면은 id로 합친다
+    shared = tree.database([], linked=True)
+    origin, origin_id = tree.synced_origin(tree.db_block(shared))
+    tree.containers[root].append(origin)
+    for page in parents:
+        tree.containers[page].append(tree.synced_ref(origin_id))
+    gone = f"blocks/{parents[3]}/children"
+
+    run, _ = harness(
+        lambda: (tree, root),
+        faults=lambda _n, _m, r: _error(404, "object_not_found", "gone") if r == gone else None,
+    )
+
+    assert run.error is None and not run.incomplete_flag and run.requests > 1
+    ids = [i for data in run.responses for i in data["skipped_database_ids"]]
+    assert set(ids) == {*rejected, shared} and len(ids) > 4
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "status,error_code",
