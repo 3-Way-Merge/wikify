@@ -8,10 +8,10 @@ export const ONBOARDED_KEY = "wikify-onboarded";
 
 const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 
-// #app 안에 부트 상태를 그리고 start_backend가 성공할 때까지 기다린다. 실패하면 다시 시도 버튼을 그린다.
+// #app 안에 부트 상태를 그리고 start_backend가 성공할 때까지 기다린다. 실패하면 다시 시도·로그 보기 버튼을 그린다.
 // Vue를 올리기 전이라 DOM으로 직접 그린다. 모양은 wikify.css의 .gate가 맡는다.
 // 엔진은 단계별 진행을 알려 주지 않으므로 끝을 모르는 진행 막대만 보인다.
-export function bootDesktop() {
+export function bootDesktop(showLogs) {
   const root = document.getElementById("app");
   const gate = el("main", { className: "gate" });
   const mark = el("img", { className: "mark", src: "/app-icon.png", alt: "" });
@@ -42,7 +42,13 @@ export function bootDesktop() {
             textContent: "다시 시도",
           });
           retry.addEventListener("click", attempt);
-          gate.replaceChildren(mark, wordmark, alert, retry);
+          const logs = el("div");
+          const show = el("button", { type: "button", className: "btn", textContent: "로그 보기" });
+          show.addEventListener("click", () => {
+            show.remove();
+            showLogs(logs);
+          });
+          gate.replaceChildren(mark, wordmark, alert, retry, show, logs);
         });
     };
     attempt();

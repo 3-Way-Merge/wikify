@@ -342,8 +342,11 @@ def test_category_outside_schema_is_dropped_on_save(demo, monkeypatch):
     compile_sources(DOC_IDS, SCHEMA_ID)
 
     pages = {p.slug: p for p in WikiPage.objects.filter(slug__in=[first.slug, second.slug])}
-    assert current_version(pages[first.slug]).metadata_json == {"category": "검색"}
-    assert current_version(pages[second.slug]).metadata_json == {}
+    assert current_version(pages[first.slug]).metadata_json == {
+        "category": "검색",
+        "title": first.title,
+    }
+    assert current_version(pages[second.slug]).metadata_json == {"title": second.title}
     assert WikiSchema.objects.filter(pk=SCHEMA_ID).exists()
 
 

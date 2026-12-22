@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from wiki.compiler.output import CompileOutput
 from wiki.sentences import mask_code, parse_markers
@@ -43,6 +44,9 @@ _ERROR_RULES = (
 )
 
 
+# 원문 청크마다 인용문을 모두 대조하면 같은 청크를 인용문 수만큼 다시 정규화한다. 그 비용이 쓰기
+# 트랜잭션 안에서 SQLite 잠금 대기(5초)를 넘긴다
+@lru_cache(maxsize=256)
 def _normalize(
     text: str, token: re.Pattern = _TOKEN
 ) -> tuple[str, list[int], list[tuple[int, int] | None]]:

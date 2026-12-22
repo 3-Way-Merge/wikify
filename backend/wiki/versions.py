@@ -44,16 +44,19 @@ def create_version(
     """새 버전을 만들고 page를 저장한다. 본문·인용·metadata가 현재 버전과 같으면 None.
 
     `skip_unchanged=False`면 내용이 같아도 새 버전을 만든다(사용자가 명시한 롤백 이력).
+    `metadata_json["title"]`에는 저장할 때의 `page.title`을 남겨 롤백이 제목도 되돌리게 한다.
 
     호출자는 `transaction.atomic()` 안에서 page를 `select_for_update()`로 잠근 뒤 부른다.
     `citations`는 (sentence_id, source_chunk_id, quote_text).
     """
     current = current_version(page)
+    metadata = {**metadata, "title": page.title}
     if (
         skip_unchanged
         and current is not None
         and current.body_md == body_md
-        and current.metadata_json == metadata
+        # 제목을 남기기 전 버전은 제목이 바뀐 적이 없다(제목은 이 함수를 거쳐서만 바뀐다)
+        and {"title": page.title, **current.metadata_json} == metadata
         # 출처만 바뀐 변경(같은 문장의 근거 교체)도 새 버전이다
         and citations_of(current) == set(citations)
     ):

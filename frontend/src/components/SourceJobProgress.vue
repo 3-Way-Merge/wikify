@@ -1,6 +1,8 @@
 <script setup>
 // 비동기 Job 진행 단계. 응답에 퍼센트 필드가 없어 queued → running → succeeded | failed 단계만 보인다.
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { isDesktop } from "@/desktop";
+import LogViewerPanel from "@/components/LogViewerPanel.vue";
 
 const props = defineProps({
   label: { type: String, required: true },
@@ -9,6 +11,8 @@ const props = defineProps({
 
 const STEP = { queued: 0, running: 1, succeeded: 2, failed: 2 };
 const steps = computed(() => ["대기", "처리 중", props.status === "failed" ? "실패" : "완료"]);
+// 설정 창이 없는 온보딩에서도 실패 원인을 볼 수 있게 로그 패널을 이 자리에서 펼친다.
+const logsShown = ref(false);
 const hint = computed(
   () => ({ queued: "대기 중…", running: "처리 중… 창을 닫아도 작업은 계속됩니다." })[props.status]
 );
@@ -30,8 +34,18 @@ const hint = computed(
       </ol>
     </div>
     <p v-if="hint" class="hint">{{ hint }}</p>
+    <button
+      v-if="isDesktop && status === 'failed'"
+      type="button"
+      class="link"
+      :aria-expanded="logsShown"
+      @click="logsShown = !logsShown"
+    >
+      문제 해결 로그 {{ logsShown ? "닫기" : "보기" }}
+    </button>
     <slot />
   </div>
+  <LogViewerPanel v-if="logsShown && status === 'failed'" />
 </template>
 
 <style scoped>

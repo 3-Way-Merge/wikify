@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::{self, File};
+mod logs;
+
+use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
+
+use logs::SidecarLog;
 
 const TOKEN_HEADER: &str = "X-Wikify-Local-Token";
 const KEYRING_SERVICE: &str = "Wikify";
@@ -274,26 +278,12 @@ fn stop_backend(app: &AppHandle) {
     backend.token.clear();
 }
 
-fn log_handles(log: &File) -> Result<(Stdio, Stdio), String> {
-    let out = log.try_clone().map_err(|_| "SIDECAR_FAILED".to_string())?;
-    let err = log.try_clone().map_err(|_| "SIDECAR_FAILED".to_string())?;
-    Ok((out.into(), err.into()))
-}
-
-fn sidecar_command(
-    exe: &Path,
-    env: &[(String, String)],
-    data_dir: &Path,
-    log: &File,
-) -> Result<Command, String> {
-    let (out, err) = log_handles(log)?;
+fn sidecar_command(exe: &Path, env: &[(String, String)], data_dir: &Path) -> Command {
     let mut cmd = hidden_command(exe);
     cmd.envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(data_dir)
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err);
-    Ok(cmd)
+        .stdin(Stdio::null());
+    cmd
 }
 
 fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
@@ -306,10 +296,14 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
 
     // backend/search_rag/local_embedding.py의 model_dir() 기준 폴더와 같아야 로컬 임베딩 모델을 공유한다.
     let data_dir = data_path(app)?;
-    let log =
-        File::create(data_dir.join("sidecar.log")).map_err(|_| "SIDECAR_FAILED".to_string())?;
+    let log = SidecarLog::open(&data_dir).map_err(|_| "SIDECAR_FAILED".to_string())?;
+    // 셸만 아는 실패 원인도 같은 로그 끝에 남긴다. 기동 실패 화면은 Django 없이 get_logs로 읽는다.
+    let fail = |reason: String| {
+        log.note(&reason);
+        "SIDECAR_FAILED".to_string()
+    };
 
-    let settings = load_settings(app).map_err(|_| "SIDECAR_FAILED".to_string())?;
+    let settings = load_settings(app).map_err(|e| fail(format!("settings: {e}")))?;
     let token = random_hex(32);
     let backend = settings.prefs.embedding_backend.clone();
     let mut env =
@@ -348,32 +342,33 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
     let exe = resource_dir
         .join("wikify-backend")
         .join(format!("wikify-backend{}", std::env::consts::EXE_SUFFIX));
-    let migrated = sidecar_command(&exe, &env, &data_dir, &log)?
-        .args(["migrate", "--noinput"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !migrated {
-        return Err("SIDECAR_FAILED".into());
+    match log.run(sidecar_command(&exe, &env, &data_dir).args(["migrate", "--noinput"])) {
+        Ok(status) if status.success() => {}
+        Ok(status) => return Err(fail(format!("migrate failed: {status}"))),
+        Err(e) => return Err(fail(format!("migrate could not start: {e}"))),
     }
     if backend == "local" {
         // 모델은 번들이 아니라 data_dir/models에 받으며, 실패해도 기동은 계속한다(원인은 sidecar.log).
-        let _ = sidecar_command(&exe, &env, &data_dir, &log)?
-            .arg("download_embedding_model")
-            .status();
+        match log.run(sidecar_command(&exe, &env, &data_dir).arg("download_embedding_model")) {
+            Ok(status) if status.success() => {}
+            Ok(status) => log.note(&format!("model download failed, continuing: {status}")),
+            Err(e) => log.note(&format!("model download could not start, continuing: {e}")),
+        }
     }
 
     let port = TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
-        .map_err(|_| "SIDECAR_FAILED".to_string())?
+        .map_err(|e| fail(format!("no free local port: {e}")))?
         .port();
-    let mut cmd = sidecar_command(&exe, &env, &data_dir, &log)?;
+    let mut cmd = sidecar_command(&exe, &env, &data_dir);
     // stdin 쓰기 끝을 Child에 묶어 두면 셸이 비정상 종료될 때 EOF를 받은 sidecar가 스스로 종료한다(Windows는 셸 프로세스를 기다린다).
     cmd.args(["runserver", "--noreload", &format!("127.0.0.1:{port}")])
         .stdin(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn().map_err(|_| "SIDECAR_FAILED".to_string())?;
+    let (mut child, _) = log
+        .spawn(&mut cmd)
+        .map_err(|e| fail(format!("runserver could not start: {e}")))?;
 
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(2))
@@ -381,9 +376,15 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}/api/health/");
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if !matches!(child.try_wait(), Ok(None)) || Instant::now() >= deadline {
+        let stopped = match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => None,
+            Ok(None) => Some("/api/health/ did not respond within 60 s".to_string()),
+            Ok(Some(status)) => Some(format!("runserver exited before /api/health/: {status}")),
+            Err(e) => Some(format!("runserver state unknown: {e}")),
+        };
+        if let Some(reason) = stopped {
             kill_tree(&mut child);
-            return Err("SIDECAR_FAILED".into());
+            return Err(fail(reason));
         }
         if matches!(agent.get(&url).set(TOKEN_HEADER, &token).call(), Ok(r) if r.status() == 200) {
             break;
@@ -447,6 +448,39 @@ fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> 
         reset_data(&dir)?;
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+struct Logs {
+    current: String,
+    previous: String,
+}
+
+// 셸이 파일을 바로 읽으므로 sidecar가 뜨지 않아도 볼 수 있다. 읽을 때도 한 번 더 가린다.
+#[tauri::command]
+fn get_logs(app: AppHandle) -> Result<Logs, String> {
+    let dir = data_path(&app)?;
+    let read = |name| logs::tail(&dir.join(name)).unwrap_or_default();
+    Ok(Logs {
+        current: read(logs::CURRENT),
+        previous: read(logs::PREVIOUS),
+    })
+}
+
+#[tauri::command]
+fn open_log_dir(app: AppHandle) -> Result<(), String> {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    Command::new(opener)
+        .arg(data_path(&app)?)
+        .spawn()
+        .map(drop)
+        .map_err(|_| "OPEN_FAILED".into())
 }
 
 #[tauri::command]
@@ -610,7 +644,9 @@ fn main() {
             get_settings,
             save_settings,
             pick_local_folder,
-            export_wiki
+            export_wiki,
+            get_logs,
+            open_log_dir
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Wikify app");

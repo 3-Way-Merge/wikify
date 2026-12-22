@@ -307,9 +307,11 @@ def test_put_accept_and_rollback_carry_category(api):
         api.post(f"/api/wiki/pages/{RAG_ID}/rollback/", {"version_no": version_no}, format="json")
 
     versions = WikiVersion.objects.filter(wiki_page=page, version_no__gte=3).order_by("version_no")
+    # 새 버전은 그때의 제목도 남긴다 (롤백이 제목을 되돌리는 근거)
+    titled = {**category, "title": page.title}
     assert [(v.author_type, v.metadata_json) for v in versions] == [
-        ("user", category),
-        ("proposal_accept", category),
-        ("rollback", {}),
-        ("rollback", category),
+        ("user", titled),
+        ("proposal_accept", titled),
+        ("rollback", {"title": page.title}),
+        ("rollback", titled),
     ]

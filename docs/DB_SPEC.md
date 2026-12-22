@@ -22,9 +22,11 @@
 | `id` | `UUID` | NO | PK | 관심 토픽 식별자 |
 | `keyword` | `VARCHAR(120)` | NO | - | `UNIQUE(keyword, channel)` |
 | `channel` | `VARCHAR(24)` | NO | - | `news`, `rss`, `arxiv` |
-| `exclude_rules` | `TEXT` | YES | - | 제외 조건 프롬프트 |
+| `exclude_rules` | `TEXT` | YES | - | 제외 단어(쉼표·줄바꿈 구분). 제목·요약에 들어 있는 글은 수집하지 않음 |
+| `feed_url` | `TEXT` | YES | - | `rss` 채널의 피드 주소(http/https, 필수). 다른 채널은 NULL (키워드로 피드를 만듦) |
 | `is_active` | `BOOLEAN` | NO | - | 기본 `true` |
 | `created_at` | `TIMESTAMPTZ` | NO | - | UTC 저장 |
+| `last_collected_at` | `TIMESTAMPTZ` | YES | - | 마지막으로 성공한 수집의 시작 시각. 다음 수집은 이 시각 7일 전 이후 글까지 새 글로 봄 (`docs/SPEC.md` §4.6) |
 
 ## 2. `source_document` *(원문 문서 · Bronze)*
 | 컬럼명 | 타입 | Null | Key | 제약 · 비고 |
@@ -32,7 +34,7 @@
 | `id` | `UUID` | NO | PK | 원문 문서 식별자 |
 | `topic_id` | `UUID` | YES | FK | `topic.id` (수동 입력 시 NULL) |
 | `source_type` | `VARCHAR(24)` | NO | - | `notion`, `url`, `pdf`, `text`, `topic_auto`, `local_file` |
-| `external_id` | `VARCHAR(255)` | NO | - | Notion hex ID, 정규화 URL, `text:`/`pdf:` SHA-256, `local:` 경로 해시 · `UNIQUE(source_type, external_id)` |
+| `external_id` | `VARCHAR(255)` | NO | - | Notion hex ID, 정규화 URL, `text:`/`pdf:` SHA-256, `local:` 경로 해시, `topic_auto`의 `arxiv:<버전 뗀 id>`·정규화 링크(255자 초과 시 `sha256:` 해시) · `UNIQUE(source_type, external_id)` |
 | `title` | `TEXT` | NO | - | 원문 제목 |
 | `original_url` | `TEXT` | YES | - | 원본 URL (`local_file`·`text`는 NULL 가능) |
 | `collected_at` | `TIMESTAMPTZ` | NO | - | 최초 수집 시각 (UTC) |
@@ -89,7 +91,7 @@
 | `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[^n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]`. `user_edited=true` 문장은 Dreaming이 바꾸거나 지우지 않고(`user_edited` 제안) Compaction이 글자 그대로 보존 |
 | `change_summary` | `TEXT` | YES | - | 변경 요약 |
 | `author_type` | `VARCHAR(16)` | NO | - | `llm`, `user`, `proposal_accept`, `rollback` |
-| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version` 저장 |
+| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version`, 버전 당시 제목 `title`(롤백이 되돌림, 이 키 전 버전에는 없음), Dreaming이 근거를 잃어 숨긴 버전의 `dreaming_orphan: true`·`source_title` 저장 |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 버전 생성 시각 (UTC) |
 
 ## 8. `wiki_citation` *(문장-원문 출처 매핑 · 불변)*
@@ -118,7 +120,7 @@
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `compact`, `reindex`, `topic` |
 | `input_hash` | `VARCHAR(64)` | NO | - | 중복 실행 방지 키 (PG `advisory_xact_lock`, SQLite `BEGIN IMMEDIATE`) |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
-| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id`, 원문 삭제 재구성의 `wiki_page_ids`·`failed_pages` 등) |
+| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id`, 원문 삭제 재구성의 `wiki_page_ids`·`failed_pages`, 토픽 수집의 `topics`·`topics_failed`·`files` 등) |
 | `error_message` | `TEXT` | YES | - | `<CODE>: <default_detail>` 형식 (**자격정보 금지**) |
 | `started_at` | `TIMESTAMPTZ` | YES | - | 작업 시작 시각 (UTC) |
 | `finished_at` | `TIMESTAMPTZ` | YES | - | 작업 종료 시각 (UTC) |

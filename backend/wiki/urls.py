@@ -2,6 +2,8 @@ from django.urls import path
 
 from wiki.review.views import (
     BriefingView,
+    OrphanDecisionView,
+    OrphanListView,
     ProposalDecisionView,
     ProposalListView,
     RollbackView,
@@ -15,12 +17,14 @@ from wiki.views import (
     DreamingRunView,
     InternalDreamingRunView,
     JobDetailView,
+    JobListView,
     ReindexView,
     WikiPageDetailView,
     WikiPageListView,
 )
 
 urlpatterns = [
+    path("jobs/", JobListView.as_view(), name="job-list"),
     path("jobs/active/", ActiveJobsView.as_view()),
     path("jobs/<uuid:job_id>/", JobDetailView.as_view(), name="job-detail"),
     path("schemas/recommend/", RecommendationView.as_view()),
@@ -41,5 +45,7 @@ urlpatterns = [
         name="proposal-decision",
     ),
     path("briefing/latest/", BriefingView.as_view(), name="briefing-latest"),
+    path("wiki/orphans/", OrphanListView.as_view(), name="wiki-orphans"),
+    path("wiki/orphans/decision/", OrphanDecisionView.as_view(), name="wiki-orphan-decision"),
     path("internal/dreaming/run/", InternalDreamingRunView.as_view(), name="internal-dreaming-run"),
 ]

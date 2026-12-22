@@ -31,6 +31,9 @@ class CompactionCandidate(BaseModel):
     schema_id: str
     change_summary: str = ""
     versions_since_compaction: int = 0
+    # 제목은 Compaction만 바꾼다(slug는 고정). 빈 값은 이 필드 전 제안이라 제목을 그대로 둔다
+    before_title: str = ""
+    after_title: str = ""
 
 
 ProposalCandidate = Annotated[

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from rest_framework import serializers
 
 from collector.ingest.extractors import MAX_PDF_BYTES
@@ -136,12 +138,44 @@ class SourceChunkSerializer(serializers.ModelSerializer):
 
 
 class TopicSerializer(serializers.ModelSerializer):
+    feed_url = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, max_length=2048
+    )
+
     class Meta:
         model = Topic
-        fields = ["id", "keyword", "channel", "exclude_rules", "is_active", "created_at"]
-        read_only_fields = ["id", "is_active", "created_at"]
+        fields = [
+            "id",
+            "keyword",
+            "channel",
+            "exclude_rules",
+            "feed_url",
+            "is_active",
+            "created_at",
+            "last_collected_at",
+        ]
+        read_only_fields = ["id", "is_active", "created_at", "last_collected_at"]
         # 유니크 제약 자동 검증기는 중복을 400으로 돌려주므로 끄고 create_topic의 409를 쓴다
         validators = []
+
+    def validate(self, attrs: dict) -> dict:
+        # RSS는 키워드를 이름으로 쓰고 피드 주소를 따로 받는다. 다른 채널은 키워드로 피드를 만든다
+        feed_url = (attrs.get("feed_url") or "").strip() or None
+        if attrs["channel"] != Topic.Channel.RSS:
+            if feed_url:
+                raise serializers.ValidationError({"feed_url": ["RSS 토픽에만 쓸 수 있습니다."]})
+        else:
+            try:
+                parsed = urlsplit(feed_url or "")
+                valid = parsed.scheme in ("http", "https") and bool(parsed.hostname)
+            except ValueError:
+                valid = False
+            if not valid or "@" in parsed.netloc:
+                raise serializers.ValidationError(
+                    {"feed_url": ["RSS 토픽은 http 또는 https 피드 주소가 필요합니다."]}
+                )
+        attrs["feed_url"] = feed_url
+        return attrs
 
     def create(self, validated_data):
         return create_topic(**validated_data)
