@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from collections import deque
@@ -10,6 +11,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import httpx
+from django.core import signing
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404
@@ -24,6 +26,7 @@ from collector.exceptions import (
     NotionUpstreamError,
     SourceArchivedError,
     SourceDeleteBlockedError,
+    SourceFetchError,
 )
 from collector.ingest.extractors import (
     extract_pdf_source,
@@ -31,11 +34,13 @@ from collector.ingest.extractors import (
     extract_url_source,
 )
 from collector.ingest.local_folder import allowed_folders, collect_local_folder, get_folder
-from collector.ingest.normalization import compute_job_input_hash
+from collector.ingest.normalization import compute_job_input_hash, parse_notion_page_id
 from collector.ingest.notion import (
+    NotionTimeBudgetError,
     build_notion_ingest_draft,
-    fetch_notion_blocks_recursive,
+    notion_slot_delay,
     preflight_notion_page,
+    read_notion_children,
 )
 from collector.ingest.storage import (
     build_collect_result_summary,
@@ -58,6 +63,18 @@ from wiki.versions import current_version
 logger = logging.getLogger(__name__)
 
 MAX_NOTION_PAGE_DEPTH = 3
+# 미리보기 요청 하나의 시간 예산. 다 쓰면 찾은 목록과 next_cursor를 돌려주고 화면이 곧바로 이어
+# 요청한다. 짧을수록 목록이 자주 늘고, 사용자가 중간에 수집을 눌러도 남은 미리보기 요청이 공용
+# 제한기를 오래 나눠 쓰지 않는다. 늘린다고 찾는 양이 늘지는 않는다(걸음은 Notion API 1회).
+PREVIEW_DEADLINE_SECONDS = 20.0
+# 남은 시간이 이 이하면 다음 걸음을 시작하지 않는다. 시작해도 응답 제한 시간이 짧아 버려지기 쉽다.
+PREVIEW_SOFT_MARGIN_SECONDS = 2.0
+# 첫 요청은 이 깊이의 페이지까지만 찾고 바로 돌려준다. 큰 트리에서도 몇 초 안에 고를 수 있다.
+PREVIEW_FIRST_DEPTH = 1
+PREVIEW_CURSOR_SALT = "collector.notion-preview"
+PREVIEW_CURSOR_INVALID = (
+    "하위 페이지 이어 불러오기 정보가 올바르지 않습니다. 하위 페이지를 처음부터 다시 확인하세요."
+)
 
 
 def _edit_minute_passed(page: NotionPageMeta) -> bool:
@@ -95,75 +112,162 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
     return None
 
 
-def _child_entries(blocks):
-    for block in blocks:
-        b_type = block.get("type")
-        if b_type == "child_page":
-            yield (
-                UUID(block["id"]).hex,
-                block["child_page"]["title"],
-                block.get("last_edited_time"),
-            )
-        elif b_type == "child_database":
-            for row in block.get("_row_pages", []):
-                yield (
-                    UUID(row["id"]).hex,
-                    row["title"],
-                    row.get("last_edited_time"),
-                )
-        else:
-            yield from _child_entries(block.get("_children", []))
+def _load_preview_frontier(cursor: str, root_id: str) -> list[dict]:
+    """서버가 서명한 이어 불러오기 값에서 아직 읽지 않은 컨테이너 목록을 꺼낸다.
+
+    서명은 서버만 만들 수 있어 깊이·경로·읽을 블록을 클라이언트가 바꿀 수 없다.
+    """
+    try:
+        state = signing.loads(cursor, salt=PREVIEW_CURSOR_SALT)
+    except signing.BadSignature as exc:
+        raise InvalidSourceInputError(PREVIEW_CURSOR_INVALID) from exc
+    # 다른 루트로 만든 값을 섞어 쓰지 못하게 한다
+    if state.get("root") != root_id:
+        raise InvalidSourceInputError(PREVIEW_CURSOR_INVALID)
+    return state["frontier"]
 
 
-def preview_notion(*, notion_token: str, page_url: str):
-    deadline = time.monotonic() + 60
+def preview_notion(
+    *, notion_token: str, page_url: str, cursor: str | None = None
+) -> dict[str, object]:
+    """루트 아래 하위 페이지(깊이 0~3) 메타데이터만 찾는다. DB 쓰기·Job·이미지 다운로드는 없다.
 
-    def remaining():
-        seconds = deadline - time.monotonic()
-        if seconds <= 0:
-            raise NotionUpstreamError()
-        return seconds
+    한 걸음은 Notion API 1회(컨테이너 결과 한 쪽)다. 첫 요청은 루트와 바로 아래 페이지(깊이 1)까지만
+    찾아 곧바로 고를 수 있게 돌려준다. 남은 일은 아직 읽지 않은 컨테이너와 그 cursor를 서명한
+    `next_cursor`로 돌려주고, 클라이언트가 그 값을 `cursor`로 다시 보내면 이어 찾는다. 서버에 남기는
+    상태는 없고, 끝나지 않은 걸음은 다음 요청이 처음부터 다시 읽으므로 건너뛰는 컨테이너가 없다.
+    시간 예산·요청 한도·응답 지연으로 멈추면 오류 대신 찾은 목록과 `stop_reason`을 돌려준다. 루트
+    확인 실패와 그 밖의 Notion 오류(인증·권한·5xx·연결)는 그대로 오류다(docs/SPEC.md §2).
+    """
+    deadline = time.monotonic() + PREVIEW_DEADLINE_SECONDS
 
+    def left() -> float:
+        return deadline - time.monotonic()
+
+    pages: list[dict] = []
     with httpx.Client(follow_redirects=False) as client:
-        root = preflight_notion_page(
-            notion_token=notion_token,
-            page_url=page_url,
-            client=client,
-            deadline_seconds=remaining(),
-        )
-        pages = [
-            {
-                "page_id": root.external_id,
-                "title": root.title,
-                "path": [root.title],
-                "depth": 0,
-                "last_edited_time": root.last_edited_time,
-            }
-        ]
-        seen = {root.external_id}
-        # 발견 순서대로 추가한 목록 자체가 BFS 큐다.
-        for parent in pages:
-            if parent["depth"] >= MAX_NOTION_PAGE_DEPTH:
-                break
-            blocks = fetch_notion_blocks_recursive(
+        if cursor is None:
+            # 앞선 429 대기로 제한기가 밀려 있으면 예산 안에서 기다린다. 그래도 못 하면 오류다
+            root = preflight_notion_page(
                 notion_token=notion_token,
-                root_block_id=str(UUID(parent["page_id"])),
-                deadline_seconds=remaining(),
+                page_url=page_url,
                 client=client,
+                deadline_seconds=PREVIEW_DEADLINE_SECONDS - PREVIEW_SOFT_MARGIN_SECONDS,
+                allow_database=True,
             )
-            for page_id, title, last_edited_time in _child_entries(blocks):
+            root_id = root.external_id
+            pages.append(
+                {
+                    "page_id": root_id,
+                    "parent_id": None,
+                    "title": root.title,
+                    "path": [root.title],
+                    "depth": 0,
+                    "last_edited_time": root.last_edited_time,
+                }
+            )
+            frontier = [
+                {
+                    "page_id": root_id,
+                    "path": [root.title],
+                    "depth": 0,
+                    "kind": "database" if root.is_database else "blocks",
+                    "block_id": root.canonical_page_id,
+                    "cursor": None,
+                }
+            ]
+        else:
+            # 이어 찾기는 루트를 다시 확인하지 않는다. 토큰이 틀렸거나 권한이 사라졌으면 첫
+            # 걸음이 같은 인증·권한 오류를 낸다
+            root_id = parse_notion_page_id(page_url)[0]
+            frontier = _load_preview_frontier(cursor, root_id)
+        queue = deque(frontier)
+        seen = {root_id}
+        # 이번 요청에서 큐에 넣은 컨테이너. 같은 동기화 원본을 두 번 읽거나 순환하지 않게 한다
+        queued = {item["block_id"] for item in queue}
+        moved = False  # 이번 요청이 컨테이너를 하나라도 끝냈는지
+        stop_reason = None
+        while queue and left() > PREVIEW_SOFT_MARGIN_SECONDS:
+            item = queue[0]
+            # 첫 요청은 루트 안(토글·DB·다음 쪽 포함)만 읽고 깊이 1 목록을 바로 돌려준다
+            if cursor is None and item["depth"] >= PREVIEW_FIRST_DEPTH:
+                break
+            try:
+                found, containers, next_cursor = read_notion_children(
+                    notion_token=notion_token,
+                    kind=item["kind"],
+                    block_id=item["block_id"],
+                    cursor=item["cursor"],
+                    deadline=deadline,
+                    client=client,
+                )
+            except NotionTimeBudgetError as exc:
+                if exc.reason == "rate_limited":
+                    stop_reason = exc.reason
+                else:
+                    # 늦은 컨테이너는 뒤로 보내 다음 요청이 다른 가지를 먼저 찾는다. 하나도 끝내지
+                    # 못한 요청이면 이유를 알리고 멈춰 끝없이 이어 요청하지 않게 한다
+                    queue.rotate(-1)
+                    stop_reason = None if moved else "timeout"
+                break
+            except (NotionPageAccessError, InvalidSourceInputError) as exc:
+                # 지워졌거나 연결이 끊긴 하위 페이지·블록(403·404)과 API가 읽어 주지 않는 블록(400,
+                # AI 블록 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
+                if UUID(item["block_id"]).hex == root_id or (
+                    item["kind"] == "database" and isinstance(exc, InvalidSourceInputError)
+                ):
+                    raise
+                queue.popleft()
+                moved = True
+                continue
+            queue.popleft()
+            moved = True
+            owner = {"page_id": item["page_id"], "path": item["path"], "depth": item["depth"]}
+            same_page = [
+                {**owner, "kind": kind, "block_id": block_id, "cursor": None}
+                for kind, block_id in containers
+                if block_id not in queued
+            ]
+            queued.update(entry["block_id"] for entry in same_page)
+            if next_cursor:
+                same_page.append({**item, "cursor": next_cursor})
+            # 같은 페이지 안(토글·DB·다음 쪽)은 문서 순서대로 먼저 읽고, 하위 페이지는 뒤에 둔다
+            queue.extendleft(reversed(same_page))
+            for entry in found:
+                page_id = UUID(entry["id"]).hex
                 if page_id in seen:
                     continue
                 seen.add(page_id)
-                pages.append(
-                    {
-                        "page_id": page_id,
-                        "title": title,
-                        "path": [*parent["path"], title],
-                        "depth": parent["depth"] + 1,
-                        "last_edited_time": last_edited_time,
-                    }
-                )
+                page = {
+                    "page_id": page_id,
+                    "parent_id": item["page_id"],
+                    "title": entry["title"],
+                    "path": [*item["path"], entry["title"]],
+                    "depth": item["depth"] + 1,
+                    "last_edited_time": entry["last_edited_time"],
+                }
+                pages.append(page)
+                # 깊이 3 페이지는 하위를 읽지 않는다
+                if page["depth"] < MAX_NOTION_PAGE_DEPTH:
+                    queue.append(
+                        {
+                            "page_id": page_id,
+                            "path": page["path"],
+                            "depth": page["depth"],
+                            "kind": "blocks",
+                            "block_id": entry["id"],
+                            "cursor": None,
+                        }
+                    )
+    next_cursor = (
+        signing.dumps(
+            {"root": root_id, "frontier": list(queue)},
+            salt=PREVIEW_CURSOR_SALT,
+            compress=True,
+        )
+        if queue
+        else None
+    )
     existing = dict(
         SourceDocument.objects.filter(source_type="notion", external_id__in=seen).values_list(
             "external_id", "archived_at"
@@ -172,15 +276,26 @@ def preview_notion(*, notion_token: str, page_url: str):
     visible = [page for page in pages if existing.get(page["page_id"]) is None]
     for page in visible:
         page["already_collected"] = page["page_id"] in existing
-    remaining()
-    return {"pages": visible, "limit_reached": False}
+    return {
+        "pages": visible,
+        "limit_reached": next_cursor is not None,
+        "next_cursor": next_cursor,
+        "stop_reason": stop_reason,
+        # 요청 한도로 멈췄을 때 공용 제한기가 다시 열릴 때까지 남은 초. 그 전에 이어 요청하면
+        # Notion을 부르지 않고 같은 자리에서 다시 멈춘다
+        "retry_after": (
+            max(1, math.ceil(notion_slot_delay())) if stop_reason == "rate_limited" else None
+        ),
+    }
 
 
 def start_notion_collect(
     *, notion_token: str, page_url: str, selected_page_ids: list[str] | None = None
 ) -> Job:
     """Notion preflight 검증 후 비동기 블록 수집·저장 Job을 시작한다."""
-    page_meta = preflight_notion_page(notion_token=notion_token, page_url=page_url)
+    page_meta = preflight_notion_page(
+        notion_token=notion_token, page_url=page_url, allow_database=True
+    )
     # 자격 정보(notion_token)는 input_hash 재료로 절대 사용하지 않는다
     input_hash = compute_job_input_hash(
         SourceDocument.SourceType.NOTION,
@@ -205,6 +320,8 @@ def start_notion_collect(
             queue = deque((i, 0) for i in selected_page_ids if i not in hidden)
         visited = {page_meta.external_id}
         results = []
+        failed: list[str] = []
+        first_error: Exception | None = None
         with httpx.Client(follow_redirects=False) as client:
             while queue:
                 page_id, depth = queue.popleft()
@@ -215,7 +332,7 @@ def start_notion_collect(
                             notion_token=notion_token,
                             page_url=f"https://www.notion.so/{page_id}",
                             client=client,
-                            deadline_seconds=30.0,
+                            deadline_seconds=90.0,
                         )
                     latest = _unchanged_notion_version(page)
                     if latest:
@@ -232,6 +349,17 @@ def start_notion_collect(
                     if recursive and depth == 0:
                         raise
                     skipped.append(page_id)
+                    continue
+                except (NotionUpstreamError, SourceFetchError, InvalidSourceInputError) as exc:
+                    reason = getattr(exc, "reason", type(exc).__name__)
+                    # 한 페이지가 느리거나(제한 시간·한도·응답 지연) Notion·이미지 쪽이 실패해도
+                    # 이미 저장한 페이지는 그대로 두고 나머지를 계속 수집한다. 인증 오류(401)는
+                    # 모든 페이지가 같으므로 Job 전체를 실패시킨다
+                    if recursive and depth == 0:
+                        raise
+                    logger.warning("Notion 페이지 수집 실패 page=%s reason=%s", page_id, reason)
+                    failed.append(page_id)
+                    first_error = first_error or exc
                     continue
 
                 meta = draft.metadata_json
@@ -271,7 +399,12 @@ def start_notion_collect(
                             visited.add(child_id)
                             queue.append((child_id, depth + 1))
 
+        if first_error is not None and not results:
+            # 하나도 못 가져왔으면 부분 성공이 아니라 실패다
+            raise first_error
         summary = build_collect_result_summary(results)
+        # 재귀 수집이면 이 페이지 아래의 하위 페이지도 찾지 못했다
+        summary["failed_page_ids"] = failed
         if not recursive:
             summary["skipped_page_ids"] = skipped
             summary["pages"] = [

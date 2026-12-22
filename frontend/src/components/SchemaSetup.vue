@@ -141,6 +141,13 @@ defineExpose({ busy });
     <p v-if="summary.skipped">
       숨긴 원문이거나 접근 권한 또는 본문이 없는 페이지 {{ summary.skipped }}개를 건너뛰었습니다.
     </p>
+    <p v-if="summary.failed?.length">
+      Notion에서 읽지 못한 페이지 {{ summary.failed.length }}개는 가져오지 않았습니다:
+      {{ summary.failed.join(", ") }}
+    </p>
+    <p v-if="summary.incomplete">
+      하위 페이지를 다 찾기 전에 가져왔습니다. 나머지는 하위 페이지를 다시 확인해 고를 수 있습니다.
+    </p>
     <h2 ref="heading" class="step" tabindex="-1">
       {{ step }}/3 {{ ["분류 방식", "어떻게 정리할지", "얼마나 요약할지"][step - 1] }}
     </h2>
