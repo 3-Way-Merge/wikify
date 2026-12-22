@@ -47,20 +47,12 @@ async function decide(action) {
   busy.value = true;
   error.value = "";
   try {
-    const { wiki_page_ids: done } = await api("/wiki/orphans/decision/", {
+    await api("/wiki/orphans/decision/", {
       method: "POST",
       body: { wiki_page_ids: orphans.value.map((o) => o.wiki_page_id), action },
     });
+    dialog.value.close();
     pages.load().catch(() => {});
-    // 그 사이 되살렸거나 원문이 다시 바뀐 문서는 서버가 처리하지 않고 남긴다
-    const skipped = orphans.value.length - done.length;
-    // 남은 문서와 대화상자를 연 뒤 새로 숨긴 문서는 다시 보여 준 뒤에만 고르게 한다
-    const { results } = await api("/wiki/orphans/");
-    orphans.value = results;
-    if (!results.length) dialog.value.close();
-    else if (skipped)
-      error.value = `${skipped}건은 그 사이 되살렸거나 원문이 다시 바뀌어 처리하지 않았습니다. 버전 기록에서 확인하세요.`;
-    else error.value = "그 사이 새로 숨긴 문서가 있습니다. 내용을 확인한 뒤 다시 골라 주세요.";
   } catch (e) {
     // 409 JOB_IN_PROGRESS: 위키 작업이 끝난 뒤 다시 누르면 된다. 대화상자는 열어 둔다
     error.value = errorText(e);

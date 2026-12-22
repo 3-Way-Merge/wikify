@@ -22,7 +22,6 @@ const route = useRoute();
 const pages = usePagesStore();
 // 숨긴 문서(현재 본문이 빈 문서)는 목록에 없다. 고아 정리 대화상자가 넘긴 page_id로 상세를 읽는다
 const hidden = ref(null);
-const lookingUp = ref(false);
 const page = computed(() => pages.bySlug[route.params.slug] || hidden.value);
 const versions = ref([]);
 const loading = ref(false);
@@ -54,19 +53,9 @@ async function loadVersions(pageId) {
 }
 
 watch(
-  () => [pages.loaded, route.params.slug, route.query.page_id],
-  async ([loaded, slug, pageId]) => {
-    if (hidden.value?.slug !== slug) hidden.value = null;
-    if (!loaded || pages.bySlug[slug] || hidden.value || typeof pageId !== "string") return;
-    lookingUp.value = true;
-    try {
-      const detail = await api(`/wiki/pages/${pageId}/`);
-      if (detail.slug === slug) hidden.value = detail;
-    } catch {
-      // 없는 문서는 아래 "문서를 찾을 수 없습니다"로 보인다
-    } finally {
-      lookingUp.value = false;
-    }
+  () => route.query.page_id,
+  async (id) => {
+    hidden.value = id ? await api(`/wiki/pages/${id}/`).catch(() => null) : null;
   },
   { immediate: true }
 );
@@ -149,8 +138,8 @@ async function rollback(v) {
         </div>
         <p v-if="error" class="save-error" role="alert">{{ error }}</p>
 
-        <p v-if="pages.loaded && !page && !lookingUp" class="empty">문서를 찾을 수 없습니다.</p>
-        <template v-else-if="!versions.length && (loading || lookingUp || !pages.loaded)">
+        <p v-if="pages.loaded && !page" class="empty">문서를 찾을 수 없습니다.</p>
+        <template v-else-if="!versions.length && (loading || !pages.loaded)">
           <p class="sr-only" role="status">버전 기록을 불러오는 중입니다.</p>
           <ol class="versions skeleton" aria-hidden="true">
             <li v-for="w in [56, 72, 40]" :key="w">
