@@ -15,7 +15,12 @@ from django.shortcuts import get_object_or_404
 from collector.models import SourceChunk, SourceVersion
 from search_rag import contracts
 from wiki import llm
-from wiki.compaction import compact_page, needs_compaction
+from wiki.compaction import (
+    compact_page,
+    hide_dreaming_orphan,
+    needs_compaction,
+    orphans_with_returned_evidence,
+)
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import (
     LlmCompileResult,
@@ -179,6 +184,9 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
 
     모든 add를 반영한 뒤 문서당 한 번 만들고, 이전 실행에서 실패하거나 선행 컴파일로 처리됨 표시만
     남은 구버전 인용 문서도 자동 복구한다. 같은 원문 버전에서 생긴 중복 문장 패치 제안은 닫는다.
+    인용할 원문 청크가 하나도 남지 않은 문서는 제안 대신 바로 숨긴다(`hide_dreaming_orphan`).
+    숨긴 뒤 인용 근거가 원문에 다시 나타난 문서는 남은 근거로 다시 구성한 제안을 만든다. 자동으로
+    되살리지 않는다: 근거가 일부만 돌아오면 숨기기 전 본문에 근거 없는 문장이 섞인다.
     """
     run_version_ids = set(summary["source_version_ids"])
     done = processed_source_versions() | run_version_ids
@@ -193,6 +201,9 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
     targets.update(_stale_citing_pages(done, set(targets)))
     for page_id, (title, trigger_ids) in targets.items():
         try:
+            # 인용 문단이 모두 지워져 근거가 0건이면 빈 본문 제안 대신 바로 숨긴다(§4.2-6)
+            if hide_dreaming_orphan(page_id, title, run_version_ids):
+                continue
             created = compact_page(
                 page_id,
                 change_summary=f"원문 「{title}」에서 인용한 문단이 바뀌어 최신 버전으로 다시 구성",
@@ -227,6 +238,24 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
             summary["proposals_created"] = max(
                 0, summary["proposals_created"] + 1 - closed_this_run
             )
+    # 숨긴 뒤 근거가 돌아온 문서. 실패해도 다음 실행이 숨김 버전 기준 제안이 없어 다시 시도한다
+    for page_id, before, title in orphans_with_returned_evidence(run_version_ids):
+        try:
+            created = compact_page(
+                page_id,
+                change_summary=f"원문 「{title}」에 인용 근거가 다시 생겨 숨긴 문서를 다시 구성",
+                processed=run_version_ids,
+                evidence=before,
+            )["proposal_id"]
+        except Exception as exc:
+            logger.warning(
+                "Restore proposal after source change failed for page %s with %s",
+                page_id,
+                type(exc).__name__,
+            )
+            continue
+        if created:
+            summary["proposals_created"] += 1
 
 
 def _trigger_auto_compaction(summary: dict) -> None:

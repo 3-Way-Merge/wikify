@@ -2,16 +2,19 @@ import hashlib
 import pathlib
 import re
 from datetime import timedelta
+from difflib import SequenceMatcher
 
 import pytest
 from django.core.management import call_command
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
-from wiki import llm
-from wiki.compaction import compact_page, linked_source_chunks
+from search_rag.models import ChatLog
+from wiki import compaction, llm
+from wiki.compaction import SUCCESSOR_RATIO, _hide_page, compact_page, linked_source_chunks
 from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
@@ -19,9 +22,11 @@ from wiki.compiler.output import (
     LlmDreamingResult,
     LlmDreamingUpdate,
 )
-from wiki.errors import CitationVerificationFailed
+from wiki.errors import CitationVerificationFailed, VersionConflict
+from wiki.jobs import SOURCE_LOCK
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
-from wiki.review.services import decide_proposal
+from wiki.review.services import decide_proposal, rollback
+from wiki.sentences import build_sentences
 from wiki.services import (
     _check_op,
     _new_chunks,
@@ -29,7 +34,7 @@ from wiki.services import (
     save_user_edit,
     select_sources,
 )
-from wiki.versions import citations_of, current_version
+from wiki.versions import citations_of, create_version, current_version, visible_pages
 
 SOURCES = pathlib.Path(__file__).resolve().parents[2] / "seeds" / "sources"
 PAGE_IDS = {
@@ -918,3 +923,637 @@ def test_dreaming_candidates_capped_at_max_limit(demo, monkeypatch):
     )
 
     assert len(candidates) == wiki_services.MAX_DREAMING_CANDIDATES
+
+
+# ── 근거가 사라진 문서의 상태 전이 (docs/SPEC.md §4.2-6) ──────────────────────────────────
+# 상태는 현재 버전에서만 읽는다: 보임(본문 있음) → 숨김 대기(빈 본문 + dreaming_orphan) →
+# 숨김 확정(빈 본문, 표시 없음) | 완전 삭제(행 없음), 숨김에서 롤백하면 다시 보임.
+# 시드 없이 격리된 테스트 DB에 합성 원문·문서만 만든다.
+
+
+@pytest.fixture
+def concept(db, monkeypatch):
+    """Dreaming 새 문서용 프리셋 스키마. 새 문단은 어느 문서와도 관련 없다고 답한다."""
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: NOT_RELEVANT)
+    return WikiSchema.objects.create(
+        name="개념 위키", mode="preset", revision=1, rules_json={"sections": ["개요"]}
+    )
+
+
+def _syn_version(document, version_no, paragraphs):
+    body = "\n\n".join(paragraphs)
+    version = SourceVersion.objects.create(
+        document=document,
+        version_no=version_no,
+        content_hash=hashlib.sha256(body.encode()).hexdigest(),
+        body_md=body,
+    )
+    for i, paragraph in enumerate(paragraphs, 1):
+        SourceChunk.objects.create(
+            source_version=version, locator=f"p{i}", body_text=paragraph, ordinal=i
+        )
+    return version
+
+
+def _syn_source(key, paragraphs):
+    document = SourceDocument.objects.create(
+        source_type="text", external_id=f"syn-{key}", title=f"{key} 원문"
+    )
+    return document, _syn_version(document, 1, paragraphs)
+
+
+def _syn_page(schema, slug, chunks):
+    """청크 본문을 한 줄에 한 문장씩 그대로 인용하는 위키 문서 v1."""
+    body = "## 개요\n" + "\n".join(f"{c.body_text}[^{n}]" for n, c in enumerate(chunks, 1))
+    page = WikiPage.objects.create(slug=slug, title=f"{slug} 제목", current_version_no=0)
+    with transaction.atomic():
+        create_version(
+            page,
+            schema_id=schema.id,
+            body_md=body,
+            sentences=build_sentences(body),
+            citations=[(f"s{n}", str(c.id), c.body_text) for n, c in enumerate(chunks, 1)],
+            metadata={},
+            change_summary="합성 v1",
+            author_type=WikiVersion.AuthorType.LLM,
+        )
+    page.refresh_from_db()
+    return page
+
+
+def _dream():
+    """Job 실행기처럼 성공한 Dreaming의 처리 목록을 Job에 남긴다(다음 실행의 처리됨 판정)."""
+    summary = run_dreaming()
+    Job.objects.create(
+        job_type=Job.JobType.DREAMING,
+        input_hash=hashlib.sha256(b"dreaming").hexdigest(),
+        status=Job.Status.SUCCEEDED,
+        result_summary=summary,
+        finished_at=timezone.now(),
+    )
+    return summary
+
+
+def _paragraphs(key):
+    return [
+        f"{key} 첫째 문단은 벡터 색인 구조를 자세히 설명한다.",
+        f"{key} 둘째 문단은 인용되는 핵심 근거 문장이다.",
+        f"{key} 셋째 문단은 검색 지연 시간을 기록한다.",
+    ]
+
+
+def _orphan_setup(concept, key="고아"):
+    """둘째 문단만 인용한 문서와, 그 문단만 지운 원문 v2(다른 문단은 그대로)."""
+    texts = _paragraphs(key)
+    document, v1 = _syn_source(key, texts)
+    page = _syn_page(concept, "syn-orphan", [_chunk(v1, 2)])
+    _syn_version(document, 2, [texts[0], texts[2]])
+    return document, page
+
+
+def _versions(page):
+    return list(WikiVersion.objects.filter(wiki_page=page).order_by("version_no"))
+
+
+def _api(settings):
+    settings.DEV_BYPASS_AUTH = True
+    return APIClient()
+
+
+def test_page_losing_its_only_evidence_is_hidden_once_with_history_kept(concept, settings):
+    document, page = _orphan_setup(concept)
+    v1 = current_version(page)
+    v1_citations = citations_of(v1)
+    stale = Proposal.objects.create(
+        wiki_page=page,
+        base_version=v1,
+        reason=Proposal.Reason.CONFLICT,
+        candidate_json={"op": "replace", "citations": [], "sentence_id": "s1"},
+    )
+
+    _dream()
+    _dream()  # 반복 실행은 새 버전·알림을 더 만들지 않는다
+
+    page.refresh_from_db()
+    hidden = current_version(page)
+    assert [v.version_no for v in _versions(page)] == [1, 2]
+    assert (hidden.body_md, hidden.sentences_json, citations_of(hidden)) == ("", [], set())
+    assert hidden.author_type == WikiVersion.AuthorType.LLM
+    assert hidden.metadata_json == {
+        "title": page.title,
+        "dreaming_orphan": True,
+        "source_title": document.title,
+    }
+    # 숨기기 전 본문과 인용은 그대로 남는다
+    v1_again = WikiVersion.objects.get(pk=v1.pk)
+    assert v1_again.body_md == v1.body_md and citations_of(v1_again) == v1_citations
+    stale.refresh_from_db()
+    assert stale.status == Proposal.Status.REJECTED
+    # 목록·검색에서 빠지고, 상세·이력은 열린다
+    assert not visible_pages().filter(pk=page.pk).exists()
+    hits = contracts.search_wiki("핵심 근거 문장", top_k=5)
+    assert all(str(h["wiki_page_id"]) != str(page.pk) for h in hits)
+    api = _api(settings)
+    assert api.get(f"/api/wiki/pages/{page.pk}/").status_code == 200
+    assert api.get(f"/api/wiki/pages/{page.pk}/versions/").json()["count"] == 2
+    listed = api.get("/api/wiki/orphans/").json()
+    assert listed["count"] == 1
+    assert listed["results"][0] | {"hidden_at": None} == {
+        "wiki_page_id": str(page.pk),
+        "slug": page.slug,
+        "title": page.title,
+        "source_title": document.title,
+        "version_no": 2,
+        "hidden_at": None,
+        "before_version_no": 1,
+        "before_body_md": v1.body_md,
+    }
+
+
+def test_edit_started_before_hiding_conflicts_instead_of_overwriting(concept):
+    """숨기기 전 버전을 열어 둔 편집은 기존 동시 편집 보호(409)를 그대로 받는다."""
+    _, page = _orphan_setup(concept, "동시편집")
+
+    _dream()
+
+    with pytest.raises(VersionConflict):
+        save_user_edit(page.pk, 1, "숨기기 전에 열어 둔 화면에서 저장한 본문")
+    assert [v.version_no for v in _versions(WikiPage.objects.get(pk=page.pk))] == [1, 2]
+
+
+def test_page_keeping_one_valid_citation_is_never_hidden(concept, settings):
+    """다른 원문 근거가 하나라도 남으면 고아가 아니라 남은 근거로 재구성 제안을 받는다."""
+    texts = _paragraphs("하나남음")
+    document, v1 = _syn_source("하나남음", texts)
+    _, other_v1 = _syn_source("다른원문", _paragraphs("다른원문"))
+    page = _syn_page(concept, "keeps-one", [_chunk(v1, 2), _chunk(other_v1, 1)])
+    _syn_version(document, 2, [texts[0], texts[2]])
+
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 1 and visible_pages().filter(pk=page.pk).exists()
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    cited = {c["source_chunk_id"] for c in proposal.candidate_json["citations"]}
+    assert cited == {str(_chunk(other_v1, 1).id)}
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+
+
+def test_merged_paragraph_with_the_same_quote_still_counts_as_evidence(concept):
+    """문단이 합쳐져 청크 id·본문이 바뀌어도 인용 구간이 그대로 있으면 근거가 남은 것이다."""
+    texts = _paragraphs("병합")
+    document, v1 = _syn_source("병합", texts)
+    page = _syn_page(concept, "merged", [_chunk(v1, 2)])
+    merged = f"{texts[2]} {texts[1]} 이후 두 문단을 하나로 합쳐 운영 기록 형식으로 다시 정리했다."
+    v2 = _syn_version(document, 2, [texts[0], merged])
+    # 단어 비슷한 정도만으로는 고친 판으로 이어지지 않는 경우다(이 수정 전에는 숨겨졌다)
+    ratio = SequenceMatcher(None, texts[1].split(), merged.split(), autojunk=False).ratio()
+    assert ratio < SUCCESSOR_RATIO
+
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 1
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    assert {c["source_chunk_id"] for c in proposal.candidate_json["citations"]} == {
+        str(_chunk(v2, 2).id)
+    }
+
+
+@pytest.mark.parametrize(
+    "fetched",
+    [
+        ["로그인이 필요한 페이지입니다. 계속하려면 계정으로 로그인하세요.", "비밀번호 찾기"],
+        [],
+    ],
+    ids=["login-wall", "empty-response"],
+)
+def test_wholesale_replacement_goes_to_review_instead_of_hiding(concept, fetched):
+    """새 버전이 원래 문단을 하나도 갖지 않으면 수집 오류와 실제 삭제를 구별할 수 없다."""
+    document, v1 = _syn_source("로그인벽", _paragraphs("로그인벽"))
+    page = _syn_page(concept, "login-wall", [_chunk(v1, 2)])
+    _syn_version(document, 2, fetched)
+
+    _dream()
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 1 and visible_pages().filter(pk=page.pk).exists()
+    review = Proposal.objects.get(wiki_page=page)
+    assert (review.status, review.reason) == (Proposal.Status.PENDING, Proposal.Reason.COMPACTION)
+    assert review.candidate_json["after_body_md"] == ""
+
+
+def test_user_edited_page_is_left_to_review_instead_of_hidden(concept):
+    _, page = _orphan_setup(concept, "직접편집")
+    v1 = current_version(page)
+    memo = "직접 적은 메모는 원문과 관계없이 남겨 둔다"
+    save_user_edit(page.pk, 1, f"{v1.body_md}\n\n{memo}")
+
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 2 and memo in current_version(page).body_md
+    review = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    assert review.reason == Proposal.Reason.COMPACTION
+
+
+def test_restored_page_is_not_hidden_again_and_gets_a_single_review(concept, settings):
+    _, page = _orphan_setup(concept, "되살림")
+    _dream()
+    rollback(page.pk, 1)
+    page.refresh_from_db()
+    assert page.current_version_no == 3 and visible_pages().filter(pk=page.pk).exists()
+
+    _dream()
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 3
+    assert Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).count() == 1
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+
+
+def test_stale_purge_never_deletes_a_restored_page(concept, settings):
+    _, page = _orphan_setup(concept, "늦은결정")
+    _dream()
+    rollback(page.pk, 1)
+
+    res = _api(settings).post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(page.pk)], "action": "purge"},
+        format="json",
+    )
+
+    assert res.status_code == 200 and res.json()["wiki_page_ids"] == []
+    assert [v.version_no for v in _versions(page)] == [1, 2, 3]
+
+
+def _purge(settings, page):
+    return _api(settings).post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(page.pk)], "action": "purge"},
+        format="json",
+    )
+
+
+@pytest.mark.parametrize(
+    ("v3", "dream_v3", "purged"),
+    [
+        # 숨긴 뒤 원문을 다시 수집해 인용 문단이 돌아왔다. Dreaming 전이어도 지우지 않는다
+        ("restored", True, False),
+        ("restored", False, False),
+        # 숨긴 뒤 새 수집이 로그인 화면이면 삭제를 확인할 수 없다
+        ("login-wall", False, False),
+        # 다른 문단만 더 바뀌고 인용 문단은 여전히 없다: 사용자가 고른 완전 삭제를 한다
+        ("still-gone", False, True),
+    ],
+)
+def test_purge_rechecks_evidence_in_the_newest_collected_version(
+    concept, settings, v3, dream_v3, purged
+):
+    document, page = _orphan_setup(concept, "근거복귀")
+    _dream()
+    texts = _paragraphs("근거복귀")
+    paragraphs = {
+        "restored": [*texts, "근거복귀 넷째 문단은 새로 더한 운영 메모다."],
+        "login-wall": ["로그인이 필요한 페이지입니다. 계속하려면 계정으로 로그인하세요."],
+        "still-gone": [texts[0], "근거복귀 셋째 문단을 새 측정값으로 고쳐 다시 적었다."],
+    }[v3]
+    _syn_version(document, 3, paragraphs)
+    if dream_v3:
+        _dream()
+
+    res = _purge(settings, page)
+
+    assert res.status_code == 200
+    assert res.json()["wiki_page_ids"] == ([str(page.pk)] if purged else [])
+    assert WikiPage.objects.filter(pk=page.pk).exists() is not purged
+    if not purged:
+        assert [v.version_no for v in _versions(page)] == [1, 2]
+
+
+def test_page_with_user_written_history_is_left_to_review_instead_of_hidden(concept, settings):
+    """편집 뒤 LLM 버전으로 되돌려 지금은 user_edited가 아니어도, 완전 삭제가 그 편집 버전을
+    지우므로 자동으로 숨기지 않는다."""
+    _, page = _orphan_setup(concept, "편집후되돌림")
+    memo = "직접 적은 메모는 되돌린 뒤에도 이력에 남아 있다"
+    save_user_edit(page.pk, 1, f"{current_version(page).body_md}\n\n{memo}")
+    rollback(page.pk, 1)
+    page.refresh_from_db()
+    assert not page.user_edited and page.current_version_no == 3
+
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 3 and visible_pages().filter(pk=page.pk).exists()
+    review = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    assert review.reason == Proposal.Reason.COMPACTION
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+    assert any(memo in v.body_md for v in _versions(page))
+
+
+def test_purge_never_deletes_user_written_history(concept, settings):
+    """숨김 표시가 남은 문서라도 이력에 사용자가 쓴 버전이 있으면 완전 삭제하지 않는다
+    (숨기기 단계의 검사를 건너뛴 상태를 직접 만든다)."""
+    document, page = _orphan_setup(concept, "사용자이력")
+    save_user_edit(page.pk, 1, f"{current_version(page).body_md}\n\n사용자 메모")
+    rollback(page.pk, 1)
+    with transaction.atomic():
+        locked = WikiPage.objects.select_for_update().get(pk=page.pk)
+        _hide_page(
+            locked,
+            current_version(locked),
+            change_summary="합성 숨김",
+            author_type=WikiVersion.AuthorType.LLM,
+            dreaming_orphan=True,
+            source_title=document.title,
+        )
+
+    res = _purge(settings, page)
+
+    assert res.json()["wiki_page_ids"] == []
+    assert [v.version_no for v in _versions(page)] == [1, 2, 3, 4]
+
+
+def test_rollback_to_the_hidden_version_is_a_decision_not_asked_again(concept, settings):
+    _, page = _orphan_setup(concept, "숨김으로되돌림")
+    _dream()
+    rollback(page.pk, 1)
+    rollback(page.pk, 2)
+
+    page.refresh_from_db()
+    restored = current_version(page)
+    assert (page.current_version_no, restored.body_md) == (4, "")
+    assert "dreaming_orphan" not in restored.metadata_json
+    assert not visible_pages().filter(pk=page.pk).exists()
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+    assert _purge(settings, page).json()["wiki_page_ids"] == []
+    assert WikiPage.objects.filter(pk=page.pk).exists()
+
+
+def test_hiding_takes_the_source_lock_like_other_wiki_writes(concept, monkeypatch):
+    """제안 수락·되돌리기처럼 원문 잠금을 먼저 잡아 PostgreSQL에서 잠금 순서가 엇갈리지 않는다."""
+    taken = []
+    monkeypatch.setattr(compaction, "advisory_xact_lock", taken.append)
+    _, page = _orphan_setup(concept, "잠금")
+
+    _dream()
+
+    page.refresh_from_db()
+    assert page.current_version_no == 2 and SOURCE_LOCK in taken
+
+
+def test_purge_removes_only_the_orphan_and_sources_nothing_else_cites(concept, settings):
+    document, v1 = _syn_source("삭제대상", _paragraphs("삭제대상"))
+    only_mine, mine_v1 = _syn_source("나만인용", _paragraphs("나만인용"))
+    shared, shared_v1 = _syn_source("함께인용", _paragraphs("함께인용"))
+    page = _syn_page(concept, "purged", [_chunk(mine_v1, 1), _chunk(shared_v1, 1)])
+    neighbour = _syn_page(concept, "neighbour", [_chunk(v1, 1), _chunk(shared_v1, 3)])
+    # 앞서 사용자가 두 원문을 지워(숨김) 재구성을 수락했고, 지금은 v1의 둘째 문단만 인용한다
+    SourceDocument.objects.filter(pk__in=[only_mine.pk, shared.pk]).update(
+        archived_at=timezone.now()
+    )
+    with transaction.atomic():
+        create_version(
+            page,
+            schema_id=concept.id,
+            body_md=f"## 개요\n{_chunk(v1, 2).body_text}[^1]",
+            sentences=build_sentences(f"## 개요\n{_chunk(v1, 2).body_text}[^1]"),
+            citations=[("s1", str(_chunk(v1, 2).id), _chunk(v1, 2).body_text)],
+            metadata={},
+            change_summary="재구성 수락",
+            author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
+        )
+    texts = _paragraphs("삭제대상")
+    _syn_version(document, 2, [texts[0], texts[2]])
+    _dream()
+    mine_chat = ChatLog.objects.create(
+        question="q",
+        citations_json=[{"wiki_page_id": str(page.pk)}],
+        retrieval_mode=ChatLog.RetrievalMode.HYBRID,
+    )
+    other_chat = ChatLog.objects.create(
+        question="q",
+        citations_json=[{"wiki_page_id": str(neighbour.pk)}],
+        retrieval_mode=ChatLog.RetrievalMode.HYBRID,
+    )
+    before = {
+        "versions": SourceVersion.objects.filter(document=document).count(),
+        "chunks": SourceChunk.objects.filter(source_version__document=document).count(),
+    }
+
+    res = _api(settings).post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(page.pk)], "action": "purge"},
+        format="json",
+    )
+
+    assert res.status_code == 200 and res.json()["wiki_page_ids"] == [str(page.pk)]
+    assert not WikiPage.objects.filter(pk=page.pk).exists()
+    assert not WikiVersion.objects.filter(wiki_page_id=page.pk).exists()
+    # 지운 문서의 이력만 인용하던 숨긴 원문은 행까지 지운다
+    assert not SourceDocument.objects.filter(pk=only_mine.pk).exists()
+    # 다른 문서가 인용하는 숨긴 원문과, 숨기지 않은 원문(버전·청크 포함)은 남는다
+    assert SourceDocument.objects.filter(pk=shared.pk).exists()
+    assert {
+        "versions": SourceVersion.objects.filter(document=document).count(),
+        "chunks": SourceChunk.objects.filter(source_version__document=document).count(),
+    } == before
+    neighbour.refresh_from_db()
+    assert neighbour.current_version_no == 1
+    assert not ChatLog.objects.filter(pk=mine_chat.pk).exists()
+    assert ChatLog.objects.filter(pk=other_chat.pk).exists()
+
+
+def test_purge_waits_for_wiki_jobs_and_keep_hidden_only_appends_a_version(concept, settings):
+    document, page = _orphan_setup(concept, "작업중")
+    _dream()
+    api = _api(settings)
+    running = Job.objects.create(
+        job_type=Job.JobType.COMPACT,
+        input_hash="1" * 64,
+        status=Job.Status.RUNNING,
+        started_at=timezone.now(),
+    )
+    body = {"wiki_page_ids": [str(page.pk)], "action": "purge"}
+
+    blocked = api.post("/api/wiki/orphans/decision/", body, format="json")
+
+    assert blocked.status_code == 409 and blocked.json()["error_code"] == "JOB_IN_PROGRESS"
+    assert [v.version_no for v in _versions(page)] == [1, 2]
+    running.status = Job.Status.SUCCEEDED
+    running.save(update_fields=["status"])
+
+    kept = api.post("/api/wiki/orphans/decision/", {**body, "action": "keep_hidden"}, format="json")
+    _dream()
+
+    assert kept.json() == {"action": "keep_hidden", "wiki_page_ids": [str(page.pk)]}
+    confirmed = current_version(WikiPage.objects.get(pk=page.pk))
+    assert confirmed.version_no == 3 and confirmed.body_md == ""
+    assert confirmed.author_type == WikiVersion.AuthorType.USER
+    assert confirmed.metadata_json == {"title": page.title, "source_title": document.title}
+    assert not visible_pages().filter(pk=page.pk).exists()
+    assert api.get("/api/wiki/orphans/").json()["count"] == 0
+    # 확인한 문서는 이제 대화상자로 지울 수 없다(숨김 확정)
+    again = api.post("/api/wiki/orphans/decision/", body, format="json")
+    assert again.json()["wiki_page_ids"] == []
+    assert WikiPage.objects.filter(pk=page.pk).exists()
+
+
+def _two_source_orphan(concept):
+    """두 원문의 둘째 문단을 하나씩 인용한 문서를 두 원문 v2가 모두 지워 숨긴다."""
+    x_texts, y_texts = _paragraphs("엑스원문"), _paragraphs("와이원문")
+    x_doc, x1 = _syn_source("엑스원문", x_texts)
+    y_doc, y1 = _syn_source("와이원문", y_texts)
+    page = _syn_page(concept, "two-sources", [_chunk(x1, 2), _chunk(y1, 2)])
+    _syn_version(x_doc, 2, [x_texts[0], x_texts[2]])
+    _syn_version(y_doc, 2, [y_texts[0], y_texts[2]])
+    _dream()
+    page.refresh_from_db()
+    assert page.current_version_no == 2 and current_version(page).body_md == ""
+    return page, x_doc, x_texts, y_texts
+
+
+def _restore_x(x_doc, x_texts):
+    """엑스 원문이 지웠던 문단을 되살린다(다른 문단이 더해져 해시는 v1과 다르다)."""
+    return _syn_version(x_doc, 3, [*x_texts, "엑스원문 넷째 문단은 새로 더한 운영 메모다."])
+
+
+def test_partly_returned_evidence_becomes_a_restore_proposal_citing_only_what_returned(
+    concept, settings
+):
+    """숨기기 전 본문을 그대로 되살리면 아직 근거가 없는 와이 문장이 다시 보인다
+    (자동 복원의 반례)."""
+    page, x_doc, x_texts, y_texts = _two_source_orphan(concept)
+    x3 = _restore_x(x_doc, x_texts)
+
+    _dream()
+    _dream()  # 반복 실행은 제안을 더 만들지 않는다
+
+    page.refresh_from_db()
+    assert page.current_version_no == 2 and not visible_pages().filter(pk=page.pk).exists()
+    proposal = Proposal.objects.get(wiki_page=page)
+    assert (proposal.status, proposal.reason) == (
+        Proposal.Status.PENDING,
+        Proposal.Reason.COMPACTION,
+    )
+    assert proposal.base_version_id == current_version(page).id
+    candidate = proposal.candidate_json
+    assert candidate["before_body_md"] == ""
+    assert {c["source_chunk_id"] for c in candidate["citations"]} == {str(_chunk(x3, 2).id)}
+    assert x_texts[1] in candidate["after_body_md"]
+    assert y_texts[1] not in candidate["after_body_md"]
+    # 결정은 제안 화면에서 한다. 고아 정리 대화상자에는 나오지 않는다
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+
+
+def test_accepting_the_restore_proposal_shows_the_page_again(concept, settings):
+    page, x_doc, x_texts, _ = _two_source_orphan(concept)
+    _restore_x(x_doc, x_texts)
+    _dream()
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+
+    _, new_no = decide_proposal(proposal.id, "accept")
+
+    page.refresh_from_db()
+    restored = current_version(page)
+    assert new_no == 3 and restored.version_no == 3 and x_texts[1] in restored.body_md
+    assert "dreaming_orphan" not in restored.metadata_json
+    assert restored.metadata_json["title"] == page.title == "two-sources 제목"
+    assert visible_pages().filter(pk=page.pk).exists()
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+    assert [v.version_no for v in _versions(page)] == [1, 2, 3]
+
+
+def test_rejected_restore_proposal_is_not_regenerated_and_the_page_is_asked_again(
+    concept, settings
+):
+    page, x_doc, x_texts, _ = _two_source_orphan(concept)
+    _restore_x(x_doc, x_texts)
+    _dream()
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    decide_proposal(proposal.id, "reject")
+
+    _dream()
+
+    assert Proposal.objects.filter(wiki_page=page).count() == 1
+    api = _api(settings)
+    assert api.get("/api/wiki/orphans/").json()["count"] == 1
+    # 근거가 있어 완전 삭제는 하지 않는다. 숨김 유지로 결정을 끝낼 수 있다
+    assert _purge(settings, page).json()["wiki_page_ids"] == []
+    kept = api.post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(page.pk)], "action": "keep_hidden"},
+        format="json",
+    )
+    assert kept.json()["wiki_page_ids"] == [str(page.pk)]
+    assert [v.version_no for v in _versions(page)] == [1, 2, 3]
+
+
+def test_no_restore_proposal_without_evidence_or_for_a_page_kept_hidden(concept, settings):
+    """숨긴 뒤 로그인 화면을 받은 문서(되살릴 근거 없음)와, 숨김을 확정한 문서는 건드리지 않는다."""
+    document, page = _orphan_setup(concept, "로그인후")
+    kept_page, kept_doc, kept_texts, _ = _two_source_orphan(concept)
+    kept = _api(settings).post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(kept_page.pk)], "action": "keep_hidden"},
+        format="json",
+    )
+    assert kept.json()["wiki_page_ids"] == [str(kept_page.pk)]
+    _syn_version(document, 3, ["로그인이 필요한 페이지입니다. 계속하려면 계정으로 로그인하세요."])
+    _restore_x(kept_doc, kept_texts)
+
+    _dream()
+
+    assert not Proposal.objects.filter(status=Proposal.Status.PENDING).exists()
+    assert [v.version_no for v in _versions(page)] == [1, 2]
+    assert [v.version_no for v in _versions(kept_page)] == [1, 2, 3]
+
+
+def test_keep_hidden_closes_a_restore_proposal_made_while_the_dialog_was_open(concept, settings):
+    """대화상자 목록은 열린 동안 고정이라, 그 사이 생긴 복원 제안이 오래된 기준으로 남지
+    않게 한다."""
+    page, x_doc, x_texts, _ = _two_source_orphan(concept)
+    _restore_x(x_doc, x_texts)
+    _dream()
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+
+    kept = _api(settings).post(
+        "/api/wiki/orphans/decision/",
+        {"wiki_page_ids": [str(page.pk)], "action": "keep_hidden"},
+        format="json",
+    )
+    _dream()
+
+    assert kept.json()["wiki_page_ids"] == [str(page.pk)]
+    proposal.refresh_from_db()
+    assert proposal.status == Proposal.Status.REJECTED
+    assert not Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).exists()
+    assert [v.version_no for v in _versions(page)] == [1, 2, 3]
+    assert not visible_pages().filter(pk=page.pk).exists()
+
+
+def test_restore_proposal_is_stale_after_the_user_rolls_back(concept):
+    page, x_doc, x_texts, _ = _two_source_orphan(concept)
+    _restore_x(x_doc, x_texts)
+    _dream()
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    rollback(page.pk, 1)
+
+    with pytest.raises(VersionConflict):
+        decide_proposal(proposal.id, "accept")
+    assert WikiPage.objects.get(pk=page.pk).current_version_no == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"wiki_page_ids": [], "action": "purge"},
+        {"wiki_page_ids": ["not-a-uuid"], "action": "purge"},
+        {"wiki_page_ids": ["00000000-0000-4000-8000-000000000000"], "action": "delete"},
+    ],
+)
+def test_orphan_decision_rejects_invalid_requests(db, settings, body):
+    res = _api(settings).post("/api/wiki/orphans/decision/", body, format="json")
+    assert res.status_code == 400

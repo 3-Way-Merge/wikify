@@ -4,6 +4,7 @@ import time
 
 import pytest
 from django.core.management import call_command
+from django.db import transaction
 from rest_framework.test import APIClient
 
 from search_rag import contracts
@@ -14,13 +15,14 @@ from wiki.compaction import (
     needs_compaction,
     versions_since_compaction,
 )
-from wiki.compiler import prompt
+from wiki.compiler import mock, prompt
 from wiki.compiler.output import LlmCitation, LlmCompileResult, LlmPage, LlmSentence
-from wiki.errors import CitationVerificationFailed
+from wiki.errors import CitationVerificationFailed, VersionConflict
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
+from wiki.review.services import decide_proposal, rollback
 from wiki.services import run_dreaming, save_user_edit
 from wiki.tests.test_dreaming import PAGE_IDS, _add_source
-from wiki.versions import current_version
+from wiki.versions import citations_of, create_version, current_version
 
 RAG_ID = "00000006-0000-4000-8000-000000000001"
 HYBRID_ID = "00000006-0000-4000-8000-000000000004"
@@ -550,3 +552,112 @@ def test_user_edited_sentence_with_literal_bracket_number_survives_compaction(de
     kept = [s["text"] for s in proposal.candidate_json["sentences"] if s["user_edited"]]
     assert kept == [edited]
     assert edited in proposal.candidate_json["after_body_md"]
+
+
+# ── Compaction 제목 변경 (slug 고정, 수락 시 새 버전, 롤백 시 당시 제목) ─────────────────────
+
+
+def _retitle(monkeypatch, title):
+    """모의 Compaction이 본문은 그대로 만들고 제목만 `title`로 바꿔 답하게 한다."""
+    original = mock.compaction_result
+
+    def retitled(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result.pages[0].title = title
+        return result
+
+    monkeypatch.setattr(mock, "compaction_result", retitled)
+
+
+def test_title_changes_only_through_accepted_compaction_and_rollback_restores_it(demo, monkeypatch):
+    """시드 버전은 제목 기록 전 버전이다. 바꾼 제목도, 기록 전 제목도 롤백으로 되돌린다."""
+    page = WikiPage.objects.get(pk=RAG_ID)
+    old_title, slug = page.title, page.slug
+    assert "title" not in current_version(page).metadata_json
+    _retitle(monkeypatch, "RAG 파이프라인 전체")
+
+    proposal = Proposal.objects.get(pk=compact_page(RAG_ID)["proposal_id"])
+
+    candidate = proposal.candidate_json
+    assert (candidate["before_title"], candidate["after_title"]) == (
+        old_title,
+        "RAG 파이프라인 전체",
+    )
+    page.refresh_from_db()
+    assert page.title == old_title  # 제안만으로는 바뀌지 않는다
+    _, new_no = decide_proposal(proposal.id, "accept")
+    page.refresh_from_db()
+    assert (page.slug, page.title, new_no) == (slug, "RAG 파이프라인 전체", 2)
+    assert current_version(page).metadata_json["title"] == "RAG 파이프라인 전체"
+
+    rollback(RAG_ID, 1)
+    page.refresh_from_db()
+    assert (page.slug, page.title, page.current_version_no) == (slug, old_title, 3)
+    assert current_version(page).metadata_json["title"] == old_title
+    rollback(RAG_ID, 2)
+    page.refresh_from_db()
+    assert page.title == "RAG 파이프라인 전체"
+
+
+def test_title_only_change_is_still_reviewed_and_creates_a_version(demo, monkeypatch):
+    decide_proposal(compact_page(RAG_ID)["proposal_id"], "accept")
+    assert compact_page(RAG_ID)["unchanged"] is True  # 본문·출처·제목이 같으면 제안이 없다
+    _retitle(monkeypatch, "검색 증강 생성 개요")
+
+    proposal = Proposal.objects.get(pk=compact_page(RAG_ID)["proposal_id"])
+    candidate = proposal.candidate_json
+    assert candidate["after_body_md"] == candidate["before_body_md"]
+    decide_proposal(proposal.id, "accept")
+
+    page = WikiPage.objects.get(pk=RAG_ID)
+    assert (page.title, page.current_version_no) == ("검색 증강 생성 개요", 3)
+
+
+def test_noop_saves_on_versions_without_title_metadata_create_no_version(demo):
+    page = WikiPage.objects.get(pk=RAG_ID)
+    v1 = current_version(page)
+    assert "title" not in v1.metadata_json
+
+    save_user_edit(RAG_ID, 1, v1.body_md)
+    with transaction.atomic():
+        created = create_version(
+            WikiPage.objects.select_for_update().get(pk=RAG_ID),
+            schema_id=v1.schema_id,
+            body_md=v1.body_md,
+            sentences=v1.sentences_json,
+            citations=list(citations_of(v1)),
+            metadata=v1.metadata_json,
+            change_summary=None,
+            author_type=WikiVersion.AuthorType.LLM,
+        )
+
+    assert created is None
+    assert WikiPage.objects.get(pk=RAG_ID).current_version_no == 1
+
+
+def test_stale_or_pre_title_proposals_never_rename_the_page(demo, monkeypatch):
+    _retitle(monkeypatch, "바뀐 제목")
+    proposal = Proposal.objects.get(pk=compact_page(RAG_ID)["proposal_id"])
+    page = WikiPage.objects.get(pk=RAG_ID)
+    old_title = page.title
+    save_user_edit(RAG_ID, 1, f"{current_version(page).body_md}\n\n직접 적은 메모")
+
+    with pytest.raises(VersionConflict):
+        decide_proposal(proposal.id, "accept")
+    assert WikiPage.objects.get(pk=RAG_ID).title == old_title
+
+    # 제목 필드가 생기기 전에 만든 제안은 수락해도 제목을 그대로 둔다
+    page.refresh_from_db()
+    legacy = Proposal.objects.create(
+        wiki_page_id=RAG_ID,
+        base_version=current_version(page),
+        reason=Proposal.Reason.COMPACTION,
+        candidate_json={
+            k: v
+            for k, v in proposal.candidate_json.items()
+            if k not in ("before_title", "after_title")
+        },
+    )
+    _, new_no = decide_proposal(legacy.id, "accept")
+    page.refresh_from_db()
+    assert (page.title, new_no) == (old_title, 3)

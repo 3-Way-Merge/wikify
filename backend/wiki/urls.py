@@ -2,6 +2,8 @@ from django.urls import path
 
 from wiki.review.views import (
     BriefingView,
+    OrphanDecisionView,
+    OrphanListView,
     ProposalDecisionView,
     ProposalListView,
     RollbackView,
@@ -41,5 +43,7 @@ urlpatterns = [
         name="proposal-decision",
     ),
     path("briefing/latest/", BriefingView.as_view(), name="briefing-latest"),
+    path("wiki/orphans/", OrphanListView.as_view(), name="wiki-orphans"),
+    path("wiki/orphans/decision/", OrphanDecisionView.as_view(), name="wiki-orphan-decision"),
     path("internal/dreaming/run/", InternalDreamingRunView.as_view(), name="internal-dreaming-run"),
 ]

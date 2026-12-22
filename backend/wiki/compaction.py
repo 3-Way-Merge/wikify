@@ -29,7 +29,8 @@ from wiki.errors import (
     LlmOutputInvalid,
     VersionConflict,
 )
-from wiki.jobs import start_job_once
+from wiki.jobs import SOURCE_LOCK, start_job_once
+from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiSchema, WikiVersion
 from wiki.proposals import CompactionCandidate
 from wiki.sentences import FENCE, HEADING, build_sentences, mask_code, parse_markers
@@ -51,47 +52,52 @@ def linked_source_chunks(
     원문의 이전 버전 청크는 Dreaming이 처리한 가장 새 버전의 청크로 바꾼다(`_newest_chunks`).
     `processed`는 아직 Job에 기록되지 않은 이번 Dreaming 실행의 처리 원문 버전 ID다.
     """
-    chunk_ids = list(
-        WikiCitation.objects.filter(wiki_version=version)
-        .values_list("source_chunk_id", flat=True)
-        .distinct()
-    )
-    if not chunk_ids:
+    quotes_of: dict[str, set[str]] = {}
+    for chunk_id, quote in WikiCitation.objects.filter(wiki_version=version).values_list(
+        "source_chunk_id", "quote_text"
+    ):
+        quotes_of.setdefault(str(chunk_id), set()).add(quote)
+    if not quotes_of:
         return []
     chunks = (
         SourceChunk.objects.filter(
-            pk__in=chunk_ids, source_version__document__archived_at__isnull=True
+            pk__in=list(quotes_of), source_version__document__archived_at__isnull=True
         )
         .select_related("source_version__document")
         .order_by("source_version__document__collected_at", "source_version__version_no", "ordinal")
     )
-    grouped: dict[str, tuple[SourceDocument, list[SourceChunk]]] = {}
+    grouped: dict[str, tuple[SourceDocument, list[SourceChunk], set[str]]] = {}
     for chunk in chunks:
         doc = chunk.source_version.document
         key = str(doc.id)
         if key not in grouped:
-            grouped[key] = (doc, [])
+            grouped[key] = (doc, [], set())
         grouped[key][1].append(chunk)
+        grouped[key][2].update(quotes_of[str(chunk.id)])
     # services가 이 모듈을 불러 오므로 순환 import를 피해 여기서 부른다
     from wiki.services import processed_source_versions
 
     done = processed_source_versions() | set(processed)
     return [
         (doc, chunks)
-        for doc, cited in grouped.values()
-        if (chunks := _newest_chunks(doc, cited, done))
+        for doc, cited, quotes in grouped.values()
+        if (chunks := _newest_chunks(doc, cited, done, quotes))
     ]
 
 
 def _newest_chunks(
-    document: SourceDocument, cited: list[SourceChunk], done: set[str]
+    document: SourceDocument,
+    cited: list[SourceChunk],
+    done: set[str],
+    quotes: set[str] = frozenset(),
 ) -> list[SourceChunk]:
     """인용한 청크를 Dreaming이 처리한 가장 새 원문 버전(`done`)의 같은 본문 청크로 바꾼다.
 
     처리 전 버전으로 바꾸면, 제안을 수락해 생긴 인용이 그 버전을 처리됨으로 만들어 Dreaming이 그
     버전을 건너뛴다. 인용한 문단이 그 버전에 없으면, 새로 생긴 문단 중 단어 단위로 가장 비슷한
-    문단(`SUCCESSOR_RATIO` 이상)을 그 문단의 고친 판으로 보고 대신 넣는다. 비슷한 문단이 없으면 지운
-    문단이라 뺀다.
+    문단(`SUCCESSOR_RATIO` 이상)을 그 문단의 고친 판으로 보고 대신 넣는다. 문단이 합쳐지거나 나뉘어
+    본문이 달라져도 인용 구간(`quotes`)이 그대로 있는 청크는 근거가 남은 것이라 넣는다. 어느 쪽도
+    아니면 지운 문단이라 뺀다.
     """
     versions = SourceVersion.objects.filter(document=document).order_by("-version_no")
     # 인용한 버전은 늘 처리됨(`done`)이라 반드시 찾고, 그보다 오래된 버전을 고르지 않는다
@@ -128,7 +134,13 @@ def _newest_chunks(
         )
         if ratio >= SUCCESSOR_RATIO:
             successors.add(pk)
-    return [c for c in chunks if norm(c.body_text) in cited_texts or c.pk in successors]
+    return [
+        c
+        for c in chunks
+        if norm(c.body_text) in cited_texts
+        or c.pk in successors
+        or any(match_quote(q, c.body_text) for q in quotes)
+    ]
 
 
 def versions_since_compaction(page: WikiPage, current: WikiVersion | None = None) -> int:
@@ -385,35 +397,42 @@ def _validate_single(
 
 
 def compact_page(
-    page_id, schema_id=None, change_summary: str | None = None, processed: set[str] = frozenset()
+    page_id,
+    schema_id=None,
+    change_summary: str | None = None,
+    processed: set[str] = frozenset(),
+    evidence: WikiVersion | None = None,
 ) -> dict:
     """연결된 원문 청크로 문서 하나를 재구성하고 출처 검증 뒤 compaction Proposal을 만든다.
 
     `change_summary`를 주면 LLM이 쓴 요약 대신 제안에 싣는다(원문 삭제에 따른 재구성 사유).
     인용한 원문이 모두 삭제(숨김)되어 남은 청크가 없으면 LLM 없이 빈 본문 제안을 만든다.
     `processed`는 Dreaming이 넘기는 이번 실행의 처리 원문 버전 ID다(`linked_source_chunks`).
+    `evidence`를 주면 그 버전의 인용과 본문으로 재구성한다(숨긴 문서의 숨기기 전 버전). 제안의
+    기준 버전은 그대로 현재 버전이라, 그 사이 문서가 바뀌면 수락이 `409`가 된다.
     """
     page = get_object_or_404(WikiPage, pk=page_id)
     current = current_version(page)
-    sources = linked_source_chunks(current, processed)
+    source = evidence or current
+    sources = linked_source_chunks(source, processed)
     if not sources:
-        if not WikiCitation.objects.filter(wiki_version=current).exists():
+        if evidence is not None or not WikiCitation.objects.filter(wiki_version=current).exists():
             raise CompactionNotReady()
         return _propose_empty_page(
             page, current, change_summary or "인용한 원문이 모두 삭제되어 본문을 비움"
         )
-    schema = WikiSchema.objects.get(pk=_resolve_schema_id(current, schema_id))
+    schema = WikiSchema.objects.get(pk=_resolve_schema_id(source, schema_id))
     rules = schema.rules_json
     chunks_flat = [c for _, chunks in sources for c in chunks]
     chunk_texts = {str(c.id): c.body_text for c in chunks_flat}
     id_to_alias, alias_to_id = prompt.chunk_aliases(chunks_flat)
-    protected = _protected_sentences(current, sources)
+    protected = _protected_sentences(source, sources)
     all_pages = list(WikiPage.objects.order_by("title", "id"))
     messages = prompt.build_compaction_messages(
-        rules, page, current, sources, all_pages, protected, id_to_alias=id_to_alias
+        rules, page, source, sources, all_pages, protected, id_to_alias=id_to_alias
     )
 
-    result = _generate(messages, page, current, sources, rules, protected)
+    result = _generate(messages, page, source, sources, rules, protected)
     compiled, repair_items = _validate_single(
         result, page.slug, chunk_texts, protected, alias_to_id=alias_to_id, id_to_alias=id_to_alias
     )
@@ -425,7 +444,7 @@ def compact_page(
         )
         repair = prompt.build_repair_messages(messages, repair_items, prompt.COMPACT_REPAIR)
         try:
-            repaired = _generate(repair, page, current, sources, rules, protected, retry=False)
+            repaired = _generate(repair, page, source, sources, rules, protected, retry=False)
         except LlmOutputInvalid:
             repaired = LlmCompileResult(pages=[])
         compiled, repair_items = _validate_single(
@@ -469,7 +488,7 @@ def compact_page(
         for s in sentences
         for c in cited_map[s["sentence_id"]]
     ]
-    final_body = _merge_user_blocks(verified_body, _extract_user_blocks(current))
+    final_body = _merge_user_blocks(verified_body, _extract_user_blocks(source))
     category_names = {c["name"] for c in rules.get("categories", [])}
     metadata = {"category": compiled.category} if compiled.category in category_names else {}
 
@@ -478,6 +497,8 @@ def compact_page(
         latest = current_version(locked)
         if latest.id != current.id:
             raise VersionConflict()
+        # 프롬프트가 중심 주제가 바뀐 때만 새 제목을 쓰게 한다. 비면 기존 제목이다
+        after_title = " ".join(compiled.title.split()) or locked.title
         same_citations = citations_of(latest) == {
             (c["sentence_id"], c["source_chunk_id"], c["quote_text"]) for c in citations
         }
@@ -486,6 +507,7 @@ def compact_page(
             latest.body_md == final_body
             and same_citations
             and existing_category == metadata.get("category")
+            and after_title == locked.title
         ):
             return {
                 "wiki_page_id": str(locked.id),
@@ -505,6 +527,7 @@ def compact_page(
             change_summary=change_summary
             or compiled.change_summary
             or f"{locked.title} 문서 다듬기",
+            after_title=after_title,
         )
     return {
         "wiki_page_id": str(page.id),
@@ -515,7 +538,9 @@ def compact_page(
     }
 
 
-def _replace_pending_proposal(page: WikiPage, base: WikiVersion, **candidate) -> Proposal:
+def _replace_pending_proposal(
+    page: WikiPage, base: WikiVersion, *, after_title: str | None = None, **candidate
+) -> Proposal:
     """compaction 제안을 만든다. 같은 문서의 대기 중인 이전 compaction 제안은 거절로 대체한다."""
     Proposal.objects.filter(
         wiki_page=page,
@@ -529,6 +554,8 @@ def _replace_pending_proposal(page: WikiPage, base: WikiVersion, **candidate) ->
         candidate_json=CompactionCandidate(
             before_body_md=base.body_md,
             versions_since_compaction=versions_since_compaction(page, base),
+            before_title=page.title,
+            after_title=after_title or page.title,
             **candidate,
         ).model_dump(),
     )
@@ -586,24 +613,165 @@ def remove_orphan_pages(page_ids: list[str], mode: str, source_title: str) -> No
         ).delete()
         return
     for page in pages:
-        current = current_version(page)
-        # 남겨 두면 숨긴 문서를 수락으로 다시 채운다
-        Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).update(
-            status=Proposal.Status.REJECTED
-        )
-        category = (current.metadata_json or {}).get("category")
-        create_version(
+        _hide_page(
             page,
-            schema_id=current.schema_id,
-            # 목록은 본문이 빈 문서를 숨긴다. 직접 편집은 빈 본문을 받지 않는다(400)
-            body_md="",
-            sentences=[],
-            citations=[],
-            metadata={"category": category} if category else {},
+            current_version(page),
             change_summary=f"삭제한 원문 「{source_title}」 말고는 인용한 원문이 없어 문서를 비움",
             author_type=WikiVersion.AuthorType.USER,
-            skip_unchanged=False,
         )
+
+
+def _hide_page(
+    page: WikiPage, current: WikiVersion, *, change_summary: str, author_type: str, **extra
+) -> None:
+    """대기 제안을 닫고 본문이 빈 새 버전을 만들어 목록·자동 링크·검색에서 뺀다. 이력은 남는다."""
+    # 남겨 두면 숨긴 문서를 수락으로 다시 채운다
+    Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).update(
+        status=Proposal.Status.REJECTED
+    )
+    category = (current.metadata_json or {}).get("category")
+    create_version(
+        page,
+        schema_id=current.schema_id,
+        # 목록은 본문이 빈 문서를 숨긴다. 직접 편집은 빈 본문을 받지 않는다(400)
+        body_md="",
+        sentences=[],
+        citations=[],
+        metadata={**({"category": category} if category else {}), **extra},
+        change_summary=change_summary,
+        author_type=author_type,
+        skip_unchanged=False,
+    )
+
+
+def hide_dreaming_orphan(page_id, source_title: str, processed: set[str] = frozenset()) -> bool:
+    """원문 v2+ 변경으로 인용할 원문 근거가 하나도 남지 않은 문서를 바로 숨긴다 (SPEC §4.2-6).
+
+    근거가 사라진 문장을 목록·검색·RAG에 남기지 않도록 원문 삭제의 `hide`와 같이 빈 버전을 만들고
+    `dreaming_orphan`을 표시한다. 과거 버전은 그대로 남고, DB 완전 삭제는 사용자가 확인 대화상자에서
+    고를 때만 한다(`wiki/review/services.py` `decide_orphans`). 숨겼으면 True.
+
+    삭제가 확인되지 않으면 숨기지 않고 False를 돌려 기존 빈 본문 재구성 제안(검토)으로 넘긴다:
+    이력에 사용자가 쓴 버전이 있는 문서(§6.4. 지금은 LLM 버전으로 되돌렸어도 완전 삭제가 그 버전을
+    지운다), 숨겼다가 사용자가 되살린 문서, 근거가 사라졌다고 확인되지 않은 문서
+    (`evidence_gone`).
+    """
+    with transaction.atomic():
+        # 제안 수락·되돌리기와 같은 순서(원문 잠금 → 문서)로 잠가 PostgreSQL 교착을 막는다
+        advisory_xact_lock(SOURCE_LOCK)
+        page = WikiPage.objects.select_for_update().get(pk=page_id)
+        current = current_version(page)
+        if (
+            page.user_edited
+            or not WikiCitation.objects.filter(wiki_version=current).exists()
+            or WikiVersion.objects.filter(
+                models.Q(author_type=WikiVersion.AuthorType.USER)
+                | models.Q(metadata_json__dreaming_orphan=True),
+                wiki_page=page,
+            ).exists()
+            or not evidence_gone(current, processed)
+        ):
+            return False
+        _hide_page(
+            page,
+            current,
+            change_summary=f"원문 「{source_title}」에서 인용한 문단이 모두 지워져 문서를 숨김",
+            author_type=WikiVersion.AuthorType.LLM,
+            dreaming_orphan=True,
+            source_title=source_title,
+        )
+    return True
+
+
+def evidence_gone(version: WikiVersion, processed: set[str] = frozenset()) -> bool:
+    """`version`이 인용한 원문 근거가 모두 사라졌고, 그것이 수집 오류가 아니라 확인된 삭제인지.
+
+    원문마다 Dreaming이 처리한 가장 새 버전(`processed`를 더한)을 본다. 완전 삭제 직전 재확인은
+    `collected_versions`를 넘겨 아직 Dreaming 전인 새 수집 버전까지 본다.
+    """
+    return not linked_source_chunks(version, processed) and _removal_confirmed(version, processed)
+
+
+def collected_versions(version: WikiVersion) -> set[str]:
+    """`version`이 인용한 원문 문서의 수집된 모든 원문 버전 ID (Dreaming 처리 여부와 관계없이)."""
+    documents = WikiCitation.objects.filter(wiki_version=version).values(
+        "source_chunk__source_version__document_id"
+    )
+    return {
+        str(pk)
+        for pk in SourceVersion.objects.filter(document_id__in=documents).values_list(
+            "id", flat=True
+        )
+    }
+
+
+def version_before_hiding(page_id, version_no: int) -> WikiVersion | None:
+    """숨기기 전 마지막으로 본문이 있던 버전."""
+    return (
+        WikiVersion.objects.filter(wiki_page_id=page_id, version_no__lt=version_no)
+        .exclude(body_md="")
+        .order_by("-version_no")
+        .first()
+    )
+
+
+def orphans_with_returned_evidence(
+    processed: set[str] = frozenset(),
+) -> list[tuple[str, WikiVersion, str]]:
+    """Dreaming이 숨겨 결정 대기인 문서 중 숨기기 전 버전의 인용 근거가 Dreaming이 처리한 원문에
+    다시 나타난 문서마다 (문서 ID, 숨기기 전 버전, 근거 원문 제목).
+
+    근거가 있는 청크(`linked_source_chunks`)가 실제로 있어야 한다. 삭제를 확인할 수 없을 뿐인
+    문서(로그인 화면 등)는 되살릴 근거가 없어 넣지 않는다. 대기 중인 재구성 제안이 있거나 숨김
+    버전을 기준으로 만든 제안(거절 포함)이 있으면 넣지 않아 같은 제안을 다시 만들지 않는다.
+    숨김을 확정한 문서(`dreaming_orphan` 없음)는 보지 않는다.
+    """
+    found = []
+    hidden = WikiVersion.objects.filter(
+        version_no=models.F("wiki_page__current_version_no"), metadata_json__dreaming_orphan=True
+    ).order_by("created_at", "id")
+    for version in hidden:
+        if Proposal.objects.filter(
+            models.Q(status=Proposal.Status.PENDING) | models.Q(base_version=version),
+            wiki_page_id=version.wiki_page_id,
+            reason=Proposal.Reason.COMPACTION,
+        ).exists():
+            continue
+        before = version_before_hiding(version.wiki_page_id, version.version_no)
+        if before and (sources := linked_source_chunks(before, processed)):
+            found.append((str(version.wiki_page_id), before, sources[0][0].title))
+    return found
+
+
+def _removal_confirmed(current: WikiVersion, processed: set[str]) -> bool:
+    """인용한 (숨기지 않은) 원문마다 Dreaming이 처리한(`processed`를 더한) 가장 새 버전이 인용한
+    버전과 같은 문단을 하나라도 갖는지. 같은 문서라는 근거가 있어야 인용 문단이 없는 것을 실제
+    삭제로 본다.
+
+    로그인 화면·오류 화면·빈 응답을 200으로 받아 생긴 새 버전은 원래 문단을 하나도 갖지 않는다.
+    """
+    from wiki.services import processed_source_versions
+
+    done = processed_source_versions() | set(processed)
+    cited: dict[str, set[str]] = {}
+    for document_id, version_id in WikiCitation.objects.filter(
+        wiki_version=current, source_chunk__source_version__document__archived_at__isnull=True
+    ).values_list("source_chunk__source_version__document_id", "source_chunk__source_version_id"):
+        cited.setdefault(str(document_id), set()).add(str(version_id))
+
+    def texts(version_ids) -> set[str]:
+        rows = SourceChunk.objects.filter(source_version_id__in=version_ids)
+        return {" ".join(t.split()) for t in rows.values_list("body_text", flat=True)}
+
+    for document_id, version_ids in cited.items():
+        newest = (
+            SourceVersion.objects.filter(document_id=document_id, id__in=done)
+            .order_by("-version_no")
+            .first()
+        )
+        if not texts([newest.id]) & texts(version_ids - {str(newest.id)}):
+            return False
+    return True
 
 
 def _propose_empty_page(page: WikiPage, current: WikiVersion, change_summary: str) -> dict:

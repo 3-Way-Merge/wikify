@@ -38,6 +38,16 @@ class LlmKeyInvalid(ApiError):
     default_detail = "LLM 키나 모델 설정이 올바르지 않습니다. 설정에서 다시 등록하세요."
 
 
+class WikiJobInProgress(ApiError):
+    """위키 작업이 원문 청크·문서를 쓰고 있어 고아 문서를 완전 삭제할 수 없음 (SPEC §4.2-6)."""
+
+    status_code = 409
+    default_code = "job_in_progress"
+    default_detail = (
+        "위키 작업이 진행 중이라 문서를 삭제할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요."
+    )
+
+
 class CompactionNotReady(ApiError):
     """연결된 원문 청크가 없어 문서 다듬기(Compaction)를 시작할 수 없음 (docs/SPEC.md §7.2)."""
 
