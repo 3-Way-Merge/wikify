@@ -452,14 +452,14 @@ def test_twice_escaped_titles_are_unescaped_once(feeds, root, topics):
     # 실제 Django 블로그 피드처럼 제목을 두 번 이스케이프해 보내면 XML을 읽은 뒤에도 엔티티가 남는다
     feeds.payloads[RSS_URL] = _rss(
         _item(SHARED_LINK, "Foundation&#x27;s Q&A: Vec&lt;T&gt;", "첫 글"),
-        _item(CHUNKING_LINK, "Q&A: &params for $p<q$", "둘째 글"),
+        _item(CHUNKING_LINK, "Q&A: &params, &params; for $p<q$", "둘째 글"),
     )
     _collect(topic_ids=[topics.blog.pk])
 
     shared = _document(SHARED_LINK)
     assert shared.title == "Foundation's Q&A: Vec<T>"
     assert SourceVersion.objects.get(document=shared).body_md.splitlines()[0] == f"# {shared.title}"
-    assert _document(CHUNKING_LINK).title == "Q&A: &params for $p<q$"
+    assert _document(CHUNKING_LINK).title == "Q&A: &params, &params; for $p<q$"
 
     feeds.payloads[RSS_URL] = (
         '<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">'

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from html import unescape
+from html.entities import html5
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -134,9 +135,13 @@ def _plain(raw: str, *, html: bool = False) -> str:
 def _title(element: ET.Element | None) -> str:
     """제목 한 줄. 두 번 이스케이프해 보내는 피드(Django 블로그의 `&#x27;`)가 있어 한 번 더 푼다.
 
-    `;`로 끝나는 것만 푼다. `unescape`에 통째로 넘기면 `&params`의 앞부분(`&para`)도 바꾼다.
+    숫자와 HTML 이름만 푼다. `unescape`는 모르는 이름의 앞부분(`&params;`의 `&para`)도 바꾼다.
     """
-    text = re.sub(r"&#?\w+;", lambda match: unescape(match[0]), _text(element))
+    text = re.sub(
+        r"&(#?\w+;)",
+        lambda m: unescape(m[0]) if m[1][0] == "#" or m[1] in html5 else m[0],
+        _text(element),
+    )
     return " ".join(_plain(text).split())
 
 
