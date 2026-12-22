@@ -12,7 +12,11 @@ const props = defineProps({ kind: { type: String, default: "" } });
 // 수집됐거나 이미 있던 원문 행 [{id, title, source_type, collected_at?}]과, 로컬 폴더 수집이면 result_summary
 const emit = defineEmits(["collected"]);
 const leaving = new AbortController();
-onUnmounted(() => leaving.abort());
+onUnmounted(() => {
+  leaving.abort();
+  stopDiscovery();
+  retryCredentials = null;
+});
 
 const TABS = [
   ["notion", "Notion"],
@@ -23,6 +27,7 @@ const TABS = [
 ];
 const tab = ref(props.kind || "text");
 const busy = ref(false);
+const collecting = ref(false); // busy 중 가져오기(Job)인지. 아니면 미리보기 조회 중이다
 const job = ref(null);
 const error = ref("");
 const result = ref("");
@@ -54,10 +59,123 @@ async function loadFolders() {
   }
 }
 
-const preview = ref(null);
+// Notion 미리보기. 첫 응답(루트와 바로 아래)을 곧바로 보여 주고, 나머지는 서버가 서명한 next_cursor로
+// 뒤에서 이어 찾는다. 찾는 동안에도 고르고 가져올 수 있다. 토큰은 입력 칸 값을 그대로 다시 보낸다.
+const preview = ref(null); // { pages }: 지금까지 찾은 페이지(page_id로 합침, 찾은 순서)
 const checked = ref([]);
-function pick(id) {
+const cursor = ref(null); // 아직 찾을 하위 페이지가 남았으면 이어 찾기 값
+const discovering = ref(false);
+const paused = ref(null); // { message }: 응답 지연·오류로 멈춤. [이어서 찾기]로 같은 자리부터 다시
+const waiting = ref(0); // 요청 한도로 기다리는 초
+let waitUntil = 0; // 요청 한도가 풀리는 시각(ms). 가져오기도 이때까지 기다린다
+let discoveryRun = 0; // 늘리면 진행 중인 이어 찾기 응답을 버린다(입력 변경·가져오기·화면 이탈)
+let credentials = null; // 미리보기에 쓴 { page_url, notion_token }
+const retry = ref(null); // { ids, titles }: Notion에서 읽지 못한 페이지(한도·응답 지연·일시 오류)
+let retryCredentials = null;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function stopDiscovery() {
+  discoveryRun++;
+  discovering.value = false;
+  waiting.value = 0;
+}
+
+function resetPreview() {
+  stopDiscovery();
   preview.value = null;
+  cursor.value = null;
+  paused.value = null;
+  waitUntil = 0;
+  credentials = null;
+}
+
+// 부모 아래에 자식이 오도록 찾은 순서를 지키며 트리 순서로 펼친다(이어 찾은 페이지는 목록 끝에 도착한다)
+const orderedPages = computed(() => {
+  const pages = preview.value?.pages ?? [];
+  const ids = new Set(pages.map((p) => p.page_id));
+  const children = new Map();
+  for (const p of pages) {
+    const parent = ids.has(p.parent_id) ? p.parent_id : null;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(p);
+  }
+  const out = [];
+  const stack = [...(children.get(null) ?? [])].reverse();
+  while (stack.length) {
+    const p = stack.pop();
+    out.push(p);
+    stack.push(...[...(children.get(p.page_id) ?? [])].reverse());
+  }
+  return out;
+});
+
+function addPages(pages) {
+  const list = preview.value.pages;
+  const known = new Set(list.map((p) => p.page_id));
+  const picked = new Set(checked.value);
+  for (const p of pages) {
+    if (known.has(p.page_id)) continue;
+    known.add(p.page_id);
+    list.push(p);
+    // 새로 찾은 하위 페이지는 부모를 골라 둔 경우에만 함께 고른다. 사용자가 고른 것은 바꾸지 않는다.
+    // 부모가 목록에 없으면(루트이거나 삭제해 숨긴 원문) 루트를 따른다
+    const root = list[0]?.parent_id === null ? list[0].page_id : null;
+    const from = known.has(p.parent_id) ? p.parent_id : root;
+    if (!from || from === p.page_id || picked.has(from)) {
+      picked.add(p.page_id);
+      checked.value.push(p.page_id);
+    }
+  }
+}
+
+// 미리보기 응답 하나를 반영한다. 계속 찾아도 되면 true
+function applyPreview(res) {
+  addPages(res.pages);
+  cursor.value = res.next_cursor;
+  waitUntil = res.stop_reason === "rate_limited" ? Date.now() + res.retry_after * 1000 : 0;
+  if (res.stop_reason === "timeout") {
+    paused.value = { message: "Notion 응답이 늦어 하위 페이지 찾기를 멈췄습니다." };
+    return false;
+  }
+  return Boolean(cursor.value);
+}
+
+async function discover() {
+  // 첫 미리보기 응답을 기다리는 사이 화면을 떠났으면 이어 찾지 않는다
+  if (leaving.signal.aborted) return;
+  const run = ++discoveryRun;
+  discovering.value = true;
+  paused.value = null;
+  try {
+    while (cursor.value && run === discoveryRun) {
+      const wait = waitUntil - Date.now();
+      if (wait > 0) {
+        waiting.value = Math.ceil(wait / 1000);
+        await sleep(wait);
+        if (run !== discoveryRun) return;
+        waiting.value = 0;
+      }
+      let res;
+      try {
+        res = await api("/sources/notion/preview/", {
+          method: "POST",
+          body: { ...credentials, cursor: cursor.value },
+        });
+      } catch (e) {
+        if (run === discoveryRun) paused.value = { message: errorText(e) };
+        return;
+      }
+      if (run !== discoveryRun || !applyPreview(res)) return;
+    }
+  } finally {
+    if (run === discoveryRun) discovering.value = false;
+  }
+}
+
+function pick(id) {
+  resetPreview();
+  retry.value = null;
+  retryCredentials = null;
   tab.value = id;
   if (id === "local" && !folders.value && !foldersLoading.value) loadFolders();
 }
@@ -78,11 +196,11 @@ async function pickFolder() {
   }
 }
 
-function send(data) {
+function send(data, selected) {
   if (tab.value === "notion") {
     return api("/sources/notion/", {
       method: "POST",
-      body: { ...Object.fromEntries(data), selected_page_ids: checked.value },
+      body: { ...Object.fromEntries(data), selected_page_ids: selected },
     });
   }
   if (tab.value === "local") {
@@ -95,6 +213,74 @@ function send(data) {
   return api("/sources/upload/", { method: "POST", body: Object.fromEntries(data) });
 }
 
+// 고른 Notion 페이지를 가져온다. Notion에서 읽지 못한 페이지는 그것만 다시 보낼 수 있게 남긴다
+async function collectNotion(body, selected, pages, row, incomplete) {
+  const accepted = await api("/sources/notion/", {
+    method: "POST",
+    body: { ...body, selected_page_ids: selected },
+  });
+  job.value = accepted;
+  const done = await waitForJob(accepted.job_id, (j) => (job.value = j), leaving.signal);
+  const byId = new Map(pages.map((p) => [p.page_id, p]));
+  const keepForRetry = (ids) => {
+    retry.value = { ids, titles: ids.map((id) => byId.get(id)?.title ?? id), pages, row };
+    retryCredentials = body;
+  };
+  if (done.status === "failed") {
+    error.value = done.error_message.replace(/^[A-Z_]+: /, "");
+    if (done.error_message.startsWith("NOTION_UPSTREAM_ERROR")) keepForRetry(selected);
+    return false;
+  }
+  const { pages: saved, skipped_page_ids: skipped, failed_page_ids: failed } = done.result_summary;
+  const found = saved.map((item) => {
+    const p = byId.get(item.page_id);
+    return {
+      ...row,
+      id: item.source_document_id,
+      title: p?.title ?? row.title,
+      path: p?.path ?? [],
+      version: item.source_version_id,
+      edited: p?.last_edited_time,
+    };
+  });
+  result.value = `원문 ${saved.length}건을 가져왔습니다. 건너뜀 ${skipped.length}건`;
+  if (failed?.length) {
+    result.value += `, 실패 ${failed.length}건`;
+    keepForRetry(failed);
+  }
+  if (incomplete)
+    result.value +=
+      ". 하위 페이지를 다 찾기 전에 가져왔습니다. 나머지는 하위 페이지를 다시 확인해 고를 수 있습니다";
+  if (found.length)
+    emit("collected", found, { collection_job_id: accepted.job_id, skipped: skipped.length });
+  return true;
+}
+
+async function retryFailed() {
+  const saved = retry.value;
+  const body = retryCredentials;
+  retry.value = null;
+  retryCredentials = null;
+  busy.value = true;
+  collecting.value = true;
+  job.value = null;
+  error.value = "";
+  result.value = "";
+  try {
+    await collectNotion(body, saved.ids, saved.pages, saved.row, false);
+  } catch (e) {
+    error.value = errorText(e);
+    // 시작하지 못했으면(앞 Job이 받은 요청 한도가 아직 남음 등) 같은 버튼으로 다시 보낼 수 있게 둔다
+    if (!job.value && !leaving.signal.aborted) {
+      retry.value = saved;
+      retryCredentials = body;
+    }
+  } finally {
+    busy.value = false;
+    collecting.value = false;
+  }
+}
+
 async function submit(event) {
   const form = event.target;
   const data = new FormData(form);
@@ -102,21 +288,37 @@ async function submit(event) {
     busy.value = true;
     job.value = null;
     error.value = "";
+    result.value = "";
+    retry.value = null;
+    retryCredentials = null;
+    credentials = Object.fromEntries(data);
+    let first;
     try {
-      preview.value = await api("/sources/notion/preview/", {
-        method: "POST",
-        body: Object.fromEntries(data),
-      });
-      checked.value = preview.value.pages.map((p) => p.page_id);
+      first = await api("/sources/notion/preview/", { method: "POST", body: credentials });
     } catch (e) {
       error.value = errorText(e);
+      credentials = null;
+      return;
     } finally {
       busy.value = false;
     }
+    preview.value = { pages: [] };
+    checked.value = [];
+    if (applyPreview(first)) discover();
     return;
   }
   const tree = preview.value;
-  preview.value = null;
+  // 아직 찾지 못한 하위 페이지가 남았는지. 가져온 뒤에도 알린다
+  const incomplete = Boolean(tree && cursor.value);
+  const selected = [...checked.value];
+  const wait = waitUntil - Date.now();
+  // 가져오기를 시작하지 못하면(요청 한도 등) 찾은 목록·체크·이어 찾을 자리·토큰을 되돌린다
+  const saved = tree && {
+    cursor: cursor.value,
+    credentials,
+    token: form.elements.notion_token.value,
+  };
+  resetPreview();
 
   if (form.elements.notion_token) form.elements.notion_token.value = "";
   // Job을 기다리는 사이 탭을 바꿔도 보낸 종류로 결과를 처리한다
@@ -129,11 +331,26 @@ async function submit(event) {
         title: data.get("title") || data.get("url") || data.get("page_url"),
       };
   busy.value = true;
+  collecting.value = true;
   job.value = null;
   error.value = "";
   result.value = "";
   summary.value = null;
+  retry.value = null;
+  retryCredentials = null;
   try {
+    if (tree && wait > 0) {
+      // 미리보기가 받은 요청 한도가 풀릴 때까지 기다렸다 보낸다. 바로 보내면 한도 오류가 난다
+      result.value = `Notion 요청 한도 때문에 ${Math.ceil(wait / 1000)}초 뒤 가져오기를 시작합니다.`;
+      await sleep(wait);
+      if (leaving.signal.aborted) return;
+      result.value = "";
+    }
+    if (tree) {
+      const body = Object.fromEntries(data);
+      if (await collectNotion(body, selected, tree.pages, row, incomplete)) form.reset();
+      return;
+    }
     const accepted = await send(data);
     job.value = accepted;
     const done = await waitForJob(accepted.job_id, (j) => (job.value = j), leaving.signal);
@@ -142,28 +359,6 @@ async function submit(event) {
       return;
     }
     const { source_document_ids: ids, versions_created } = done.result_summary;
-    if (tree) {
-      const pages = done.result_summary.pages;
-      const found = pages.map((item) => {
-        const p = tree.pages.find((p) => p.page_id === item.page_id);
-        return {
-          ...row,
-          id: item.source_document_id,
-          title: p.title,
-          path: p.path,
-          version: item.source_version_id,
-          edited: p.last_edited_time,
-        };
-      });
-      result.value = `원문 ${pages.length}건을 가져왔습니다. 건너뜀 ${done.result_summary.skipped_page_ids.length}건`;
-      if (found.length)
-        emit("collected", found, {
-          collection_job_id: accepted.job_id,
-          skipped: done.result_summary.skipped_page_ids.length,
-        });
-      form.reset();
-      return;
-    }
     const rows = ids.map((id) => ({ ...row, id, collected_at: done.finished_at }));
     if (local) {
       summary.value = done.result_summary;
@@ -183,8 +378,16 @@ async function submit(event) {
     } else {
       error.value = errorText(e);
     }
+    if (saved && !job.value && !leaving.signal.aborted) {
+      preview.value = tree;
+      checked.value = selected;
+      cursor.value = saved.cursor;
+      credentials = saved.credentials;
+      form.elements.notion_token.value = saved.token;
+    }
   } finally {
     busy.value = false;
+    collecting.value = false;
   }
 }
 
@@ -215,7 +418,7 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
               name="page_url"
               required
               placeholder="https://www.notion.so/…"
-              @input="preview = null"
+              @input="resetPreview"
             />
           </label>
           <label>
@@ -225,7 +428,7 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
               type="password"
               autocomplete="off"
               required
-              @input="preview = null"
+              @input="resetPreview"
             />
             <small>토큰은 미리보기와 수집에만 쓰고 저장하지 않습니다.</small>
           </label>
@@ -289,6 +492,19 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
         <template v-if="tab === 'notion'">
           <fieldset v-if="preview" class="folders">
             <legend>가져올 문서 {{ checked.length }} / {{ preview.pages.length }}</legend>
+            <p v-if="cursor" class="hint discovery" role="status">
+              <template v-if="waiting">
+                Notion 요청 한도 때문에 잠시 멈췄습니다. {{ waiting }}초 뒤 이어서 찾습니다.
+              </template>
+              <template v-else-if="discovering">
+                <LoaderCircle :size="14" class="spin" aria-hidden="true" />
+                하위 페이지를 더 찾는 중입니다. 지금 골라 가져와도 됩니다.
+              </template>
+              <template v-else>
+                {{ paused?.message }} 아직 찾지 못한 하위 페이지가 있습니다.
+                <button type="button" class="link" @click="discover">이어서 찾기</button>
+              </template>
+            </p>
             <label class="choice"
               ><input
                 type="checkbox"
@@ -297,7 +513,7 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
               />전체 선택</label
             >
             <label
-              v-for="p in preview.pages"
+              v-for="p in orderedPages"
               :key="p.page_id"
               class="choice"
               :style="{ marginLeft: p.depth * 12 + 'px' }"
@@ -322,7 +538,7 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
           <button class="btn btn-primary" type="submit" :disabled="!!preview && !checked.length">
             {{
               busy
-                ? job
+                ? collecting
                   ? "수집 중…"
                   : "조회 중…"
                 : preview
@@ -364,6 +580,13 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
           </p>
         </template>
       </SourceJobProgress>
+      <p v-if="retry" class="notice">
+        {{ retry.ids.length }}건은 Notion에서 읽지 못했습니다(요청 한도·응답 지연·일시 오류):
+        {{ retry.titles.join(", ") }}
+        <button type="button" class="link" :disabled="busy" @click="retryFailed">
+          이 페이지만 다시 가져오기
+        </button>
+      </p>
     </div>
     <p v-if="error" class="save-error" role="alert">
       {{ error }}
@@ -397,6 +620,12 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
 .result,
 .save-error {
   margin-top: 16px;
+}
+.discovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 .counts {
   display: flex;
