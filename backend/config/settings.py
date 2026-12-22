@@ -3,6 +3,7 @@
 import math
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -241,3 +242,15 @@ LOCAL_SOURCE_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 한 번의 가져오기에서
 WIKI_DREAMING_MAX_CANDIDATE_CHARS = int(os.environ.get("WIKI_DREAMING_MAX_CANDIDATE_CHARS", "2000"))
 WIKI_COMPACTION_VERSION_THRESHOLD = int(os.environ.get("WIKI_COMPACTION_VERSION_THRESHOLD", "5"))
 WIKI_COMPACTION_CHAR_THRESHOLD = int(os.environ.get("WIKI_COMPACTION_CHAR_THRESHOLD", "4000"))
+
+# 일일 자동 실행과 Notion 재조회 (docs/SPEC.md §1, docs/adr/0009). 데스크톱 sidecar에서만 예약한다
+WIKIFY_AUTO_DREAMING = _parse_bool("WIKIFY_AUTO_DREAMING")
+try:
+    WIKIFY_DREAMING_TIME_KST = datetime.strptime(
+        os.environ.get("WIKIFY_DREAMING_TIME_KST", "").strip() or "02:00", "%H:%M"
+    ).time()
+except ValueError as exc:
+    raise ImproperlyConfigured("WIKIFY_DREAMING_TIME_KST must be HH:MM.") from exc
+# 비우면 SQLITE_PATH 옆 topics/ (collector/topic/services.py topic_markdown_root)
+TOPIC_MARKDOWN_ROOT = os.environ.get("TOPIC_MARKDOWN_ROOT", "")
+NOTION_API_TOKEN = os.environ.get("NOTION_API_TOKEN", "")
