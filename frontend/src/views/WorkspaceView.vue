@@ -6,7 +6,7 @@ const compacting = ref(false);
 </script>
 
 <script setup>
-// S03 위키 워크스페이스: 사이드바 문서 목록·목차, 가운데 본문(브리핑·직접 편집), 필요할 때 여는 우측 출처·질문 패널
+// S03 위키 워크스페이스: 사이드바 문서 목록·목차, 가운데 본문(브리핑·직접 편집), 필요할 때 여는 우측 출처·Chat 패널
 import {
   computed,
   defineAsyncComponent,
@@ -41,7 +41,7 @@ const errorMessage = ref("");
 const bodies = reactive({}); // {slug: body_md}. 좌측 본문 검색용
 const selected = ref(null); // 출처 노트에서 고른 인용 번호 n (문장 s{n})
 const tab = ref("sources");
-// 우측 패널은 닫힌 채로 시작한다. 본문의 [n]이나 상단 바의 출처·질문으로 연다
+// 우측 패널은 닫힌 채로 시작한다. 본문의 [n]이나 상단 바의 출처·Chat으로 연다
 const panelOpen = ref(false);
 const preview = ref(false); // 편집 중 미리보기 (WikiEditor가 열릴 때마다 끈다)
 const scroller = ref(null); // 본문 스크롤 영역 (창 전체는 스크롤하지 않는다)
@@ -401,14 +401,15 @@ async function saveFile(vault) {
       >
         출처
       </button>
+      <!-- 핵심 기능이라 강조색으로 칠한다. 편집 중에는 [저장]만 칠한다 -->
       <button
         type="button"
-        class="btn"
+        :class="['btn', { 'btn-primary': !editing }]"
         data-panel="chat"
         :aria-pressed="panelOpen && tab === 'chat'"
         @click="togglePanel('chat')"
       >
-        질문
+        Chat
       </button>
       <template v-if="pageReady && !editing">
         <button type="button" class="btn btn-icon" popovertarget="doc-menu" aria-label="문서 메뉴">
