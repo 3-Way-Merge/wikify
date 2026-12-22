@@ -12,7 +12,12 @@ let onUnauthorized = () => {};
 
 export class ApiError extends Error {
   constructor(status, body) {
-    super(body?.message || `요청이 실패했습니다 (${status})`);
+    super(
+      body?.message ||
+        (status === 503
+          ? "로컬 엔진이 멈췄습니다. 앱을 종료했다가 다시 켜세요. 원문과 위키는 그대로 있습니다."
+          : `요청이 실패했습니다 (${status})`)
+    );
     this.status = status;
     this.code = body?.error_code || "";
     this.detail = body?.detail || {};
