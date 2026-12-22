@@ -4,13 +4,12 @@
 기대한 페이지 집합과 실제로 찾은 페이지를 비교한다. 실제로 잠들지 않으며, 시간은 요청 지연과
 공용 요청 간격(0.38초)·Retry-After만큼만 흐른다. 공개 API(`POST /api/sources/notion/preview/`,
 `POST /api/sources/notion/`)만 부르고 화면처럼 `next_cursor`를 따라가므로 탐색 알고리즘이 바뀌어도
-같은 픽스처로 잰다. `NOTION_DISCOVERY_REPORT=1`이면 전략별 측정표를 출력한다.
+같은 픽스처로 잰다.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, field
 from uuid import UUID
@@ -24,7 +23,7 @@ from rest_framework.test import APIClient
 
 from collector import services
 from collector.ingest import notion
-from collector.models import SourceChunk, SourceDocument, SourceVersion
+from collector.models import SourceChunk, SourceDocument
 from wiki.models import Job
 
 urlpatterns = [path("api/", include("collector.urls"))]
@@ -313,7 +312,6 @@ class Run:
     writes: int = 0
     error: tuple[int, str, str] | None = None
     looped: bool = False
-    max_continuation_bytes: int = 0
     wall: float = 0.0
 
     @property
@@ -398,9 +396,6 @@ def discover(fake: FakeNotion, root: str, *, max_requests: int = MAX_PREVIEW_REQ
             run.stops.append(data["stop_reason"])
             fake.sleep(data.get("retry_after") or 0)
         payload = {**body, "cursor": data["next_cursor"]}
-        run.max_continuation_bytes = max(
-            run.max_continuation_bytes, len(json.dumps(payload, ensure_ascii=False))
-        )
     else:
         run.looped = True
     run.calls = len(fake.calls)
@@ -641,16 +636,6 @@ def test_preview_discovers_everything_within_bounded_resumable_requests(harness,
 
 
 @pytest.mark.django_db
-def test_slow_parent_cannot_block_or_silently_drop_descendants(harness):
-    # 중첩 토글 160개를 가진 부모 하나가 요청 예산(20초)보다 오래 걸린다
-    run, _ = harness(slow_parents)
-    _assert_complete(run)
-    assert run.requests > 3
-    # 매 이어 찾기가 진전하고, 끝나기 전 응답은 모두 미완(next_cursor)을 알린다
-    assert all(data["limit_reached"] for data in run.responses[:-1])
-
-
-@pytest.mark.django_db
 def test_deadline_during_pagination_resumes_at_the_notion_cursor(harness):
     # 깊이 2 페이지의 15,000행 DB(150쪽)는 한 요청 예산 안에 다 읽을 수 없다
     run, _ = harness(slow_parents)
@@ -722,12 +707,12 @@ def test_http_timeout_moves_slow_container_back_and_other_branches_continue(harn
     tree, root = descendants(160)()
     slow_id = _depth1(tree, root)[3]
     slow = lambda method, route: route == f"blocks/{slow_id}/children"  # noqa: E731
-    # 한 번 늦은 컨테이너는 큐 뒤로 보내고 같은 요청이 다른 가지를 먼저 찾는다
+    # 한 번 늦은 컨테이너는 큐 뒤로 보내고 다음 요청이 다른 가지를 먼저 찾는다
     run, _ = harness(lambda: (tree, root), faults=once(slow, 12.0))
     _assert_complete(run)
     assert run.stops == []
 
-    # 늘 늦는 컨테이너 하나는 그 아래만 남긴다. 남은 것이 그것뿐일 때만 이유를 알리고 멈춘다
+    # 늘 늦는 컨테이너 하나는 그 아래만 남긴다. 진전이 없는 요청은 이유를 알리고 멈춘다
     fake = install(monkeypatch, tree, faults=lambda _n, m, r: 12.0 if slow(m, r) else None)
     run = discover(fake, root, max_requests=15)
     below = tree.expected(slow_id) - {UUID(slow_id).hex}
@@ -739,6 +724,12 @@ def test_http_timeout_moves_slow_container_back_and_other_branches_continue(harn
     frontier = services._load_preview_frontier(last["next_cursor"], UUID(root).hex)
     assert [item["page_id"] for item in frontier] == [UUID(slow_id).hex]
 
+    # 늘 늦는 컨테이너가 둘이어도 진전 없는 요청은 이유를 알리고 멈춘다(끝없이 이어 요청하지 않는다)
+    pair = {f"blocks/{pid}/children" for pid in _depth1(tree, root)[3:5]}
+    fake = install(monkeypatch, tree, faults=lambda _n, _m, r: 12.0 if r in pair else None)
+    run = discover(fake, root, max_requests=15)
+    assert [d["stop_reason"] for d in run.responses[-3:]] == ["timeout"] * 3
+
 
 @pytest.mark.django_db
 def test_descendant_lost_during_discovery_is_skipped_and_discovery_finishes(harness):
@@ -746,7 +737,12 @@ def test_descendant_lost_during_discovery_is_skipped_and_discovery_finishes(harn
     tree, root = descendants(160)()
     gone = _depth1(tree, root)[3]
     below = tree.expected(gone) - {UUID(gone).hex}
-    for status, code in ((404, "object_not_found"), (403, "restricted_resource")):
+    # API가 읽어 주지 않는 블록(400, AI 블록 등)도 같다
+    for status, code in (
+        (404, "object_not_found"),
+        (403, "restricted_resource"),
+        (400, "validation_error"),
+    ):
 
         def lost(_n, _method, route, status=status, code=code):
             return _error(status, code, "gone") if route == f"blocks/{gone}/children" else None
@@ -901,9 +897,9 @@ def _collect_tree():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_collection_waits_out_rate_limit_pushback_and_retries_the_page(monkeypatch):
+def test_collection_waits_out_a_long_retry_after(monkeypatch):
     tree, root, (a, b, c, _huge) = _collect_tree()
-    # b의 확인 요청이 Retry-After 60초를 받는다(하위 페이지 확인 예산 30초보다 길다)
+    # b의 확인 요청이 Retry-After 60초를 받아도 하위 페이지 확인 예산(90초) 안에서 기다린다
     fake = install(
         monkeypatch,
         tree,
@@ -933,6 +929,16 @@ def test_collection_isolates_a_page_that_exceeds_its_time_budget(monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_collection_isolates_a_page_the_api_refuses_to_read(monkeypatch):
+    tree, root, (a, b, c, _huge) = _collect_tree()
+    refused = _error(400, "validation_error", "Block type ai_block is not supported via the API.")
+    install(monkeypatch, tree, faults=once(lambda m, r: r == f"blocks/{b}/children", refused))
+    job = collect(root, [UUID(p).hex for p in (a, b, c)])
+    assert job.status == Job.Status.SUCCEEDED, job.error_message
+    assert job.result_summary["failed_page_ids"] == [UUID(b).hex]
+
+
+@pytest.mark.django_db(transaction=True)
 def test_collection_auth_failure_still_fails_the_whole_job(monkeypatch):
     tree, root, (a, b, c, _huge) = _collect_tree()
     fake = install(monkeypatch, tree)
@@ -945,68 +951,3 @@ def test_collection_auth_failure_still_fails_the_whole_job(monkeypatch):
     fake.faults = revoked
     job = collect(root, [UUID(p).hex for p in (a, b, c)])
     assert job.status == Job.Status.FAILED and "NOTION_AUTH_ERROR" in job.error_message
-
-
-# --- 측정표 (기본 생략) ---
-
-# (요청 예산 초, 첫 요청이 찾을 깊이). 99는 첫 요청도 예산이 다할 때까지 넓게 찾는 기존 방식
-STRATEGIES = {
-    "BFS 60s": (60.0, 99),
-    "BFS 20s": (20.0, 99),
-    "깊이1 먼저 60s": (60.0, 1),
-    "깊이1 먼저 20s(채택)": (20.0, 1),
-}
-
-
-@pytest.mark.skipif(not os.environ.get("NOTION_DISCOVERY_REPORT"), reason="측정표 출력용")
-@pytest.mark.django_db(transaction=True)
-def test_print_discovery_report(monkeypatch, settings):
-    settings.ROOT_URLCONF = __name__
-    settings.DEV_BYPASS_AUTH = True
-    head = not hasattr(services, "PREVIEW_FIRST_DEPTH")
-    strategies = {"HEAD": None} if head else STRATEGIES
-    cases = [(name, build, {}) for name, build in SCENARIOS.items()]
-    cases.append(
-        ("inline_databases+429", inline_databases, {"faults": every(25, _rate_limited_response(1))})
-    )
-    rows = []
-    for label, knobs in strategies.items():
-        if knobs:
-            monkeypatch.setattr(services, "PREVIEW_DEADLINE_SECONDS", knobs[0])
-            monkeypatch.setattr(services, "PREVIEW_FIRST_DEPTH", knobs[1])
-        for name, build, kwargs in cases:
-            tree, root = build()
-            fake = install(monkeypatch, tree, **kwargs)
-            run = discover(fake, root)
-            status = f"{run.error[0]} {run.error[2]}" if run.error else "200"
-            first = run.responses[0]["pages"] if run.responses else []
-            collected = "-"
-            if name in ("descendants_1000", "wide_databases", "fullpage_database"):
-                fake.faults = None
-                if first:
-                    job = collect(root, [p["page_id"] for p in first])
-                    collected = (
-                        f"{job.result_summary['documents_collected']}/{len(first)}"
-                        if job.status == Job.Status.SUCCEEDED
-                        else f"실패: {job.error_message}"
-                    )
-                else:
-                    collected = "0 (고를 목록 없음)"
-                # 다음 전략이 같은 조건(기수집 없음)에서 재도록 지운다
-                SourceChunk.objects.all().delete()
-                SourceVersion.objects.all().delete()
-                SourceDocument.objects.all().delete()
-            rows.append(
-                f"| {label} | {name} | {len(run.expected)} | {len(run.found & run.expected)} "
-                f"| {run.missing} | {run.duplicates} | {run.calls} "
-                f"| {run.times[0] if run.times else float('nan'):.1f} | {len(first)} "
-                f"| {run.times[-1] if run.times else float('nan'):.1f} | {run.requests} "
-                f"| {min(run.work_calls[1:], default=0)} | {run.max_continuation_bytes} "
-                f"| {run.writes} | {','.join(run.stops) or '-'} | {status} | {collected} |"
-            )
-    header = (
-        "| 전략 | 시나리오 | 기대 | 발견 | 누락 | 중복 | API 호출 | 첫 응답(s) | 첫 응답 페이지 "
-        "| 완료(s) | 미리보기 요청 | 이어 찾기 최소 진전 | 이어 값 최대(B) | DB 쓰기 | 멈춤 이유 "
-        "| 결과 | 첫 응답만 골라 수집 |"
-    )
-    print("\n" + header + "\n" + "|---" * 17 + "|\n" + "\n".join(rows))

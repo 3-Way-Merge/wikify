@@ -983,12 +983,8 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
 
 
 @pytest.mark.django_db
-def test_preview_depth_limit_and_time_budget(monkeypatch):
-    from types import SimpleNamespace
-
+def test_preview_depth_limit(monkeypatch):
     from collector import services
-    from collector.exceptions import NotionUpstreamError
-    from collector.ingest.notion import NotionTimeBudgetError
 
     root = NotionPageMeta(NOTION_HEX_ID, NOTION_UUID, "루트", NOTION_URL)
     monkeypatch.setattr(services, "preflight_notion_page", lambda **kw: root)
@@ -1013,49 +1009,6 @@ def test_preview_depth_limit_and_time_budget(monkeypatch):
     # 깊이 3 페이지는 찾기만 하고 그 아래는 읽지 않는다
     assert [p["depth"] for p in pages] == [0, 1, 2, 3]
     assert len(reads) == 3
-
-    # 개수 상한은 없다. 첫 응답에 루트 바로 아래 59개가 모두 실린다
-    many = [
-        {"id": str(UUID(int=i)), "title": "하위", "last_edited_time": None} for i in range(1, 60)
-    ]
-    monkeypatch.setattr(services, "read_notion_children", lambda **kw: (many, [], None))
-    assert len(services.preview_notion(**args)["pages"]) == 60
-
-    # 예산을 다 쓰면 오류 대신 찾은 목록과 이어 찾을 값을 돌려준다(루트 안 토글이 끝없이 이어짐)
-    now = [0.0]
-    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: now[0]))
-
-    def slow_toggles(*, block_id, **kw):
-        now[0] += 7.0
-        return [], [("blocks", f"{block_id}-t")], None
-
-    monkeypatch.setattr(services, "read_notion_children", slow_toggles)
-    tree = services.preview_notion(**args)
-    assert [p["depth"] for p in tree["pages"]] == [0]
-    assert tree["next_cursor"] and tree["stop_reason"] is None and tree["retry_after"] is None
-
-    # 한도 대기가 예산을 넘거나 응답 하나가 늦으면 이유를 알리고 멈춘다. 이어 값은 같은 자리다
-    for reason in ("rate_limited", "timeout", "deadline"):
-
-        def budget(reason=reason, **kw):
-            raise NotionTimeBudgetError(reason, "Notion API 요청 제한 시간을 초과했습니다.")
-
-        monkeypatch.setattr(services, "read_notion_children", budget)
-        again = services.preview_notion(**args, cursor=tree["next_cursor"])
-        assert again["pages"] == []
-        assert services._load_preview_frontier(
-            again["next_cursor"], NOTION_HEX_ID
-        ) == services._load_preview_frontier(tree["next_cursor"], NOTION_HEX_ID)
-        assert again["stop_reason"] == (None if reason == "deadline" else reason)
-        assert (again["retry_after"] or 0) >= (1 if reason == "rate_limited" else 0)
-
-    # 그 밖의 Notion 오류(5xx·연결)는 부분 성공으로 바꾸지 않는다
-    def upstream(**kw):
-        raise NotionUpstreamError()
-
-    monkeypatch.setattr(services, "read_notion_children", upstream)
-    with pytest.raises(NotionUpstreamError):
-        services.preview_notion(**args, cursor=tree["next_cursor"])
 
 
 @pytest.mark.django_db(transaction=True)

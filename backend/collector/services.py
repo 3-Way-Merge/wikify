@@ -41,7 +41,6 @@ from collector.ingest.notion import (
     notion_slot_delay,
     preflight_notion_page,
     read_notion_children,
-    wait_for_notion_slot,
 )
 from collector.ingest.storage import (
     build_collect_result_summary,
@@ -186,18 +185,10 @@ def preview_notion(
         seen = {root_id}
         # 이번 요청에서 큐에 넣은 컨테이너. 같은 동기화 원본을 두 번 읽거나 순환하지 않게 한다
         queued = {item["block_id"] for item in queue}
-        # 이번 요청에서 응답이 늦어 큐 뒤로 보낸 컨테이너(객체 id). 이번 요청에서는 다시 읽지 않는다
-        slow: set[int] = set()
+        moved = False  # 이번 요청이 컨테이너를 하나라도 끝냈는지
         stop_reason = None
         while queue and left() > PREVIEW_SOFT_MARGIN_SECONDS:
             item = queue[0]
-            if id(item) in slow:
-                # 남은 것이 모두 늦은 컨테이너면 멈추고 알린다. 다음 요청이 다시 읽는다
-                if len(slow) == len(queue):
-                    stop_reason = "timeout"
-                    break
-                queue.rotate(-1)
-                continue
             # 첫 요청은 루트 안(토글·DB·다음 쪽 포함)만 읽고 깊이 1 목록을 바로 돌려준다
             if cursor is None and item["depth"] >= PREVIEW_FIRST_DEPTH:
                 break
@@ -211,24 +202,26 @@ def preview_notion(
                     client=client,
                 )
             except NotionTimeBudgetError as exc:
-                if exc.reason == "timeout":
-                    # 응답 하나가 늦은 컨테이너는 뒤로 보내 다른 가지를 먼저 찾는다
-                    queue.rotate(-1)
-                    slow.add(id(item))
-                    continue
-                # 이 컨테이너는 큐 앞에 남아 다음 요청이 처음부터 다시 읽는다. 예산을 다 쓴 것은
-                # 정상 중단이라 화면이 바로 이어 요청하고, 한도 대기는 이유를 알려 멈춘다
-                if exc.reason != "deadline":
+                if exc.reason == "rate_limited":
                     stop_reason = exc.reason
+                else:
+                    # 늦은 컨테이너는 뒤로 보내 다음 요청이 다른 가지를 먼저 찾는다. 하나도 끝내지
+                    # 못한 요청이면 이유를 알리고 멈춰 끝없이 이어 요청하지 않게 한다
+                    queue.rotate(-1)
+                    stop_reason = None if moved else "timeout"
                 break
-            except NotionPageAccessError:
-                # 찾는 사이 지워졌거나 연결이 끊긴 하위 페이지·블록은 수집 때처럼 건너뛴다.
-                # 루트 자체를 읽지 못하는 것은 오류다
-                if UUID(item["block_id"]).hex == root_id:
+            except (NotionPageAccessError, InvalidSourceInputError) as exc:
+                # 지워졌거나 연결이 끊긴 하위 페이지·블록(403·404)과 API가 읽어 주지 않는 블록(400,
+                # AI 블록 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
+                if UUID(item["block_id"]).hex == root_id or (
+                    item["kind"] == "database" and isinstance(exc, InvalidSourceInputError)
+                ):
                     raise
                 queue.popleft()
+                moved = True
                 continue
             queue.popleft()
+            moved = True
             owner = {"page_id": item["page_id"], "path": item["path"], "depth": item["depth"]}
             same_page = [
                 {**owner, "kind": kind, "block_id": block_id, "cursor": None}
@@ -328,13 +321,10 @@ def start_notion_collect(
         visited = {page_meta.external_id}
         results = []
         failed: list[str] = []
-        retried: set[str] = set()
         first_error: Exception | None = None
         with httpx.Client(follow_redirects=False) as client:
             while queue:
                 page_id, depth = queue.popleft()
-                # 앞 페이지가 받은 429 대기를 이 페이지의 제한 시간에서 빼지 않도록 먼저 기다린다
-                wait_for_notion_slot()
                 try:
                     page = page_meta
                     if page_id != page_meta.external_id:
@@ -342,7 +332,7 @@ def start_notion_collect(
                             notion_token=notion_token,
                             page_url=f"https://www.notion.so/{page_id}",
                             client=client,
-                            deadline_seconds=30.0,
+                            deadline_seconds=90.0,
                         )
                     latest = _unchanged_notion_version(page)
                     if latest:
@@ -360,14 +350,8 @@ def start_notion_collect(
                         raise
                     skipped.append(page_id)
                     continue
-                except (NotionUpstreamError, SourceFetchError) as exc:
+                except (NotionUpstreamError, SourceFetchError, InvalidSourceInputError) as exc:
                     reason = getattr(exc, "reason", type(exc).__name__)
-                    # 요청 한도·응답 지연은 곧 풀리는 일이 많다. 큐 끝에서 한 번 더 시도하며, 그때는
-                    # 위의 차례 대기가 앞서 받은 Retry-After를 흡수한다
-                    if reason in ("rate_limited", "timeout") and page_id not in retried:
-                        retried.add(page_id)
-                        queue.append((page_id, depth))
-                        continue
                     # 한 페이지가 느리거나(제한 시간·한도·응답 지연) Notion·이미지 쪽이 실패해도
                     # 이미 저장한 페이지는 그대로 두고 나머지를 계속 수집한다. 인증 오류(401)는
                     # 모든 페이지가 같으므로 Job 전체를 실패시킨다
@@ -419,7 +403,7 @@ def start_notion_collect(
             # 하나도 못 가져왔으면 부분 성공이 아니라 실패다
             raise first_error
         summary = build_collect_result_summary(results)
-        # 다시 시도할 수 있는 페이지. 재귀 수집이면 그 아래 하위 페이지도 아직 찾지 못했다
+        # 재귀 수집이면 이 페이지 아래의 하위 페이지도 찾지 못했다
         summary["failed_page_ids"] = failed
         if not recursive:
             summary["skipped_page_ids"] = skipped

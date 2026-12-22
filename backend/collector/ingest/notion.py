@@ -192,17 +192,6 @@ def notion_slot_delay() -> float:
         return max(0.0, _next_allowed_at - time.monotonic())
 
 
-def wait_for_notion_slot() -> None:
-    """공용 제한기의 다음 차례가 올 때까지 기다린다.
-
-    수집 Job은 페이지마다 제한 시간을 새로 잰다. 앞 페이지가 받은 대기를 다음 페이지의 제한
-    시간에서 빼면 그 페이지가 요청도 못 보내고 실패하므로, 제한 시간을 재기 전에 먼저 기다린다.
-    """
-    delay = notion_slot_delay()
-    if delay > 0:
-        _sleep(delay)
-
-
 def preflight_notion_page(
     *,
     notion_token: str,
