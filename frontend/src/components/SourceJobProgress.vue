@@ -11,8 +11,7 @@ const props = defineProps({
 
 const STEP = { queued: 0, running: 1, succeeded: 2, failed: 2 };
 const steps = computed(() => ["대기", "처리 중", props.status === "failed" ? "실패" : "완료"]);
-// 실패 원인은 셸이 가려 둔 sidecar 로그에 있다. 설정 창이 없는 온보딩에서도 보이도록 이 자리에서 펼친다.
-// 패널은 role="status" 밖에 두어 로그가 스크린 리더로 읽히지 않게 한다.
+// 설정 창이 없는 온보딩에서도 실패 원인을 볼 수 있게 로그 패널을 이 자리에서 펼친다.
 const logsShown = ref(false);
 const hint = computed(
   () => ({ queued: "대기 중…", running: "처리 중… 창을 닫아도 작업은 계속됩니다." })[props.status]

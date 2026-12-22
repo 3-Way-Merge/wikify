@@ -17,11 +17,11 @@ const JOB = {
 const STATUS = { queued: "대기", running: "처리 중", succeeded: "완료", failed: "실패" };
 const PROBLEM = /ERROR|WARNING|CRITICAL|Traceback|(Error|Exception)\b|^\[wikify\]/;
 
-const logs = ref(null),
-  loading = ref(true),
+// undefined는 읽는 중, null은 실패다.
+const logs = ref(),
+  jobs = ref(),
   tab = ref("current"),
   problemsOnly = ref(false),
-  jobs = ref(null),
   note = ref(""),
   view = ref(null);
 const text = computed(() => {
@@ -34,14 +34,18 @@ const text = computed(() => {
     : all;
 });
 
-async function load() {
-  loading.value = true;
+// 엔진이 응답하지 않아도 로그는 바로 보이도록 둘을 따로 읽는다.
+function load() {
   note.value = "";
-  [logs.value, jobs.value] = await Promise.all([
-    invoke("get_logs").catch(() => null),
-    api("/jobs/").catch(() => null),
-  ]);
-  loading.value = false;
+  logs.value = jobs.value = undefined;
+  invoke("get_logs").then(
+    (result) => (logs.value = result),
+    () => (logs.value = null)
+  );
+  api("/jobs/").then(
+    (result) => (jobs.value = result),
+    () => (jobs.value = null)
+  );
 }
 // 클릭 처리 안에서 바로 써야 WebView가 클립보드 쓰기를 허용한다. 실패하면 직접 복사하도록 선택해 둔다.
 function copy() {
@@ -60,7 +64,8 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="logs">
+  <!-- 작업 진행 안내(role="status") 안에서 펼쳐도 로그를 소리 내어 읽지 않게 한다 -->
+  <section class="logs" aria-live="off">
     <div class="bar">
       <span role="tablist" aria-label="실행 회차">
         <button
@@ -78,7 +83,11 @@ onMounted(load);
       <label><input v-model="problemsOnly" type="checkbox" />ERROR·WARNING만</label>
     </div>
     <pre ref="view" tabindex="0" aria-label="로그 내용">{{
-      loading ? "불러오는 중…" : logs ? text || "기록이 없습니다." : "로그 파일을 읽지 못했습니다."
+      logs === undefined
+        ? "불러오는 중…"
+        : logs
+          ? text || "기록이 없습니다."
+          : "로그 파일을 읽지 못했습니다."
     }}</pre>
     <div class="bar">
       <button type="button" class="btn" @click="load">새로고침</button>
@@ -87,13 +96,13 @@ onMounted(load);
     </div>
     <p v-if="note" role="status">{{ note }}</p>
     <h3>최근 작업</h3>
-    <p v-if="loading">불러오는 중…</p>
+    <p v-if="jobs === undefined">불러오는 중…</p>
     <p v-else-if="!jobs">엔진이 응답하지 않아 작업 기록을 불러오지 못했습니다.</p>
     <p v-else-if="!jobs.length">작업 기록이 없습니다.</p>
     <ol v-else>
       <li v-for="job in jobs" :key="job.job_id" :class="{ failed: job.status === 'failed' }">
         {{ JOB[job.job_type] || job.job_type }} · {{ STATUS[job.status] || job.status }} ·
-        {{ formatDateTime(job.finished_at || job.started_at || job.created_at) }}
+        {{ formatDateTime(job.finished_at || job.started_at) }}
         <small v-if="job.error_message">{{ job.error_message }}</small>
       </li>
     </ol>
@@ -101,15 +110,23 @@ onMounted(load);
 </template>
 
 <style scoped>
+/* 원문 화면 하단 바에서 펼쳐도 아래 버튼을 창 밖으로 밀어내지 않게 높이를 제한한다 */
 .logs {
   display: grid;
+  grid-auto-rows: max-content;
   gap: 8px;
+  max-height: 60vh;
+  overflow: auto;
 }
 .bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+label {
+  display: flex;
+  gap: 4px;
 }
 [aria-selected="true"] {
   font-weight: 600;

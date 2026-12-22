@@ -845,6 +845,10 @@ input[type="radio"]:checked {
   margin: 0 auto;
   padding-top: 32vh;
 }
+.gate:has(.logs) {
+  width: min(720px, calc(100vw - 48px));
+  padding-top: 10vh;
+}
 .gate h1 {
   font-size: 24px;
   font-weight: 700;
