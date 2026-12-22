@@ -51,11 +51,30 @@ MIN_REQUEST_INTERVAL_SECONDS = 0.38
 MAX_RATE_LIMIT_RETRIES = 3
 # Retry-After가 아주 크면 공용 대기 시각이 그만큼 밀려 모든 Notion 요청이 막히므로 상한을 둔다.
 MAX_RETRY_AFTER_SECONDS = 60.0
+MAX_RESPONSE_SECONDS = 10.0  # 응답 하나를 기다리는 상한
+# 공용 차례를 이보다 오래 기다려야 하면 평소 간격이 아니라 요청 한도(429 대기) 때문이다
+RATE_LIMIT_WAIT_SECONDS = 1.0
 _rate_lock = threading.Lock()
 _next_allowed_at = 0.0  # time.monotonic() 기준
 _sleep = time.sleep  # 테스트가 실제로 잠들지 않도록 바꿔 끼운다
 
 ImagePersister = Callable[[str], tuple[str, str]]
+
+
+class NotionTimeBudgetError(NotionUpstreamError):
+    """호출자의 제한 시간 안에 Notion 요청을 끝내지 못함. 응답은 그대로 502다.
+
+    `reason`: `deadline`(제한 시간이 다 됨), `rate_limited`(공용 제한기·429 대기가 제한 시간을
+    넘김), `timeout`(응답 하나가 10초 안에 오지 않음). 미리보기는 루트를 확인한 뒤 이 오류를 만나면
+    찾은 목록을 버리지 않고 이어 불러오기로 넘긴다.
+    """
+
+    # Job은 예외 문구 대신 클래스에 고정된 문구만 남긴다(wiki/jobs.py). 일시 오류와 구별되게 한다
+    default_detail = "Notion API 제한 시간 안에 페이지를 읽지 못했습니다. 잠시 뒤 다시 시도하세요."
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _notion_headers(notion_token: str) -> dict[str, str]:
@@ -74,7 +93,27 @@ def _extract_page_title(page_payload: dict[str, Any]) -> str:
                 text = "".join(item.get("plain_text", "") for item in title_items).strip()
                 if text:
                     return text
+    # 데이터베이스는 제목이 속성이 아니라 최상위 title(rich_text 배열)에 있다
+    top_title = page_payload.get("title")
+    if isinstance(top_title, list):
+        text = "".join(
+            item.get("plain_text", "") for item in top_title if isinstance(item, dict)
+        ).strip()
+        if text:
+            return text
     return "Untitled Notion Page"
+
+
+def _row_entry(row: dict[str, Any]) -> dict[str, Any]:
+    """DB query 결과의 행(페이지 객체) 하나를 행 메타로 줄인다."""
+    edited = row.get("last_edited_time")
+    properties = row.get("properties")
+    return {
+        "id": str(row["id"]),
+        "title": _extract_page_title(row),
+        "last_edited_time": edited if isinstance(edited, str) else None,
+        "properties": properties if isinstance(properties, dict) else {},
+    }
 
 
 def _handle_notion_status(response: httpx.Response) -> None:
@@ -111,27 +150,57 @@ def _notion_request(
         with _rate_lock:
             now = time.monotonic()
             start = max(now, _next_allowed_at)
+            # 평소 간격(0.38초)만큼 기다리다 넘는 것은 제한 시간이 다 된 것이다
+            if now >= deadline or (start >= deadline and start - now <= RATE_LIMIT_WAIT_SECONDS):
+                raise NotionTimeBudgetError("deadline", "Notion API 요청 제한 시간을 초과했습니다.")
             if start >= deadline:
-                raise NotionUpstreamError("Notion API 요청 제한 시간을 초과했습니다.")
+                # 앞선 요청들의 429 대기가 이 요청의 제한 시간 뒤까지 공용 차례를 밀어 두었다
+                raise NotionTimeBudgetError(
+                    "rate_limited",
+                    "Notion API 요청 한도 때문에 제한 시간 안에 요청하지 못했습니다. "
+                    "잠시 뒤 다시 시도하세요.",
+                )
             _next_allowed_at = start + MIN_REQUEST_INTERVAL_SECONDS
         if start > now:
             _sleep(start - now)
+        timeout = min(deadline - start, MAX_RESPONSE_SECONDS)
         try:
-            response = send(url, timeout=min(deadline - start, 10.0), **kwargs)
+            response = send(url, timeout=timeout, **kwargs)
         except httpx.TimeoutException as exc:
-            raise NotionUpstreamError("Notion API 응답 시간이 초과되었습니다.") from exc
+            reason = "timeout" if timeout == MAX_RESPONSE_SECONDS else "deadline"
+            raise NotionTimeBudgetError(reason, "Notion API 응답 시간이 초과되었습니다.") from exc
         except httpx.HTTPError as exc:
             raise NotionUpstreamError("Notion API 연결 중 오류가 발생했습니다.") from exc
-        if response.status_code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
+        if response.status_code != 429:
             return response
         delay = _rate_limit_delay(response, attempt)
         now = time.monotonic()
         # 한도는 공용이라 이 요청이 포기하더라도 다른 요청도 Retry-After만큼 물러나게 한다.
         with _rate_lock:
             _next_allowed_at = max(_next_allowed_at, now + delay)
-        # 기다려도 제한 시간 안에 못 끝나면 헛되이 잠들지 않고 바로 실패한다.
-        if now + delay >= deadline:
-            raise NotionUpstreamError("Notion API 요청 한도를 초과했습니다.")
+        # 다시 시도해도 계속 429이거나, 기다려도 제한 시간 안에 못 끝나면 헛되이 잠들지 않고 멈춘다.
+        if attempt == MAX_RATE_LIMIT_RETRIES or now + delay >= deadline:
+            raise NotionTimeBudgetError(
+                "rate_limited", "Notion API 요청 한도를 초과했습니다. 잠시 뒤 다시 시도하세요."
+            )
+    raise AssertionError("unreachable")  # 반복은 반환하거나 예외로만 끝난다
+
+
+def notion_slot_delay() -> float:
+    """공용 제한기의 다음 차례까지 남은 초. 앞선 429의 Retry-After 대기를 포함한다."""
+    with _rate_lock:
+        return max(0.0, _next_allowed_at - time.monotonic())
+
+
+def wait_for_notion_slot() -> None:
+    """공용 제한기의 다음 차례가 올 때까지 기다린다.
+
+    수집 Job은 페이지마다 제한 시간을 새로 잰다. 앞 페이지가 받은 대기를 다음 페이지의 제한
+    시간에서 빼면 그 페이지가 요청도 못 보내고 실패하므로, 제한 시간을 재기 전에 먼저 기다린다.
+    """
+    delay = notion_slot_delay()
+    if delay > 0:
+        _sleep(delay)
 
 
 def preflight_notion_page(
@@ -140,14 +209,18 @@ def preflight_notion_page(
     page_url: str,
     deadline_seconds: float = PREFLIGHT_DEADLINE_SECONDS,
     client: httpx.Client | None = None,
+    allow_database: bool = False,
 ) -> NotionPageMeta:
-    """고정 Notion API 호스트에서 페이지 접근 권한과 수정 시각을 확인한다."""
+    """고정 Notion API 호스트에서 페이지 접근 권한과 수정 시각을 확인한다.
+
+    `allow_database=True`(사용자가 입력한 루트만)면 pages API가 `400`/`404`로 거절할 때
+    풀페이지 데이터베이스로 보고 `GET /v1/databases/{id}`를 한 번 더 부른다.
+    """
     token = notion_token.strip()
     if not token:
         raise NotionAuthError()
 
     external_id, canonical_page_id = parse_notion_page_id(page_url)
-    api_url = f"{NOTION_API_BASE}/pages/{canonical_page_id}"
 
     owns_client = client is None
     http_client = client or httpx.Client(follow_redirects=False)
@@ -155,8 +228,21 @@ def preflight_notion_page(
 
     try:
         response = _notion_request(
-            http_client, "GET", api_url, deadline=deadline, headers=_notion_headers(token)
+            http_client,
+            "GET",
+            f"{NOTION_API_BASE}/pages/{canonical_page_id}",
+            deadline=deadline,
+            headers=_notion_headers(token),
         )
+        is_database = allow_database and response.status_code in (400, 404)
+        if is_database:
+            response = _notion_request(
+                http_client,
+                "GET",
+                f"{NOTION_API_BASE}/databases/{canonical_page_id}",
+                deadline=deadline,
+                headers=_notion_headers(token),
+            )
         _handle_notion_status(response)
 
         try:
@@ -178,6 +264,7 @@ def preflight_notion_page(
             title=title,
             original_url=original_url,
             last_edited_time=last_edited if isinstance(last_edited, str) else None,
+            is_database=is_database,
         )
     finally:
         if owns_client:
@@ -192,8 +279,13 @@ def fetch_notion_blocks_recursive(
     max_depth: int = MAX_BLOCK_DEPTH,
     max_blocks: int = MAX_TOTAL_BLOCKS,
     client: httpx.Client | None = None,
+    root_is_database: bool = False,
 ) -> list[dict[str, Any]]:
-    """모든 부모 페이지네이션(has_more/next_cursor)과 has_children 재귀 순회를 수행한다."""
+    """모든 부모 페이지네이션(has_more/next_cursor)과 has_children 재귀 순회를 수행한다.
+
+    `root_is_database`면 루트가 풀페이지 DB라 블록 대신 행 목록을 합성 `child_database` 블록
+    하나로 돌려준다.
+    """
     token = notion_token.strip()
     deadline = time.monotonic() + deadline_seconds
     owns_client = client is None
@@ -220,23 +312,7 @@ def fetch_notion_blocks_recursive(
                 data = response.json()
             except ValueError as exc:
                 raise NotionUpstreamError("Notion 블록 응답을 해석할 수 없습니다.") from exc
-            for row in data.get("results", []):
-                if not row.get("id"):
-                    continue
-                rows.append(
-                    {
-                        "id": str(row["id"]),
-                        "title": _extract_page_title(row),
-                        "last_edited_time": (
-                            row.get("last_edited_time")
-                            if isinstance(row.get("last_edited_time"), str)
-                            else None
-                        ),
-                        "properties": (
-                            row.get("properties") if isinstance(row.get("properties"), dict) else {}
-                        ),
-                    }
-                )
+            rows.extend(_row_entry(row) for row in data.get("results", []) if row.get("id"))
             if not data.get("has_more") or not data.get("next_cursor"):
                 return rows
             body["start_cursor"] = data["next_cursor"]
@@ -329,10 +405,97 @@ def fetch_notion_blocks_recursive(
         return collected
 
     try:
+        if root_is_database:
+            # 풀페이지 DB에는 blocks/{id}/children이 없다. 페이지 안 DB와 같은 경로(미리보기 행
+            # 목록·속성 표 청크·본문 있는 행 개별 수집)를 타도록 합성 블록으로 감싼다.
+            # 제목은 문서 제목(# ...)과 겹치므로 비워 둔다.
+            return [
+                {
+                    "id": root_block_id,
+                    "type": "child_database",
+                    "child_database": {"title": ""},
+                    "_children": [],
+                    "_row_pages": _query_database_rows(root_block_id),
+                }
+            ]
         return _fetch_children(root_block_id, 0, frozenset({root_block_id}))
     finally:
         if owns_client:
             http_client.close()
+
+
+def read_notion_children(
+    *,
+    notion_token: str,
+    kind: str,
+    block_id: str,
+    cursor: str | None,
+    deadline: float,
+    client: httpx.Client,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]], str | None]:
+    """미리보기 한 걸음: 컨테이너 하나의 결과 한 쪽(최대 100개)만 Notion API 1회로 읽는다.
+
+    `kind`는 `blocks`(페이지·블록 본문), `synced`(동기화 원본, 없거나 막혔으면 건너뜀),
+    `database`(DB 행, 링크된 뷰·미공유 DB는 건너뜀). 돌려주는 값은 (찾은 하위 페이지
+    `[{id, title, last_edited_time}]`, 같은 페이지 안에서 더 읽을 컨테이너 `[(kind, block_id)]`,
+    이 컨테이너의 다음 cursor)이다. 표의 자식은 `table_row`뿐이라 페이지를 담을 수 없어 읽지 않는다.
+    """
+    headers = _notion_headers(notion_token.strip())
+    paging: dict[str, Any] = {"page_size": 100}
+    if cursor:
+        paging["start_cursor"] = cursor
+    if kind == "database":
+        url = f"{NOTION_API_BASE}/databases/{block_id}/query"
+        response = _notion_request(
+            client, "POST", url, deadline=deadline, headers=headers, json=paging
+        )
+        # 링크된 뷰·미공유 DB는 첫 쪽에서 거절된다. 읽던 중 거절되면 남은 행을 조용히 버리지 않는다
+        skippable: tuple[int, ...] = () if cursor else (400, 403, 404)
+    else:
+        url = f"{NOTION_API_BASE}/blocks/{block_id}/children"
+        response = _notion_request(
+            client, "GET", url, deadline=deadline, headers=headers, params=paging
+        )
+        skippable = (403, 404) if kind == "synced" else ()
+    if response.status_code in skippable:
+        return [], [], None
+    _handle_notion_status(response)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise NotionUpstreamError("Notion 블록 응답을 해석할 수 없습니다.") from exc
+
+    pages: list[dict[str, Any]] = []
+    containers: list[tuple[str, str]] = []
+    for item in data.get("results", []):
+        item_id = str(item.get("id") or "")
+        if not item_id:
+            continue
+        if kind == "database":
+            pages.append(_row_entry(item))
+            continue
+        item_type = item.get("type")
+        if item_type == "child_page":
+            edited = item.get("last_edited_time")
+            pages.append(
+                {
+                    "id": item_id,
+                    "title": str((item.get("child_page") or {}).get("title") or ""),
+                    "last_edited_time": edited if isinstance(edited, str) else None,
+                }
+            )
+        elif item_type == "child_database":
+            containers.append(("database", item_id))
+        elif item_type == "synced_block":
+            origin = ((item.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+            if origin:
+                containers.append(("synced", str(origin)))
+            elif item.get("has_children"):
+                containers.append(("blocks", item_id))
+        elif item_type != "table" and item.get("has_children"):
+            containers.append(("blocks", item_id))
+    next_cursor = data.get("next_cursor") if data.get("has_more") else None
+    return pages, containers, next_cursor if isinstance(next_cursor, str) else None
 
 
 def render_rich_text(
@@ -778,6 +941,7 @@ def build_notion_ingest_draft(
         notion_token=notion_token,
         root_block_id=page_meta.canonical_page_id,
         client=notion_client,
+        root_is_database=page_meta.is_database,
     )
     compiled = compile_notion_blocks(
         blocks,

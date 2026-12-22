@@ -144,6 +144,20 @@ def _child(page_id):
     }
 
 
+def _preview_all(client, body):
+    """미리보기를 next_cursor가 없을 때까지 이어 부르고 모든 쪽의 페이지를 합친다."""
+    pages, payload = [], dict(body)
+    for _ in range(20):
+        res = client.post("/api/sources/notion/preview/", payload, format="json")
+        assert res.status_code == 200, res.json()
+        data = res.json()
+        pages += data["pages"]
+        if not data["next_cursor"]:
+            return pages
+        payload = {**body, "cursor": data["next_cursor"]}
+    pytest.fail("미리보기가 20번 안에 끝나지 않았습니다.")
+
+
 def test_compile_notion_blocks_stops_at_page_and_database_boundaries():
     child = _child(NOTION_UUID)
     database = {"id": "db", "type": "child_database"}
@@ -921,7 +935,19 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
         res = client.post(url + "preview/", body, format="json")
     assert queries[0]["sql"].startswith("SELECT")
     assert res.status_code == 200
-    assert [p["depth"] for p in res.json()["pages"]] == [0, 1, 2]
+    # 첫 응답은 루트와 바로 아래까지만, 나머지는 서명된 next_cursor로 이어 찾는다
+    first = res.json()
+    assert [p["depth"] for p in first["pages"]] == [0, 1]
+    assert [p["parent_id"] for p in first["pages"]] == [None, NOTION_HEX_ID]
+    assert first["limit_reached"] is True and first["stop_reason"] is None
+    with django_assert_num_queries(1):
+        rest = client.post(
+            url + "preview/", {**body, "cursor": first["next_cursor"]}, format="json"
+        ).json()
+    assert [(p["depth"], p["parent_id"]) for p in rest["pages"]] == [(2, UUID(child).hex)]
+    assert rest["limit_reached"] is False and rest["next_cursor"] is None
+    # 이어 찾기는 루트를 다시 확인하지 않는다
+    assert sum("/pages/" in u for u in calls) == 1
     assert not Job.objects.exists()
     assert not SourceDocument.objects.exists()
     calls.clear()
@@ -944,7 +970,7 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
     ]
 
     SourceDocument.objects.update(archived_at=timezone.now())
-    visible = client.post(url + "preview/", body, format="json").json()["pages"]
+    visible = _preview_all(client, body)
     assert [p["page_id"] for p in visible] == [NOTION_HEX_ID, UUID(int=2).hex]
     calls.clear()
     retry = _wait_job(
@@ -957,36 +983,79 @@ def test_preview_read_only_and_select_child(monkeypatch, settings, django_assert
 
 
 @pytest.mark.django_db
-def test_preview_limits_and_timeout(monkeypatch):
+def test_preview_depth_limit_and_time_budget(monkeypatch):
+    from types import SimpleNamespace
+
     from collector import services
     from collector.exceptions import NotionUpstreamError
+    from collector.ingest.notion import NotionTimeBudgetError
 
     root = NotionPageMeta(NOTION_HEX_ID, NOTION_UUID, "루트", NOTION_URL)
     monkeypatch.setattr(services, "preflight_notion_page", lambda **kw: root)
-    calls = []
-
-    def children(root_block_id, **kw):
-        calls.append(root_block_id)
-        return [_child(str(UUID(int=len(calls))))]
-
-    monkeypatch.setattr(services, "fetch_notion_blocks_recursive", children)
     args = {"notion_token": "test", "page_url": NOTION_URL}
-    tree = services.preview_notion(**args)
-    assert [p["depth"] for p in tree["pages"]] == [0, 1, 2, 3]
-    assert len(calls) == 3
-    monkeypatch.setattr(
-        services,
-        "fetch_notion_blocks_recursive",
-        lambda **kw: [_child(str(UUID(int=i))) for i in range(1, 60)],
-    )
-    tree = services.preview_notion(**args)
-    assert len(tree["pages"]) == 60 and not tree["limit_reached"]
-    from types import SimpleNamespace
+    reads = []
 
-    clock = iter([0, 0, 61])
-    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    def one_child(*, block_id, **kw):
+        reads.append(block_id)
+        return (
+            [{"id": str(UUID(int=len(reads))), "title": "하위", "last_edited_time": None}],
+            [],
+            None,
+        )
+
+    monkeypatch.setattr(services, "read_notion_children", one_child)
+    tree, pages = services.preview_notion(**args), []
+    while True:
+        pages += tree["pages"]
+        if not tree["next_cursor"]:
+            break
+        tree = services.preview_notion(**args, cursor=tree["next_cursor"])
+    # 깊이 3 페이지는 찾기만 하고 그 아래는 읽지 않는다
+    assert [p["depth"] for p in pages] == [0, 1, 2, 3]
+    assert len(reads) == 3
+
+    # 개수 상한은 없다. 첫 응답에 루트 바로 아래 59개가 모두 실린다
+    many = [
+        {"id": str(UUID(int=i)), "title": "하위", "last_edited_time": None} for i in range(1, 60)
+    ]
+    monkeypatch.setattr(services, "read_notion_children", lambda **kw: (many, [], None))
+    assert len(services.preview_notion(**args)["pages"]) == 60
+
+    # 예산을 다 쓰면 오류 대신 찾은 목록과 이어 찾을 값을 돌려준다(루트 안 토글이 끝없이 이어짐)
+    now = [0.0]
+    monkeypatch.setattr(services, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def slow_toggles(*, block_id, **kw):
+        now[0] += 7.0
+        return [], [("blocks", f"{block_id}-t")], None
+
+    monkeypatch.setattr(services, "read_notion_children", slow_toggles)
+    tree = services.preview_notion(**args)
+    assert [p["depth"] for p in tree["pages"]] == [0]
+    assert tree["next_cursor"] and tree["stop_reason"] is None and tree["retry_after"] is None
+
+    # 한도 대기가 예산을 넘거나 응답 하나가 늦으면 이유를 알리고 멈춘다. 이어 값은 같은 자리다
+    for reason in ("rate_limited", "timeout", "deadline"):
+
+        def budget(reason=reason, **kw):
+            raise NotionTimeBudgetError(reason, "Notion API 요청 제한 시간을 초과했습니다.")
+
+        monkeypatch.setattr(services, "read_notion_children", budget)
+        again = services.preview_notion(**args, cursor=tree["next_cursor"])
+        assert again["pages"] == []
+        assert services._load_preview_frontier(
+            again["next_cursor"], NOTION_HEX_ID
+        ) == services._load_preview_frontier(tree["next_cursor"], NOTION_HEX_ID)
+        assert again["stop_reason"] == (None if reason == "deadline" else reason)
+        assert (again["retry_after"] or 0) >= (1 if reason == "rate_limited" else 0)
+
+    # 그 밖의 Notion 오류(5xx·연결)는 부분 성공으로 바꾸지 않는다
+    def upstream(**kw):
+        raise NotionUpstreamError()
+
+    monkeypatch.setattr(services, "read_notion_children", upstream)
     with pytest.raises(NotionUpstreamError):
-        services.preview_notion(**args)
+        services.preview_notion(**args, cursor=tree["next_cursor"])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1089,10 +1158,10 @@ def test_preview_and_select_collect_includes_database_rows_and_nested_children(
         res = client.post(url + "preview/", body, format="json")
     assert queries[0]["sql"].startswith("SELECT")
     assert res.status_code == 200
+    assert res.json()["limit_reached"] is True
+    pages = _preview_all(client, body)
     assert not Job.objects.exists()
     assert not SourceDocument.objects.exists()
-    pages = res.json()["pages"]
-    assert res.json()["limit_reached"] is False
     assert [(p["page_id"], p["title"], p["depth"], p["last_edited_time"]) for p in pages] == [
         (NOTION_HEX_ID, "Learning Logs", 0, edited[NOTION_UUID]),
         (UUID(written_row).hex, "행 본문", 1, edited[written_row]),

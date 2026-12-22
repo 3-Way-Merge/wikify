@@ -41,6 +41,8 @@ class NotionPageMeta:
     title: str
     original_url: str
     last_edited_time: str | None = None
+    # 풀페이지 데이터베이스 URL을 루트로 받은 경우 (`GET /v1/databases/{id}`로 확인)
+    is_database: bool = False
 
 
 @dataclass(frozen=True)

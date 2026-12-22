@@ -9,7 +9,7 @@ from collector.models import SourceChunk, SourceDocument, Topic
 from collector.services import create_topic
 
 
-class NotionPreviewRequestSerializer(serializers.Serializer):
+class NotionRequestSerializer(serializers.Serializer):
     notion_token = serializers.CharField(
         write_only=True,
         allow_blank=False,
@@ -18,7 +18,13 @@ class NotionPreviewRequestSerializer(serializers.Serializer):
     page_url = serializers.CharField(allow_blank=False, max_length=2048)
 
 
-class NotionCollectRequestSerializer(NotionPreviewRequestSerializer):
+class NotionPreviewRequestSerializer(NotionRequestSerializer):
+    # 직전 미리보기의 next_cursor. 서버가 서명한 값이라 내용은 서비스에서 서명으로 검증한다
+    cursor = serializers.CharField(required=False, allow_blank=False, trim_whitespace=False)
+
+
+# 미리보기 전용 cursor가 수집 요청에 섞이지 않도록 공통 부모를 따로 상속한다
+class NotionCollectRequestSerializer(NotionRequestSerializer):
     selected_page_ids = serializers.ListField(
         child=serializers.UUIDField(), required=False, min_length=1
     )
