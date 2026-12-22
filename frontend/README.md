@@ -22,7 +22,7 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 | S02 원문 목록·등록(우측 패널)·컴파일 | `/sources` | `views/SourcesView.vue`, `components/SourceAddForm.vue`, `components/SourceJobProgress.vue` |
 | S03 워크스페이스(목록·본문·출처 패널·편집) | `/wiki/:slug?` | `views/WorkspaceView.vue`, `components/LibraryNav.vue`, `WikiReader.vue`, `CitationInspector.vue`, `WikiEditor.vue` |
 | S04 모닝 브리핑(S03 본문 위) | 〃 | `components/BriefingCard.vue` |
-| S03 우측 챗봇(질문 패널) | 〃 | `components/ChatPanel.vue` |
+| S03 우측 챗봇(Chat 패널) | 〃 | `components/ChatPanel.vue` |
 | S05 제안 검수 | `/proposals` | `views/ProposalsView.vue` |
 | S06 버전 Diff·롤백 + S09 타임라인 | `/wiki/:slug/history` | `views/VersionsView.vue` |
 | S08 관심 토픽 | `/topics` | `views/TopicsView.vue` |
