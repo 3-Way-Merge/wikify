@@ -201,7 +201,6 @@ onMounted(load);
                   <span v-else-if="lastRun[topic.id]?.status === 'failed'" class="warn">
                     가져오지 못함
                   </span>
-                  <!-- 상한에 걸린 글도 possible_gap이 되지만 원인이 달라 따로 알린다 -->
                   <span v-else-if="lastRun[topic.id]?.capped" class="warn">
                     상한을 넘은 새 글 {{ lastRun[topic.id].capped }}건은 이번에 받지 않음
                   </span>
