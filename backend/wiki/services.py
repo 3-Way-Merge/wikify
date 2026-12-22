@@ -137,10 +137,11 @@ def run_dreaming() -> dict:
         for key, value in stats.items():
             summary[key] += value
     summary["sources_read"] = len(summary["source_version_ids"])
-    if first_error is not None and not summary["source_version_ids"]:
-        raise first_error
     # 원문 변경 재구성이 먼저다. 그 문서는 대기 중인 compaction 제안이 있어 누적 재구성이 건너뛴다
     _recompact_changed_citations(versions, summary)
+    # 새 원문이 모두 실패해도 위에서 지난 실행이 못 끝낸 숨김·재구성은 마친 뒤에 실패로 끝낸다
+    if first_error is not None and not summary["source_version_ids"]:
+        raise first_error
     _trigger_auto_compaction(summary)
     return summary
 

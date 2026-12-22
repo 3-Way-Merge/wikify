@@ -59,7 +59,10 @@ def main() -> None:
         # 셸의 첫 health 응답 후 시작해 Django 기동과 CPU를 다투지 않는다.
         def start_warmup(**_kwargs):
             if request_finished.disconnect(start_warmup):
+                from wiki.scheduler import run
+
                 threading.Thread(target=_warm_local_embedding, daemon=True).start()
+                threading.Thread(target=run, daemon=True).start()
 
         request_finished.connect(start_warmup, weak=False)
     execute_from_command_line(sys.argv)

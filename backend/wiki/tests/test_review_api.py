@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from rest_framework.test import APIClient
 
 from wiki.compaction import hide_page
+from wiki.jobs import INTERRUPTED_MESSAGE
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import parse_candidate
 from wiki.review.services import STALE_PROPOSAL
@@ -225,6 +226,9 @@ def test_briefing_summarizes_latest_succeeded_dreaming(api):
     after_failure = api.get("/api/briefing/latest/").json()
     assert after_failure["job_id"] == str(job.id) and after_failure["last_failed_at"]
     assert after_failure["hidden_page_count"] == 1
+
+    Job.objects.filter(input_hash="y").update(error_message=INTERRUPTED_MESSAGE)
+    assert api.get("/api/briefing/latest/").json()["last_failed_at"] is None  # 앱을 꺼서 중단됨
 
 
 def test_accepting_delete_does_not_revive_a_duplicate_marker(api):

@@ -771,8 +771,8 @@ def test_refresh_tracked_sources_updates_changed_url_and_isolates_errors(demo, m
     first = collector_services.refresh_tracked_sources(include_urls=True)
     second = collector_services.refresh_tracked_sources(include_urls=True)
 
-    assert first == {"local_updated": 0, "url_updated": 1}
-    assert second == {"local_updated": 0, "url_updated": 0}
+    assert first == {"local_updated": 0, "url_updated": 1, "notion_updated": 0}
+    assert second == {"local_updated": 0, "url_updated": 0, "notion_updated": 0}
     assert SourceVersion.objects.filter(document=ok_doc).count() == 2
 
 
@@ -1068,6 +1068,30 @@ def test_page_losing_its_only_evidence_is_hidden_once_with_history_kept(concept,
         "before_version_no": 1,
         "before_body_md": v1.body_md,
     }
+
+
+def test_hiding_left_by_an_earlier_run_happens_even_when_every_new_source_fails(
+    concept, monkeypatch
+):
+    """늘 실패하는 원문 하나가 남아 있어도 지난 실행이 못 끝낸 숨김은 다음 실행이 마친다."""
+    document, page = _orphan_setup(concept)
+    v2 = SourceVersion.objects.get(document=document, version_no=2)
+    Job.objects.create(
+        job_type="dreaming",
+        input_hash="x",
+        status="succeeded",
+        result_summary={"source_version_ids": [str(v2.pk)]},
+    )
+    _syn_source("늘실패", _paragraphs("늘실패"))
+
+    def fail(*args):
+        raise CitationVerificationFailed()
+
+    monkeypatch.setattr(mock, "dreaming_result", fail)
+
+    with pytest.raises(CitationVerificationFailed):
+        run_dreaming()
+    assert not visible_pages().filter(pk=page.pk).exists()
 
 
 def test_edit_started_before_hiding_conflicts_instead_of_overwriting(concept):
