@@ -77,7 +77,7 @@
 | `slug` | `VARCHAR(255)` | NO | - | 문서 URL·`[[내부링크]]` 키 · `UNIQUE` · 생성 후 변경 금지 |
 | `title` | `TEXT` | NO | - | 개념·토픽 제목 |
 | `current_version_no` | `INTEGER` | NO | - | 현재 활성 위키 버전 번호 (`wiki_version`과 일치) |
-| `user_edited` | `BOOLEAN` | NO | - | 기본 `false`, 직접 편집하면 `true`(문서 표시). 본문이 있는 `true` 문서는 컴파일이 덮어쓰지 않음. Dreaming 보호는 `sentences_json`의 문장별 `user_edited`로 판단 |
+| `user_edited` | `BOOLEAN` | NO | - | 기본 `false`, 직접 편집하면 `true`(문서 표시). 본문이 있는 `true` 문서는 컴파일이 덮어쓰지 않고, 숨긴 문서를 되살리면 `false`로 돌아감. Dreaming 보호는 `sentences_json`의 문장별 `user_edited`로 판단 |
 | `updated_at` | `TIMESTAMPTZ` | NO | - | 최근 갱신 시각 (UTC) |
 
 ## 7. `wiki_version` *(불변 위키 버전 이력 · UPDATE 금지 · 삭제는 사용자 요청만)*
