@@ -59,6 +59,7 @@
 | [docs/DB_SPEC.md](docs/DB_SPEC.md) | 11개 테이블 스키마(SQLite 기본 · PostgreSQL) 및 불변 제약 |
 | [docs/PLAN.md](docs/PLAN.md) | MVP 1~3(M1~M11)의 작업 범위와 결과, 비목표 |
 | [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md) | 테스트·ES 검색 평가·실시간 RAG 챗봇 검증 결과 |
+| [docs/DESKTOP_VERIFICATION.md](docs/DESKTOP_VERIFICATION.md) | 설치한 데스크톱 앱의 24개 항목 시험 방법·결과·캡처, 다른 OS에서 되풀이하는 프롬프트 |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | 브랜치·커밋 규칙, 코드 스타일, API 응답/에러 형식 |
 | [docs/adr/](docs/adr/) | 검색 설계(0001), 로컬 실행(0004), Dreaming·Compaction 분리(0005), SQLite 단독 실행(0006) |
 | [GLOSSARY.md](GLOSSARY.md) | 도메인 용어 정의 |
