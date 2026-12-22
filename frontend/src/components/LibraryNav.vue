@@ -1,6 +1,6 @@
 <script setup>
 // S03 사이드바: 문서 검색·목록(승인 대기 건수)·현재 문서 목차
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Search, X } from "lucide-vue-next";
 
@@ -41,34 +41,14 @@ function scrollTo(id) {
   el?.focus({ preventScroll: true });
 }
 
-// "/"로 검색창에 들어간다. 입력 중(에디터·한글 조합 포함)에는 가로채지 않는다
-function onKeydown(e) {
-  if (
-    e.defaultPrevented ||
-    e.repeat ||
-    e.keyCode === 229 ||
-    document.querySelector("dialog[open]") ||
-    e.key !== "/" ||
-    e.isComposing ||
-    e.metaKey ||
-    e.ctrlKey ||
-    e.altKey
-  )
-    return;
-  if (e.target.closest?.("input, textarea, select, [contenteditable], .cm-editor")) return;
-  e.preventDefault();
-  input.value?.focus();
-}
 const route = useRoute(),
   router = useRouter();
 onMounted(() => {
-  document.addEventListener("keydown", onKeydown);
   if (route.query.search === "1") {
     input.value?.focus();
     router.replace({ path: route.path, query: {} });
   }
 });
-onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>

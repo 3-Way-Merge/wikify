@@ -83,6 +83,11 @@ onBeforeUnmount(() => {
   window.removeEventListener("wikify:review-orphans", checkOrphans);
 });
 
+// "/"는 위키 화면에서만 검색창으로 간다. 한글 조합 중에는 가로채지 않는다
+const isSlash = (e) =>
+  e.key === "/" &&
+  !(e.repeat || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey);
+
 async function shortcut(e) {
   if (
     e.defaultPrevented ||
@@ -91,16 +96,16 @@ async function shortcut(e) {
   )
     return;
   const key = chord(e);
-  if (!key) return;
-  if (key === shortcuts.search) {
+  const search = document.querySelector(".library input");
+  if (key === shortcuts.search || (search && isSlash(e))) {
     e.preventDefault();
-    if (!document.querySelector(".library input")) {
+    if (!search) {
       await router.push({ name: "wiki", query: { search: "1" } });
       return;
     }
     sideOpen.value = true;
     await nextTick();
-    document.querySelector(".library input")?.focus();
+    search.focus();
   } else if (key === shortcuts.settings && isDesktop) {
     e.preventDefault();
     settingsDialog.value.open();
@@ -124,7 +129,7 @@ function logout() {
 <template>
   <div class="shell" :class="{ folded, 'side-closed': !sideOpen, 'panel-open': panelOpen }">
     <aside class="sidebar">
-      <div class="sidebar-body">
+      <div class="sidebar-body" @click="$event.target.closest('.nav-row') && (drawerOpen = false)">
         <header class="side-head">
           <span class="wordmark">Wikify</span>
           <button type="button" class="btn btn-icon" aria-label="사이드바 닫기" @click="toggleSide">
