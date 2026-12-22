@@ -14,6 +14,8 @@ const dialog = ref(null);
 const orphans = ref([]);
 const busy = ref(false);
 const error = ref("");
+// 완전 삭제에서 빠진 문서만 남은 상태. 여기서 [숨김 유지]를 누르면 돌아온 복원 제안이 닫히므로 감춘다
+const skipped = ref(false);
 
 const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 // 삭제 전 본문 → 빈 문서. diff2html은 줄 내용을 이스케이프하고 파일 이름도 고정 문구만 넘긴다
@@ -40,6 +42,7 @@ async function refresh() {
     return;
   }
   error.value = "";
+  skipped.value = false;
   if (orphans.value.length) dialog.value.showModal();
 }
 
@@ -53,7 +56,8 @@ async function decide(action) {
     });
     // 창을 연 뒤 근거가 돌아온 문서는 서버가 지우지 않는다. 지운 줄 알고 닫지 않게 남겨서 알린다
     orphans.value = orphans.value.filter((o) => !done.includes(o.wiki_page_id));
-    if (action === "purge" && orphans.value.length)
+    skipped.value = action === "purge" && orphans.value.length > 0;
+    if (skipped.value)
       error.value =
         "남은 문서는 이 창을 연 뒤 원문 근거가 돌아왔거나 상태가 바뀌어 지우지 않았습니다. 제안 검수에서 복원 제안을 확인하세요.";
     else dialog.value.close();
@@ -107,12 +111,14 @@ defineExpose({ refresh });
       <button type="button" class="btn" :disabled="busy" @click="dialog.close()">
         다음에 다시 묻기
       </button>
-      <button type="button" class="btn" :disabled="busy" @click="decide('keep_hidden')">
-        숨김 유지
-      </button>
-      <button type="button" class="btn btn-danger" :disabled="busy" @click="decide('purge')">
-        {{ busy ? "처리 중…" : "완전 삭제" }}
-      </button>
+      <template v-if="!skipped">
+        <button type="button" class="btn" :disabled="busy" @click="decide('keep_hidden')">
+          숨김 유지
+        </button>
+        <button type="button" class="btn btn-danger" :disabled="busy" @click="decide('purge')">
+          {{ busy ? "처리 중…" : "완전 삭제" }}
+        </button>
+      </template>
     </div>
   </dialog>
 </template>
