@@ -47,11 +47,16 @@ async function decide(action) {
   busy.value = true;
   error.value = "";
   try {
-    await api("/wiki/orphans/decision/", {
+    const { wiki_page_ids: done } = await api("/wiki/orphans/decision/", {
       method: "POST",
       body: { wiki_page_ids: orphans.value.map((o) => o.wiki_page_id), action },
     });
-    dialog.value.close();
+    // 창을 연 뒤 근거가 돌아온 문서는 서버가 지우지 않는다. 지운 줄 알고 닫지 않게 남겨서 알린다
+    orphans.value = orphans.value.filter((o) => !done.includes(o.wiki_page_id));
+    if (action === "purge" && orphans.value.length)
+      error.value =
+        "남은 문서는 이 창을 연 뒤 원문 근거가 돌아왔거나 상태가 바뀌어 지우지 않았습니다. 제안 검수에서 복원 제안을 확인하세요.";
+    else dialog.value.close();
     pages.load().catch(() => {});
   } catch (e) {
     // 409 JOB_IN_PROGRESS: 위키 작업이 끝난 뒤 다시 누르면 된다. 대화상자는 열어 둔다
