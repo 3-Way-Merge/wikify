@@ -15,6 +15,7 @@ const CHANNEL_LABEL = Object.fromEntries(CHANNELS);
 
 const topics = ref([]);
 const listState = ref("loading"); // loading | ok | error
+const listError = ref("");
 const saving = ref(false);
 const formError = ref("");
 const confirmId = ref("");
@@ -40,8 +41,9 @@ async function load() {
     // shortcut: 첫 페이지(50건)만 보인다. 토픽이 50건을 넘으면 next를 따라간다
     topics.value = (await api("/topics/")).results;
     listState.value = "ok";
-  } catch {
+  } catch (e) {
     listState.value = "error";
+    listError.value = errorText(e);
   }
 }
 
@@ -187,7 +189,7 @@ onMounted(() => {
             </ul>
           </template>
           <p v-else-if="listState === 'error'" class="save-error" role="alert">
-            토픽 목록을 불러오지 못했습니다.
+            토픽 목록을 불러오지 못했습니다. {{ listError }}
             <button type="button" class="link" @click="load">다시 시도</button>
           </p>
           <p v-else-if="!topics.length" class="empty">등록한 관심 토픽이 없습니다.</p>
