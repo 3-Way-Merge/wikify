@@ -11,11 +11,13 @@ const props = defineProps({
 
 const STEP = { queued: 0, running: 1, succeeded: 2, failed: 2 };
 const steps = computed(() => ["대기", "처리 중", props.status === "failed" ? "실패" : "완료"]);
+// 데스크톱은 창을 닫으면 엔진이 꺼져 작업도 멈춘다
+const RUNNING = isDesktop
+  ? "처리 중… 끝날 때까지 앱을 닫지 마세요."
+  : "처리 중… 창을 닫아도 작업은 계속됩니다.";
 // 설정 창이 없는 온보딩에서도 실패 원인을 볼 수 있게 로그 패널을 이 자리에서 펼친다.
 const logsShown = ref(false);
-const hint = computed(
-  () => ({ queued: "대기 중…", running: "처리 중… 창을 닫아도 작업은 계속됩니다." })[props.status]
-);
+const hint = computed(() => ({ queued: "대기 중…", running: RUNNING })[props.status]);
 </script>
 
 <template>

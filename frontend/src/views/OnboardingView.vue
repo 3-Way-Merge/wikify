@@ -58,6 +58,14 @@ function onCollected(rows, result = null) {
   summary.value = result;
 }
 
+// 정리 단계를 남기고 나가도 원문 화면에서 이어 할 수 있게 가져온 결과를 넘긴다
+function toSources() {
+  const imported = summary.value?.collection_job_id
+    ? JSON.parse(JSON.stringify({ rows: collected.value, summary: summary.value }))
+    : null;
+  finish({ name: "sources", state: { picked: collected.value.map((r) => r.id), imported } });
+}
+
 function finish(to) {
   localStorage.setItem(ONBOARDED_KEY, "1");
   router.replace(to);
@@ -107,9 +115,9 @@ function finish(to) {
         </p>
         <button
           type="button"
-          class="btn btn-primary"
+          :class="['btn', summary?.collection_job_id ? 'btn-outline' : 'btn-primary']"
           :disabled="working"
-          @click="finish({ name: 'sources', state: { picked: collected.map((r) => r.id) } })"
+          @click="toSources"
         >
           원문 화면으로
         </button>

@@ -26,6 +26,7 @@ const TYPE_LABEL = {
 
 const sources = ref([]);
 const listState = ref("loading"); // loading | ok | error
+const listError = ref("");
 // 이 화면에서 수집한 원문. 목록 API가 실패해도 컴파일할 수 있게 따로 둔다
 const sessionRows = ref([]);
 const selected = ref([]);
@@ -73,14 +74,18 @@ const rows = computed(() => {
   const listed = new Set(sources.value.map((s) => s.id));
   return [...sessionRows.value.filter((r) => !listed.has(r.id)), ...sources.value];
 });
+const topicPicked = computed(() =>
+  rows.value.some((r) => r.source_type === "topic_auto" && selected.value.includes(r.id))
+);
 const schema = computed(() => schemas.value?.find((s) => s.id === schemaId.value));
 
 async function loadSources() {
   try {
     sources.value = await apiAll("/sources/");
     listState.value = "ok";
-  } catch {
+  } catch (e) {
     listState.value = "error";
+    listError.value = errorText(e);
   }
 }
 
@@ -164,11 +169,24 @@ async function compile() {
     const firstId = done.result_summary.wiki_page_ids[0];
     const page = pages.pages.find((p) => p.id === firstId) ?? pages.pages[0];
     const failed = done.result_summary.failed_pages;
-    if (page && !failed.length) return router.push(`/wiki/${page.slug}`);
+    const { pages_created: created, pages_updated: updated } = done.result_summary;
+    // 처음 만든 때만 곧바로 연다. 다시 만들었으면 무엇이 바뀌었는지 먼저 알린다
+    if (page && !failed.length && created && !updated) return router.push(`/wiki/${page.slug}`);
     openPath.value = page ? `/wiki/${page.slug}` : "";
-    compileNote.value = failed.length
-      ? `${failed.length}개 문서는 반영하지 않았습니다: ${failed.map((f) => `${f.slug}(${f.error_code})`).join(", ")}. 나머지 문서는 위키에 저장됐습니다.`
-      : "바뀐 문서가 없습니다.";
+    const edited = failed.filter((f) => f.error_code === "USER_EDITED");
+    const rejected = failed.filter((f) => f.error_code !== "USER_EDITED");
+    const notes = [];
+    if (edited.length)
+      notes.push(
+        `직접 편집한 문서 ${edited.length}개는 덮어쓰지 않았습니다: ${edited.map((f) => pages.bySlug[f.slug]?.title ?? f.slug).join(", ")}. 바뀐 원문은 위키 화면의 [Dreaming 실행]으로 제안을 받으세요.`
+      );
+    if (rejected.length)
+      notes.push(
+        `${rejected.length}개 문서는 반영하지 않았습니다: ${rejected.map((f) => `${f.slug}(${f.error_code})`).join(", ")}.`
+      );
+    if (created + updated)
+      notes.push(`새 문서 ${created}개, 바뀐 문서 ${updated}개를 위키에 저장했습니다.`);
+    compileNote.value = notes.join(" ") || "바뀐 문서가 없습니다.";
   } catch (e) {
     compileError.value = errorText(e);
   } finally {
@@ -221,7 +239,7 @@ async function removeSelected() {
   sources.value = sources.value.filter((r) => !gone.includes(r.id));
   if (!gone.length) return;
   const notes = [`${gone.length}건을 삭제했습니다.`];
-  if (archived) notes.push(`${archived}건은 위키가 인용한 원문이라 숨겼습니다.`);
+  if (archived) notes.push(`그중 ${archived}건은 위키가 인용했거나 토픽이 모은 글이라 숨겼습니다.`);
   if (orphans)
     notes.push(
       mode === "purge"
@@ -245,6 +263,8 @@ onMounted(async () => {
   const picked = (history.state?.picked ?? []).filter(
     (id) => listState.value !== "ok" || listed.has(id)
   );
+  const kept = history.state?.imported;
+  if (kept?.rows.every((r) => listed.has(r.id))) imported.value = kept;
   if (picked.length) {
     selected.value = [...picked];
     fresh.value = [...picked];
@@ -285,7 +305,7 @@ onMounted(async () => {
         <p v-if="listState === 'loading'" class="doc-meta skeleton" aria-hidden="true">
           <i style="width: 32px"></i>
         </p>
-        <p v-else class="doc-meta">{{ rows.length }}건</p>
+        <p v-else-if="listState === 'ok'" class="doc-meta">{{ rows.length }}건</p>
         <template v-if="listState === 'loading'">
           <p class="sr-only" role="status">원문 목록을 불러오는 중입니다.</p>
           <div class="table-wrap skeleton" aria-hidden="true">
@@ -298,8 +318,8 @@ onMounted(async () => {
             </div>
           </div>
         </template>
-        <p v-else-if="listState === 'error'" class="save-error">
-          원문 목록을 불러오지 못했습니다.
+        <p v-else-if="listState === 'error'" class="save-error" role="alert">
+          원문 목록을 불러오지 못했습니다. {{ listError }}
           <template v-if="sessionRows.length">아래는 이 화면에서 등록한 원문입니다.</template>
         </p>
         <p v-else-if="!rows.length" class="empty">
@@ -366,6 +386,14 @@ onMounted(async () => {
         <p v-if="confirming" class="notice">
           위키가 인용한 원문은 숨기고, 다른 원문도 인용하는 문서는 남은 원문으로 재구성 제안을
           만듭니다. 제안을 수락해야 위키와 검색에 반영됩니다. 인용되지 않은 원문은 바로 지워집니다.
+          <template v-if="topicPicked">
+            토픽이 모은 글은
+            {{
+              orphanMode === "purge"
+                ? "지우면 다음 수집 때 다시 들어올 수 있습니다."
+                : "다시 들어오지 않게 숨깁니다."
+            }}
+          </template>
           숨긴 원문은 다시 수집할 수 없고, 나중에 완전 삭제로 바꿀 수도 없습니다.
           <br />
           이 원문만 인용한 문서는
@@ -447,7 +475,7 @@ onMounted(async () => {
           </button>
           <button
             type="button"
-            class="btn btn-primary"
+            :class="['btn', imported ? 'btn-outline' : 'btn-primary']"
             :disabled="!selected.length || !schemaId || compiling || removing"
             @click="compile"
           >
