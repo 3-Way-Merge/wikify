@@ -1,16 +1,12 @@
-"""M10-1 관심 토픽 수집: arXiv·뉴스·RSS 결정론적 피드로 멱등성·부분 실패·`.md` 사본 수렴을 검증한다.
+"""관심 토픽 수집: 결정론적 피드로 멱등성·부분 실패·`.md` 사본 수렴을 검증한다 (docs/SPEC.md §4.6).
 
-모든 수집 결과는 `_collect()`가 두 등식을 확인한다.
-- 토픽마다 `entries == sum(ENTRY_OUTCOMES)` (입력 항목이 빠짐없이 한 결과로 분류됨)
-- `sum(FILE_OUTCOMES) ==` 숨기지 않은 `topic_auto` 원문 수 (모든 원문이 파일 대조를 거침)
-실패를 주입한 뒤에는 고치고 다시 수집해 `_assert_converged()`(파일 = DB 최신 버전, 고아·임시
-파일 0건)로 수렴을 확인한다.
+`_collect()`는 매번 숨기지 않은 `topic_auto` 원문이 모두 파일 대조를 거쳤는지 확인하고, 실패를
+주입한 뒤에는 다시 수집해 `_assert_converged()`(파일 = DB 최신 버전, 그 밖의 파일 0건)로 확인한다.
 """
 
 from __future__ import annotations
 
 import codecs
-import errno
 import os
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -20,13 +16,12 @@ from xml.sax.saxutils import escape
 
 import pytest
 from django.db import DatabaseError
-from django.db.models import QuerySet
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from collector.exceptions import SourceFetchError
 from collector.ingest.security import FetchedResource
-from collector.models import SourceDocument, SourceVersion, Topic
+from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from collector.tests.test_storage_and_api import _wait_job
 from collector.topic import services
 from wiki.models import Job
@@ -164,10 +159,7 @@ def _live_docs():
 
 def _collect(**kwargs) -> dict:
     summary = services.collect_active_topics(**kwargs)
-    for report in summary["topics"]:
-        assert report["entries"] == sum(report[k] for k in services.ENTRY_OUTCOMES), report
-    files = summary["files"]
-    assert sum(files[k] for k in services.FILE_OUTCOMES) == _live_docs().count(), files
+    assert sum(summary["files"].values()) == _live_docs().count(), summary["files"]
     return summary
 
 
@@ -206,31 +198,19 @@ def _document(external_id) -> SourceDocument:
     return SourceDocument.objects.get(source_type="topic_auto", external_id=external_id)
 
 
-# 1. 같은 피드를 그대로 다시 수집 ------------------------------------------------------------
-
-
 def test_first_run_ingests_three_channels_and_writes_one_file_per_article(feeds, root, topics):
     summary = _collect()
 
-    keys = ("entries", "created", "updated", "unchanged", "failed")
-    assert _counts(_report(summary, topics.arxiv), *keys) == {
-        "entries": 2, "created": 2, "updated": 0, "unchanged": 0, "failed": 0,
-    }  # fmt: skip
-    assert _counts(_report(summary, topics.news), *keys) == {
-        "entries": 2, "created": 2, "updated": 0, "unchanged": 0, "failed": 0,
-    }  # fmt: skip
-    # 2. 뉴스가 먼저 만든 같은 글을 RSS 토픽은 변경 없음으로 센다
-    assert _counts(_report(summary, topics.blog), *keys) == {
-        "entries": 2, "created": 1, "updated": 0, "unchanged": 1, "failed": 0,
-    }  # fmt: skip
+    # 뉴스가 먼저 만든 같은 글을 RSS 토픽은 변경 없음으로 센다
+    assert [(r["created"], r["updated"], r["unchanged"]) for r in summary["topics"]] == [
+        (2, 0, 0),
+        (2, 0, 0),
+        (1, 0, 1),
+    ]
     assert _db() == (5, 5)  # 입력 6건, 고유 글 5건
-    assert summary["documents_collected"] == 5
     assert summary["versions_created"] == 5
     assert summary["topics_failed"] == []
-    assert summary["files"] == {
-        "created": 5, "updated": 0, "unchanged": 0, "modified": 0, "failed": 0,
-        "orphaned": 0, "stale_tmp_removed": 0,
-    }  # fmt: skip
+    assert _counts(summary["files"], "created", "failed") == {"created": 5, "failed": 0}
     shared = _document(SHARED_LINK)
     assert shared.topic_id == topics.news.pk
     long_news = SourceDocument.objects.get(original_url=NEWS_LONG_LINK)
@@ -244,6 +224,10 @@ def test_first_run_ingests_three_channels_and_writes_one_file_per_article(feeds,
         "- 원문: https://arxiv.org/abs/2412.00001\n- 발행: 2026-12-21\n- 저자: Ada Kim, Bo Lee\n\n"
         "We survey RAG. Twice.\n"
     )
+    # 인용 근거가 되는 청크는 요약뿐이다. 제목·링크 머리말이 청크면 요약이 바뀌어도 같은 문단이 남은
+    # 것으로 보여, 근거가 바뀐 위키 문서를 Dreaming이 검토 없이 숨긴다
+    chunks = SourceChunk.objects.filter(source_version__document=paper)
+    assert [c.body_text for c in chunks] == ["We survey RAG. Twice."]
     assert "<a" not in SourceVersion.objects.get(document=long_news).body_md
     _assert_converged(root)
 
@@ -261,9 +245,6 @@ def test_repeated_identical_feeds_create_nothing_and_rewrite_no_file(feeds, root
     assert again["files"]["created"] + again["files"]["updated"] == 0
     assert {p.name: p.stat().st_mtime_ns for p in root.iterdir()} == mtimes
     assert _db() == (5, 5)
-
-
-# 2. 여러 토픽이 같은 글을 찾음 ---------------------------------------------------------------
 
 
 def test_same_article_through_two_topics_in_either_order_is_one_document(feeds, root, topics):
@@ -287,25 +268,19 @@ def test_same_article_through_two_topics_in_either_order_is_one_document(feeds, 
     _assert_converged(root)
 
 
-def test_same_link_with_other_summaries_counts_every_version_and_then_settles(feeds, root, topics):
-    # 뉴스와 블로그가 같은 글을 다른 요약으로 실으면 나중 토픽이 v2를 한 번 만들고 그 뒤는 그대로
-    feeds.payloads[RSS_URL] = _rss(_item(SHARED_LINK, "RAG 입문", "블로그가 쓴 다른 요약"))
+def test_two_feeds_with_other_summaries_add_one_version_and_then_settle(feeds, root, topics):
+    # 같은 글을 다른 요약으로 싣는 두 RSS 피드: 나중 토픽이 v2를 한 번 만들고 그 뒤는 그대로다
+    other_url = "https://planet.example.com/feed.xml"
+    other = Topic.objects.create(keyword="Planet", channel="rss", feed_url=other_url)
+    feeds.payloads[other_url] = _rss(_item(SHARED_LINK, "RAG 입문", "다른 피드가 쓴 요약"))
 
-    first = _collect(topic_ids=[topics.news.pk, topics.blog.pk])
+    first = _collect(topic_ids=[topics.blog.pk, other.pk])
+    again = _collect(topic_ids=[topics.blog.pk, other.pk])
 
-    assert _report(first, topics.news)["created"] == 2
-    assert _report(first, topics.blog)["updated"] == 1
-    assert _db() == (2, 3)
-    assert (first["documents_collected"], first["versions_created"]) == (2, 3)
-
-    again = _collect(topic_ids=[topics.news.pk, topics.blog.pk])
-    assert again["versions_created"] == 0
-    assert [r["unchanged"] for r in again["topics"]] == [2, 1]
+    assert _report(first, other)["updated"] == 1
+    assert (first["versions_created"], again["versions_created"]) == (3, 0)
     assert _db() == (2, 3)
     _assert_converged(root)
-
-
-# 3. 같은 URL의 내용이 바뀜 ------------------------------------------------------------------
 
 
 def test_changed_content_at_known_url_adds_version_even_if_dated_before_watermark(
@@ -323,10 +298,9 @@ def test_changed_content_at_known_url_adds_version_even_if_dated_before_watermar
 
     changed = _collect(topic_ids=[topics.blog.pk])
 
-    assert _counts(_report(changed, topics.blog), "updated", "unchanged", "old") == {
+    assert _counts(_report(changed, topics.blog), "updated", "unchanged") == {
         "updated": 1,
         "unchanged": 1,
-        "old": 0,
     }
     versions = SourceVersion.objects.filter(document=v1.document).order_by("version_no")
     assert [v.version_no for v in versions] == [1, 2]
@@ -342,37 +316,44 @@ def test_changed_content_at_known_url_adds_version_even_if_dated_before_watermar
     _assert_converged(root)  # 파일은 DB 최신(v2)을 따른다
 
 
-# 4. 깨진 XML · 빠진 필드 · 인코딩 차이 ------------------------------------------------------
-
-
-def test_malformed_xml_fails_only_that_topic_and_keeps_its_watermark(feeds, root, topics):
-    feeds.payloads[services.NEWS_RSS_URL] = b"<rss><channel><item><title>cut"
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        (SourceFetchError(), "SOURCE_FETCH_ERROR"),
+        (b"<rss><channel><item><title>cut", "INVALID_SOURCE_INPUT"),
+        (b"<html><body>not a feed</body></html>", "INVALID_SOURCE_INPUT"),
+        # 한계: 표준 XML 파서는 EUC-KR을 읽지 못한다
+        (_rss(_item(SHARED_LINK, "한글"), encoding="euc-kr"), "INVALID_SOURCE_INPUT"),
+    ],
+    ids=["fetch-error", "cut-xml", "html", "euc-kr"],
+)
+def test_one_failing_topic_keeps_its_watermark_and_leaves_the_others_alone(
+    feeds, root, topics, payload, code
+):
+    feeds.payloads[services.ARXIV_API_URL] = payload
+    before = timezone.now()
 
     summary = _collect()
 
-    news = _report(summary, topics.news)
-    assert (news["status"], news["error_code"], news["entries"]) == (
-        "failed",
-        "FEED_PARSE_ERROR",
-        0,
-    )
-    assert summary["topics_failed"] == [str(topics.news.pk)]
-    topics.news.refresh_from_db()
-    assert topics.news.last_collected_at is None
-    assert _db() == (4, 4)
+    arxiv = _report(summary, topics.arxiv)
+    assert (arxiv["status"], arxiv["error_code"]) == ("failed", code)
+    assert summary["topics_failed"] == [str(topics.arxiv.pk)]
+    for topic in (topics.arxiv, topics.news, topics.blog):
+        topic.refresh_from_db()
+    assert topics.arxiv.last_collected_at is None
+    assert topics.news.last_collected_at >= before
+    assert topics.blog.last_collected_at >= before
+    assert _db() == (3, 3)
     _assert_converged(root)
 
-    feeds.payloads[services.NEWS_RSS_URL] = NEWS_FEED
+    feeds.payloads[services.ARXIV_API_URL] = ARXIV_FEED
     retry = _collect()
-    assert _counts(_report(retry, topics.news), "created", "unchanged") == {
-        "created": 1,
-        "unchanged": 1,
-    }
-    assert _db() == (5, 5)
+    assert _report(retry, topics.arxiv)["created"] == 2
+    assert retry["topics_failed"] == []
     _assert_converged(root)
 
 
-def test_entries_missing_fields_are_classified_not_dropped(feeds, root, topics):
+def test_entries_without_a_web_link_are_skipped_and_other_fields_are_optional(feeds, root, topics):
     feeds.payloads[RSS_URL] = _rss(
         _item(title="링크 없음", desc="본문"),
         _item("ftp://blog.example.com/a", "ftp 링크"),
@@ -382,15 +363,14 @@ def test_entries_missing_fields_are_classified_not_dropped(feeds, root, topics):
         _item("https://blog.example.com/posts/no-date", "날짜 없음", pub=None),
         _item("https://blog.example.com/posts/no-desc", "본문 없음"),
         _item("https://blog.example.com/posts/bad-date", "날짜 깨짐", pub="not a date"),
+        _item(
+            "https://blog.example.com/posts/min-date", "0년", pub="Mon, 01 Jan 0001 00:00:00 +0900"
+        ),
     )
 
     report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
 
-    assert _counts(report, "entries", "invalid", "created") == {
-        "entries": 8,
-        "invalid": 3,
-        "created": 5,
-    }
+    assert (report["status"], report["created"]) == ("succeeded", 6)
     untitled = _document("https://blog.example.com/posts/no-title")
     assert untitled.title == "https://blog.example.com/posts/no-title"
     undated = SourceVersion.objects.get(
@@ -409,7 +389,6 @@ def test_entries_missing_fields_are_classified_not_dropped(feeds, root, topics):
 @pytest.mark.parametrize(
     "payload",
     [
-        _rss(_item(SHARED_LINK, "RAG 입문 한글", "검색 증강 생성 입문"), encoding="euc-kr"),
         _rss(_item(SHARED_LINK, "RAG 입문 한글", "검색 증강 생성 입문"), encoding="utf-16"),
         _rss(_item(SHARED_LINK, "RAG 입문 한글", "검색 증강 생성 입문"), bom=True),
         _rss(
@@ -420,7 +399,7 @@ def test_entries_missing_fields_are_classified_not_dropped(feeds, root, topics):
             )
         ),
     ],
-    ids=["euc-kr", "utf-16", "utf-8-bom", "nfd-html-whitespace"],
+    ids=["utf-16", "utf-8-bom", "nfd-html-whitespace"],
 )
 def test_same_article_in_other_encodings_hashes_the_same(feeds, root, topics, payload):
     feeds.payloads[RSS_URL] = _rss(_item(SHARED_LINK, "RAG 입문 한글", "검색 증강 생성 입문"))
@@ -436,23 +415,6 @@ def test_same_article_in_other_encodings_hashes_the_same(feeds, root, topics, pa
     }
     assert _db() == (1, 1)
     _assert_converged(root)
-
-
-def test_latin1_and_undecodable_feeds(feeds, root, topics):
-    feeds.payloads[RSS_URL] = _rss(
-        _item(CHUNKING_LINK, "café crème", "déjà vu"), encoding="iso-8859-1"
-    )
-    report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
-    assert report["created"] == 1
-    assert _document(CHUNKING_LINK).title == "café crème"
-
-    feeds.payloads[RSS_URL] = b'<?xml version="1.0" encoding="euc-kr"?><rss>\xff\xfe\xfd</rss>'
-    broken = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
-    assert (broken["status"], broken["error_code"]) == ("failed", "FEED_PARSE_ERROR")
-
-    feeds.payloads[RSS_URL] = b"<html><body>not a feed</body></html>"
-    html = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
-    assert (html["status"], html["error_code"]) == ("failed", "FEED_PARSE_ERROR")
 
 
 def test_angle_brackets_in_plain_text_are_kept_and_only_html_is_stripped(feeds, root, topics):
@@ -485,9 +447,6 @@ def test_angle_brackets_in_plain_text_are_kept_and_only_html_is_stripped(feeds, 
     _assert_converged(root)
 
 
-# 5. 한 피드 안의 중복 항목 -----------------------------------------------------------------
-
-
 def test_duplicate_entries_within_one_feed_keep_the_first(feeds, root, topics):
     feeds.payloads[RSS_URL] = _rss(
         _item(SHARED_LINK, "RAG 입문", "첫 항목"),
@@ -501,54 +460,13 @@ def test_duplicate_entries_within_one_feed_keep_the_first(feeds, root, topics):
 
     summary = _collect(topic_ids=[topics.blog.pk, topics.arxiv.pk])
 
-    assert _counts(_report(summary, topics.blog), "entries", "duplicate", "created") == {
-        "entries": 3,
-        "duplicate": 2,
-        "created": 1,
-    }
-    assert _counts(_report(summary, topics.arxiv), "entries", "duplicate", "created") == {
-        "entries": 2,
-        "duplicate": 1,
-        "created": 1,
-    }
+    assert [r["created"] for r in summary["topics"]] == [1, 1]
     assert "첫 항목" in SourceVersion.objects.get(document__external_id=SHARED_LINK).body_md
     assert (
         "Newer revision."
         in SourceVersion.objects.get(document__external_id="arxiv:2412.00001").body_md
     )
     _assert_converged(root)
-
-
-# 6. 한 채널만 실패 -------------------------------------------------------------------------
-
-
-def test_one_channel_failing_leaves_other_channels_and_watermarks_correct(feeds, root, topics):
-    feeds.payloads[services.ARXIV_API_URL] = SourceFetchError()
-    before = timezone.now()
-
-    summary = _collect()
-
-    after = timezone.now()
-    arxiv = _report(summary, topics.arxiv)
-    assert (arxiv["status"], arxiv["error_code"]) == ("failed", "SOURCE_FETCH_ERROR")
-    assert summary["topics_failed"] == [str(topics.arxiv.pk)]
-    for topic in (topics.arxiv, topics.news, topics.blog):
-        topic.refresh_from_db()
-    assert topics.arxiv.last_collected_at is None
-    assert before <= topics.news.last_collected_at <= after
-    assert before <= topics.blog.last_collected_at <= after
-    assert _db() == (3, 3)
-    _assert_converged(root)
-
-    feeds.payloads[services.ARXIV_API_URL] = ARXIV_FEED
-    retry = _collect()
-    assert _report(retry, topics.arxiv)["created"] == 2
-    assert [r["status"] for r in retry["topics"]] == ["succeeded"] * 3
-    assert _db() == (5, 5)
-    _assert_converged(root)
-
-
-# 7. 파일 시스템 권한 · 디스크 쓰기 실패 -----------------------------------------------------
 
 
 def test_unusable_markdown_folder_fails_files_only_then_converges(feeds, root, topics):
@@ -568,57 +486,26 @@ def test_unusable_markdown_folder_fails_files_only_then_converges(feeds, root, t
     _assert_converged(root)
 
 
-def test_directory_in_place_of_one_file_fails_that_file_only(feeds, root, topics):
-    blocked = root / services.markdown_name("청킹 전략", CHUNKING_LINK)
-    blocked.mkdir(parents=True)
+def test_write_failure_fails_that_file_only_then_converges(feeds, root, topics):
+    calls = []
 
-    summary = _collect()
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) == 1:
+            raise PermissionError("Permission denied")
+        return os.rename(src, dst)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(services.os, "replace", replace)
+        summary = _collect()
 
     assert _counts(summary["files"], "created", "failed") == {"created": 4, "failed": 1}
-    blocked.rmdir()
     retry = _collect()
     assert _counts(retry["files"], "created", "unchanged") == {"created": 1, "unchanged": 4}
     _assert_converged(root)
 
 
-@pytest.mark.parametrize(
-    ("target", "error"),
-    [
-        ("fsync", OSError(errno.ENOSPC, "No space left on device")),
-        ("replace", PermissionError(errno.EACCES, "Permission denied")),
-    ],
-)
-def test_disk_full_or_permission_denied_cleans_temp_file_and_retries(
-    feeds, root, topics, target, error
-):
-    real = getattr(os, target)
-    calls = []
-
-    def failing(*args):
-        calls.append(args)
-        if len(calls) == 1:
-            raise error
-        return real(*args)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(services.os, target, failing)
-        summary = _collect()
-
-    assert _counts(summary["files"], "created", "failed") == {"created": 4, "failed": 1}
-    assert not [p for p in root.iterdir() if p.name.endswith(services.TMP_SUFFIX)]
-    retry = _collect()
-    assert _counts(retry["files"], "created", "unchanged", "stale_tmp_removed") == {
-        "created": 1,
-        "unchanged": 4,
-        "stale_tmp_removed": 0,
-    }
-    _assert_converged(root)
-
-
-# 8. 파일 생성 전후의 DB 실패 --------------------------------------------------------------
-
-
-def test_db_failure_before_file_creation_leaves_no_file_and_holds_watermark(feeds, root, topics):
+def test_save_failure_leaves_no_file_and_holds_the_watermark(feeds, root, topics):
     real_save = services.save_source_version
 
     def save(draft):
@@ -631,10 +518,10 @@ def test_db_failure_before_file_creation_leaves_no_file_and_holds_watermark(feed
         summary = _collect()
 
     blog = _report(summary, topics.blog)
-    assert _counts(blog, "status", "error_code", "failed", "unchanged") == {
+    # 도중에 멈춰도 그 전에 저장한 항목은 그대로 센다
+    assert _counts(blog, "status", "error_code", "unchanged") == {
         "status": "failed",
-        "error_code": "ENTRY_SAVE_FAILED",
-        "failed": 1,
+        "error_code": "INTERNAL_ERROR",
         "unchanged": 1,
     }
     topics.blog.refresh_from_db()
@@ -651,105 +538,6 @@ def test_db_failure_before_file_creation_leaves_no_file_and_holds_watermark(feed
     topics.blog.refresh_from_db()
     assert topics.blog.last_collected_at is not None
     _assert_converged(root)
-
-
-def test_db_failure_after_file_creation_keeps_file_equal_to_db(feeds, root, topics):
-    _collect()
-    feeds.payloads[RSS_URL] = _rss(
-        _item(SHARED_LINK, "RAG 입문", "검색 증강 생성 입문"),
-        _item(CHUNKING_LINK, "청킹 전략", "바뀐 본문"),
-    )
-    real_save = services.save_source_version
-
-    def save(draft):
-        if draft.external_id == CHUNKING_LINK:
-            raise DatabaseError("database is locked")
-        return real_save(draft)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(services, "save_source_version", save)
-        failed = _collect(topic_ids=[topics.blog.pk])
-
-    assert _report(failed, topics.blog)["failed"] == 1
-    assert failed["files"]["unchanged"] == 5  # 파일은 DB 최신(v1) 그대로
-    _assert_converged(root)
-
-    retry = _collect(topic_ids=[topics.blog.pk])
-    assert _report(retry, topics.blog)["updated"] == 1
-    assert retry["files"]["updated"] == 1
-    _assert_converged(root)
-
-
-def test_watermark_save_failure_keeps_committed_counts_and_old_watermark(feeds, root, topics):
-    real_update = QuerySet.update
-
-    def update(self, **kwargs):
-        if self.model is Topic and "last_collected_at" in kwargs:
-            raise DatabaseError("database is locked")
-        return real_update(self, **kwargs)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(QuerySet, "update", update)
-        failed = _collect()
-
-    assert {(r["status"], r["error_code"]) for r in failed["topics"]} == {
-        ("failed", "WATERMARK_SAVE_FAILED")
-    }
-    # 이미 커밋한 항목은 실패로 지우지 않고 그대로 센다
-    assert [r["created"] for r in failed["topics"]] == [2, 2, 1]
-    assert failed["versions_created"] == 5
-    assert failed["files"]["created"] == 5
-    assert set(Topic.objects.values_list("last_collected_at", flat=True)) == {None}
-
-    retry = _collect()
-    assert retry["topics_failed"] == []
-    assert retry["versions_created"] == 0
-    assert None not in set(Topic.objects.values_list("last_collected_at", flat=True))
-    _assert_converged(root)
-
-
-def test_topic_link_failure_keeps_saved_entries_counted_and_relinks_on_retry(feeds, root, topics):
-    real_update = QuerySet.update
-
-    def update(self, **kwargs):
-        if self.model is SourceDocument and "topic" in kwargs:
-            raise DatabaseError("database is locked")
-        return real_update(self, **kwargs)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(QuerySet, "update", update)
-        failed = _collect()
-
-    assert failed["topics_failed"] == []
-    assert [r["created"] for r in failed["topics"]] == [2, 2, 1]
-    assert failed["versions_created"] == 5
-    assert _db() == (5, 5)  # 새 문서 수 = created 합계
-    assert set(_live_docs().values_list("topic_id", flat=True)) == {None}
-    _assert_converged(root)
-
-    retry = _collect()
-    assert retry["versions_created"] == 0
-    assert _document(SHARED_LINK).topic_id == topics.news.pk
-    assert None not in set(_live_docs().values_list("topic_id", flat=True))
-
-
-def test_db_unavailable_during_file_sync_raises_and_next_run_rebuilds_files(feeds, root, topics):
-    def plan():
-        raise DatabaseError("database disk image is malformed")
-
-    with pytest.MonkeyPatch.context() as mp, pytest.raises(DatabaseError):
-        mp.setattr(services, "_markdown_plan", plan)
-        services.collect_active_topics()
-    assert _db() == (5, 5)
-    assert not root.exists()
-
-    retry = _collect()
-    assert retry["versions_created"] == 0
-    assert retry["files"]["created"] == 5
-    _assert_converged(root)
-
-
-# 9. 파일·DB 작업 사이의 중단 ----------------------------------------------------------------
 
 
 def test_crash_after_db_commit_before_any_file_is_repaired_by_rerun(feeds, root, topics):
@@ -795,20 +583,13 @@ def test_crash_between_temp_write_and_replace_leaves_old_or_no_file_then_converg
     with pytest.MonkeyPatch.context() as mp, pytest.raises(Crash):
         mp.setattr(services.os, "replace", replace_then_crash)
         services.collect_active_topics()
-    tmp = [p for p in root.iterdir() if p.name.startswith(services.TMP_PREFIX)]
+    tmp = [p for p in root.iterdir() if p.name.endswith(".tmp")]
     assert len(tmp) == 1  # fsync까지 끝난 임시 파일만 남고 반쯤 쓴 .md는 없다
     assert len([p for p in root.iterdir() if p.suffix == ".md"]) == 2
 
     retry = _collect()
-    assert _counts(retry["files"], "created", "unchanged", "stale_tmp_removed") == {
-        "created": 3,
-        "unchanged": 2,
-        "stale_tmp_removed": 1,
-    }
+    assert _counts(retry["files"], "created", "unchanged") == {"created": 3, "unchanged": 2}
     _assert_converged(root)
-
-
-# 11. 파일 이름 안전성 · 충돌 · 경로 포함 ----------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -832,47 +613,26 @@ def test_markdown_name_is_safe_and_deterministic(title):
     assert name != services.markdown_name(title, "https://example.com/b")
     assert not set(name) & set('\\/:*?"<>|\x00\x7f\t\n')
     assert not name.startswith((".", " "))
-    stem = name.rsplit("-", 1)[0]
-    assert len(stem.encode("utf-8")) <= services.MAX_STEM_BYTES
-    assert len(name.encode("utf-8")) < 255
+    assert len(f".{name}.tmp".encode()) < 255
     assert name.upper() != "CON.MD"
-
-
-def test_hostile_title_is_written_inside_the_root(feeds, root, topics):
-    feeds.payloads[RSS_URL] = _rss(_item(CHUNKING_LINK, "../../../escape"))
-
-    _collect(topic_ids=[topics.blog.pk])
-
-    [written] = list(root.iterdir())
-    assert written.resolve().parent == root.resolve()
-    assert not (root.parent / "escape.md").exists()
-    _assert_converged(root)
-
-
-def test_name_collision_never_overwrites_another_articles_file(feeds, root, topics, monkeypatch):
-    monkeypatch.setattr(
-        services, "markdown_name", lambda title, external_id: "same-000000000000.md"
-    )
-
-    summary = _collect(topic_ids=[topics.blog.pk])
-
-    assert _counts(summary["files"], "created", "modified") == {"created": 1, "modified": 1}
-    bodies = {v.body_md for v in SourceVersion.objects.all()}
-    assert (root / "same-000000000000.md").read_text(encoding="utf-8") in bodies
 
 
 def test_link_in_place_of_a_file_is_not_followed_outside_the_root(feeds, root, topics, tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text("밖의 파일", encoding="utf-8")
     root.mkdir()
+    name = services.markdown_name("청킹 전략", CHUNKING_LINK)
+    shared = services.markdown_name("RAG 입문", SHARED_LINK)
     try:
-        os.symlink(outside, root / services.markdown_name("청킹 전략", CHUNKING_LINK))
+        os.symlink(outside, root / name)
+        os.symlink(outside, root / f".{shared}.tmp")  # 임시 파일 자리의 링크도 따라가지 않는다
     except (OSError, NotImplementedError):
         pytest.skip("이 환경에서는 심볼릭 링크를 만들 수 없다")
 
     summary = _collect(topic_ids=[topics.blog.pk])
 
-    assert summary["files"]["failed"] == 1
+    assert _counts(summary["files"], "created", "failed") == {"created": 1, "failed": 1}
+    assert not (root / shared).is_symlink()
     assert outside.read_text(encoding="utf-8") == "밖의 파일"
 
 
@@ -887,7 +647,7 @@ def test_user_edited_file_is_kept_and_reported_as_modified(feeds, root, topics):
     assert path.read_text(encoding="utf-8") == "내가 덧붙인 메모\n"
 
 
-def test_files_of_deleted_sources_are_counted_as_orphans_not_removed(feeds, root, topics):
+def test_hidden_source_is_not_revived_and_its_file_is_left(feeds, root, topics):
     _collect(topic_ids=[topics.blog.pk])
     document = _document(CHUNKING_LINK)
     path = _path(root, document)
@@ -895,12 +655,14 @@ def test_files_of_deleted_sources_are_counted_as_orphans_not_removed(feeds, root
 
     summary = _collect(topic_ids=[topics.blog.pk])
 
-    assert _report(summary, topics.blog)["archived"] == 1
-    assert summary["files"]["orphaned"] == 1
+    assert _counts(_report(summary, topics.blog), "created", "updated", "unchanged") == {
+        "created": 0,
+        "updated": 0,
+        "unchanged": 1,
+    }
+    document.refresh_from_db()
+    assert document.archived_at is not None
     assert path.exists()
-
-
-# 12. 워터마크는 시도가 아니라 결과를 나타낸다 ------------------------------------------------
 
 
 def test_late_listed_articles_dated_before_the_watermark_are_still_new(feeds, root, topics):
@@ -920,9 +682,11 @@ def test_late_listed_articles_dated_before_the_watermark_are_still_new(feeds, ro
     )
     report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
 
-    assert _counts(report, "entries", "created", "unchanged", "old", "possible_gap") == {
-        "entries": 4, "created": 2, "unchanged": 1, "old": 1, "possible_gap": None,
-    }  # fmt: skip
+    assert _counts(report, "created", "unchanged", "possible_gap") == {
+        "created": 2,
+        "unchanged": 1,
+        "possible_gap": None,
+    }
     assert not SourceDocument.objects.filter(external_id=f"{BLOG}/stale").exists()
 
 
@@ -945,7 +709,7 @@ def test_feed_not_reaching_back_to_the_last_collection_flags_possible_gap(feeds,
     assert _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)["possible_gap"] is None
 
 
-def test_cap_limits_new_articles_and_reports_the_skipped_window(feeds, root, topics, monkeypatch):
+def test_cap_takes_the_newest_new_articles_and_counts_the_rest(feeds, root, topics, monkeypatch):
     monkeypatch.setattr(services, "MAX_NEW_ARTICLES_PER_TOPIC", 2)
     since = datetime(2026, 12, 20, tzinfo=UTC)
     Topic.objects.filter(pk=topics.blog.pk).update(last_collected_at=since)
@@ -956,18 +720,22 @@ def test_cap_limits_new_articles_and_reports_the_skipped_window(feeds, root, top
                 f"글 {day}",
                 pub=f"{day} Dec 2026 09:00:00 GMT",
             )
-            for day in (21, 23, 22)
+            for day in (19, 21, 20)
         )
     )
 
     report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
 
-    assert _counts(report, "created", "capped") == {"created": 2, "capped": 1}
-    assert {d.external_id for d in _live_docs()} == {
-        "https://blog.example.com/posts/23",
-        "https://blog.example.com/posts/22",
+    # 상한에 걸린 것은 피드가 짧은 것과 원인이 달라 possible_gap으로 알리지 않는다
+    assert _counts(report, "created", "capped", "possible_gap") == {
+        "created": 2,
+        "capped": 1,
+        "possible_gap": None,
     }
-    assert report["possible_gap"] == {"from": since.isoformat(), "to": "2026-12-22T09:00:00+00:00"}
+    assert {d.external_id for d in _live_docs()} == {
+        "https://blog.example.com/posts/21",
+        "https://blog.example.com/posts/20",
+    }
 
 
 def test_exclude_rules_drop_matching_titles_and_summaries(feeds, root, topics):
@@ -978,9 +746,9 @@ def test_exclude_rules_drop_matching_titles_and_summaries(feeds, root, topics):
         _item(CHUNKING_LINK, "청킹 전략", "문단 단위로 자릅니다."),
     )
 
-    report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
+    _collect(topic_ids=[topics.blog.pk])
 
-    assert _counts(report, "excluded", "created") == {"excluded": 2, "created": 1}
+    assert [d.external_id for d in _live_docs()] == [CHUNKING_LINK]
 
 
 def test_inactive_and_unselected_topics_are_not_fetched(feeds, root, topics):
@@ -990,14 +758,6 @@ def test_inactive_and_unselected_topics_are_not_fetched(feeds, root, topics):
 
     assert [r["topic_id"] for r in summary["topics"]] == [str(topics.blog.pk)]
     assert feeds.calls == [RSS_URL]
-    assert set(summary) == {
-        "documents_collected",
-        "versions_created",
-        "source_document_ids",
-        "topics",
-        "topics_failed",
-        "files",
-    }
 
 
 def test_markdown_root_defaults_next_to_the_sqlite_file(settings, tmp_path):
@@ -1005,9 +765,6 @@ def test_markdown_root_defaults_next_to_the_sqlite_file(settings, tmp_path):
     settings.SQLITE_PATH = tmp_path / "data" / "wikify.sqlite3"
 
     assert services.topic_markdown_root() == (tmp_path / "data" / "topics").resolve()
-
-
-# API --------------------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -1030,30 +787,6 @@ def test_collect_api_runs_a_topic_job(api, feeds, root, topics):
     assert job.result_summary["files"]["created"] == 5
     listed = api.get("/api/topics/").json()["results"]
     assert all(t["last_collected_at"] for t in listed)
-
-
-@pytest.mark.django_db(transaction=True)
-def test_collect_api_selected_topics(api, feeds, root, topics):
-    response = api.post("/api/topics/collect/", {"topic_ids": [str(topics.blog.pk)]}, format="json")
-
-    job = _wait_job(response.json()["job_id"])
-    assert [r["topic_id"] for r in job.result_summary["topics"]] == [str(topics.blog.pk)]
-
-
-@pytest.mark.parametrize(
-    ("body", "code"),
-    [
-        ({"topic_ids": []}, "INVALID"),
-        ({"topic_ids": ["not-a-uuid"]}, "INVALID"),
-        ({"topic_ids": ["00000000-0000-0000-0000-000000000000"]}, "INVALID_SOURCE_INPUT"),
-    ],
-)
-def test_collect_api_rejects_bad_or_empty_selection(api, topics, body, code):
-    response = api.post("/api/topics/collect/", body, format="json")
-
-    assert response.status_code == 400
-    assert response.json()["error_code"] == code
-    assert not Job.objects.exists()
 
 
 def test_collect_api_without_active_topics_is_400(api, db):

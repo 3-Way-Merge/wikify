@@ -26,7 +26,6 @@ from collector.serializers import (
     SourceChunkSerializer,
     SourceDeleteQuerySerializer,
     SourceDocumentSerializer,
-    TopicCollectRequestSerializer,
     TopicSerializer,
     UploadSourceRequestSerializer,
 )
@@ -225,21 +224,11 @@ class TopicDetailView(generics.DestroyAPIView):
 
 
 class TopicCollectView(APIView):
-    """POST /api/topics/collect/ — 활성 토픽(또는 topic_ids) 피드 수집 시작 (SPEC §4.6)."""
+    """POST /api/topics/collect/ — 활성 토픽 피드 수집 시작 (SPEC §4.6)."""
 
-    @extend_schema(
-        request=TopicCollectRequestSerializer,
-        responses={202: JobAcceptedResponseSerializer},
-    )
+    @extend_schema(request=None, responses={202: JobAcceptedResponseSerializer})
     def post(self, request: Request) -> Response:
-        serializer = TopicCollectRequestSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        topic_ids = serializer.validated_data.get("topic_ids")
-
-        job = start_topic_collect(
-            topic_ids=None if topic_ids is None else [str(i) for i in topic_ids]
-        )
         return Response(
-            JobAcceptedResponseSerializer(job).data,
+            JobAcceptedResponseSerializer(start_topic_collect()).data,
             status=status.HTTP_202_ACCEPTED,
         )

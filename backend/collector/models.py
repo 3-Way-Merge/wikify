@@ -19,7 +19,7 @@ class Topic(models.Model):
     feed_url = models.TextField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
-    # 마지막으로 피드를 성공적으로 읽기 시작한 시각. 다음 수집은 이 시각 이후 글만 모은다
+    # 마지막으로 성공한 수집의 시작 시각. 다음 수집은 이 시각 7일 전 이후 글까지 새 글로 본다
     last_collected_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

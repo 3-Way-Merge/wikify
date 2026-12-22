@@ -173,7 +173,3 @@ class TopicSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         return create_topic(**validated_data)
-
-
-class TopicCollectRequestSerializer(serializers.Serializer):
-    topic_ids = serializers.ListField(child=serializers.UUIDField(), required=False, min_length=1)
