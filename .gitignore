@@ -34,6 +34,7 @@ htmlcov/
 *.sqlite3
 *.log
 backend/media/
+backend/topics/
 backend/staticfiles/
 airflow/logs/
 airflow/airflow.db

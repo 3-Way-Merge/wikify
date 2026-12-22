@@ -41,7 +41,8 @@
 | 수집 | `POST /api/sources/upload/` | URL / PDF / 텍스트 원문 수집 | 동기(`text`) / `202` |
 | 수집 | `GET /api/sources/local-folders/`, `POST /api/sources/local/` | 허용 폴더(`LOCAL_SOURCE_ROOTS`) 목록 및 `.md` 수집 | 동기 / `202` |
 | 수집 | `GET /api/chunks/{chunk_id}/` | 인용 스니펫용 원문 청크·버전·URL 조회 | 동기 |
-| 토픽 | `GET·POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | 관심 토픽 CRUD (Phase 2 자율 수집 연계 대상) | 동기 |
+| 토픽 | `GET·POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | 관심 토픽 등록·목록·삭제. 응답에 `feed_url`과 읽기 전용 `last_collected_at`(마지막 성공 수집, §4.6-3) 포함. `rss`는 `feed_url`(http/https, 2048자 이하) 필수이고 다른 채널에 `feed_url`을 주면 `400 INVALID` | 동기 |
+| 토픽 | `POST /api/topics/collect/` | 활성 토픽 피드를 수집하는 `topic` Job 시작(§4.6). 이미 대기·실행 중이면 그 Job을 반환하고, 활성 토픽이 없으면 `400 INVALID_SOURCE_INPUT` | `202` |
 | 작업 | `GET /api/jobs/active/` | sidecar 재시작 전 대기·실행 작업 존재 여부 active | 동기 |
 | 작업 | `GET /api/jobs/{job_id}/` | 비동기 Job 상태·요약·오류 조회 | 동기 |
 | 스키마 | `POST /api/schemas/recommend/` | collection_job_id와 documents(source_document_id, path)로 선택 수집 성공 집합을 검증하고 삭제·숨김 문서가 있으면 400으로 거부. 검증 후 제목·첫 일반 문단 500자·경로만 한 번 전송. compile Job 결과 stage=recommend, rules_json 초안. 경로 구분은 공백 / 공백 | `202` |
@@ -131,3 +132,12 @@
 
 ### 4.5 Notion 요청 속도 제한 (`collector/`)
 Notion API 요청(GET·POST 모두)은 프로세스 공용 리미터로 최소 0.38초 간격(약 초당 2.6회)으로 보냅니다. `429`는 `Retry-After`(최대 60초로 제한, +0.5초, 헤더가 없거나 해석할 수 없으면 2→4→8초)만큼 기다려 최대 3회 다시 시도하고, 기다릴 시간이 남은 데드라인을 넘으면 기다리지 않고 바로 `NotionUpstreamError`로 끝냅니다. 한도는 프로세스 전체가 함께 쓰므로, 받은 대기 시간만큼 다른 Notion 요청도 함께 미룹니다(포기한 요청 포함). 데드라인은 미리보기 60초, 페이지 블록 수집 90초, 수집 Job 안 하위 페이지 preflight 30초입니다.
+
+### 4.6 관심 토픽 자동 수집 (`collector/topic/services.py`)
+DB가 기준이고 토픽 폴더의 `.md` 파일은 DB에서 언제든 다시 만들 수 있는 사본입니다. `collect_active_topics(*, topic_ids=None) -> dict`는 활성 토픽마다 1~3을 하고 마지막에 4를 한 번 합니다(한 프로세스 안에서 한 번에 하나). LLM·임베딩을 부르지 않으며, 새 버전은 다음 Dreaming(`select_sources`)이 처리합니다.
+1. **피드**: `safe_fetch_bytes`(SSRF 검증, 2MiB, 30초)로 받아 표준 `xml.etree.ElementTree`로 읽습니다. `arxiv`는 `export.arxiv.org/api/query`(`all:"키워드"`, 최근 갱신순 50건, Atom), `news`는 Google News RSS 검색(`hl=ko`), `rss`는 토픽의 `feed_url`(RSS 2.0 또는 Atom)입니다. 표준 파서가 읽지 못하는 EUC-KR·CP949 피드는 지원하지 않습니다.
+2. **글 정체성과 본문**: `external_id`는 arXiv면 버전을 뗀 `arxiv:<id>`(개정판은 같은 문서의 새 버전), 그 밖은 정규화한 링크(스킴·호스트 소문자, 프래그먼트와 `utm_*` 제거, 255자를 넘으면 `sha256:<해시>`)입니다. http(s) 링크(arXiv는 id)가 없는 항목은 건너뜁니다. 본문(`body_md`)은 제목·원문 링크·발행일·arXiv 저자·요약이고, 토픽·채널을 넣지 않아 여러 토픽이 찾은 같은 글이 문서 하나가 됩니다(처음 저장한 토픽이 `topic_id`). 인용 근거인 청크는 요약(없으면 제목)만으로 만듭니다. HTML로 오는 요약만 태그를 벗기고 그 밖의 `<`는 글자로 둡니다(arXiv 초록의 `$p<q$`).
+3. **항목 저장과 워터마크(`last_collected_at`)**: `exclude_rules`는 쉼표·줄바꿈으로 나눈 단어이고, 제목이나 요약에 들어 있으면(대소문자 무시) 받지 않습니다. 이미 아는 글은 날짜와 관계없이 해시를 비교해 달라졌을 때만 새 `version_no`를 만듭니다. 처음 보는 글은 `last_collected_at` 7일 전 이후 글(날짜 없음 포함)을 최신순으로 토픽당 20건까지 받습니다. 7일을 겹쳐 읽는 이유는 arXiv가 제출 뒤 공개까지 사흘 넘게 걸려(실측 83시간) 매일 수집해도 새 논문이 워터마크보다 이르기 때문입니다. 숨긴 원문은 되살리지 않습니다(§4.4-7). 모든 항목을 저장했을 때만 워터마크를 피드 조회 시작 시각으로 옮기며, 실패한 토픽은 다음 실행이 같은 구간을 다시 읽습니다.
+4. **`.md` 사본 동기화**: 숨기지 않은 `topic_auto` 원문 전부를 대조하므로, 저장과 파일 쓰기 사이에 종료돼도 다음 수집이 고칩니다. 폴더는 `TOPIC_MARKDOWN_ROOT`이고 비어 있으면 `SQLITE_PATH` 옆 `topics/`(데스크톱은 앱 데이터 `Wikify/topics/`)입니다. 파일 이름은 첫 버전의 제목(경로 구분자·예약·제어 문자 제거, 50자)과 `external_id` SHA-256 앞 12자리로 정해 실행마다 같습니다. 파일이 그 원문의 최신 버전이면 `unchanged`, 없으면 `created`, 예전 버전이면 `updated`로 임시 파일에 쓰고 `os.replace`로 바꿉니다. 어떤 버전과도 다르면 사용자가 고친 파일로 보고 덮어쓰지 않고(`modified`), 읽기·쓰기 오류와 폴더 밖을 가리키는 링크는 `failed`입니다. 파일 오류는 워터마크를 막지 않습니다.
+5. **결과 요약(`result_summary`)**: `versions_created`, `topics`(토픽마다 `topic_id`, `status`: `succeeded`|`failed`, `error_code`, `created`, `updated`, `unchanged`, 상한을 넘어 받지 않은 새 글 수 `capped`, `possible_gap`), `topics_failed`(실패한 토픽 ID), `files`(4의 다섯 가지 수). `possible_gap: {"from": 워터마크, "to"}`는 피드의 가장 오래된 글이 워터마크보다 새로워 그 사이 글이 빠졌을 수 있다는 뜻입니다. 토픽 하나의 실패는 요약에 남기고 다음 토픽을 계속합니다.
+6. **한계**: 위키가 인용하지 않은 글을 지우거나 완전 삭제하면 행이 남지 않아(§4.4-7), 7일 안의 글과 날짜 없는 글은 다음 수집에서 다시 들어옵니다. 예전 본문으로 되돌아간 글(A→B→A)은 새 버전을 만들지 않아 최신은 B로 남습니다. 상한에 걸린 글은 7일 안에 있는 동안만 다음 실행이 이어 받습니다. 뉴스 링크는 Google 리다이렉트 주소라 RSS로 받은 같은 기사와 합쳐지지 않습니다. 원문을 지워도 `.md` 파일은 지우지 않습니다.

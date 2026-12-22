@@ -15,8 +15,12 @@ class Topic(models.Model):
     keyword = models.CharField(max_length=120)
     channel = models.CharField(max_length=24, choices=Channel.choices)
     exclude_rules = models.TextField(null=True, blank=True)
+    # RSS 채널 전용 피드 주소. 키워드(120자)는 이름으로 쓰고 긴 URL은 여기에 둔다
+    feed_url = models.TextField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # 마지막으로 성공한 수집의 시작 시각. 다음 수집은 이 시각 7일 전 이후 글까지 새 글로 본다
+    last_collected_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "topic"

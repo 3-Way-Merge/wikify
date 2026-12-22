@@ -107,7 +107,7 @@ def safe_fetch_bytes(
             if remaining <= 0:
                 raise SourceFetchError("외부 원문 조회 제한 시간을 초과했습니다.")
             try:
-                with http_client.stream("GET", current_url, timeout=min(remaining, 5.0)) as res:
+                with http_client.stream("GET", current_url, timeout=remaining) as res:
                     if res.status_code in (301, 302, 303, 307, 308):
                         location = res.headers.get("location")
                         if not location:
