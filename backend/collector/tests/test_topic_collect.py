@@ -556,6 +556,8 @@ def test_crash_after_db_commit_before_any_file_is_repaired_by_rerun(feeds, root,
         mp.setattr(services, "save_source_version", save_then_crash)
         services.collect_active_topics()
     assert _db() == (2, 2)  # arXiv 2건은 커밋됨
+    # 중간에 멈춰도 앞서 저장한 글은 이미 이 토픽 것이라 다음 토픽이 가져가지 않는다
+    assert _document("arxiv:2412.00001").topic_id == topics.arxiv.pk
     assert Topic.objects.get(pk=topics.arxiv.pk).last_collected_at is None
     assert not root.exists()
 
@@ -810,9 +812,9 @@ def test_collect_api_requires_authentication(db, settings):
     [
         ({"keyword": "블로그", "channel": "rss", "feed_url": RSS_URL}, 201, RSS_URL),
         (
-            {"keyword": "긴 주소", "channel": "rss", "feed_url": RSS_URL + "?q=" + "a" * 400},
+            {"keyword": "비공개", "channel": "rss", "feed_url": RSS_URL + "?token=" + "a" * 400},
             201,
-            RSS_URL + "?q=" + "a" * 400,
+            RSS_URL + "?…",
         ),
         ({"keyword": "RAG", "channel": "news", "feed_url": ""}, 201, None),
         ({"keyword": "RAG", "channel": "news"}, 201, None),
@@ -829,5 +831,7 @@ def test_topic_feed_url_rules(api, db, body, status, feed_url):
     if status == 201:
         assert response.json()["feed_url"] == feed_url
         assert response.json()["last_collected_at"] is None
+        # 응답에서만 가린다. 수집은 등록한 전체 주소를 쓴다
+        assert Topic.objects.get().feed_url == (body.get("feed_url") or None)
     else:
         assert "feed_url" in response.json()["detail"]

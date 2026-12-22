@@ -53,7 +53,7 @@ def test_validate_outbound_url_blocks_internal_and_invalid_targets(bad_url):
         validate_outbound_url(bad_url, resolver=lambda host, port: ["93.184.216.34"])
 
 
-def test_safe_fetch_bytes_follows_safe_redirect_and_blocks_private_redirect():
+def test_safe_fetch_bytes_follows_safe_redirect_and_blocks_private_redirect(caplog):
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://example.com/start":
             return httpx.Response(302, headers={"Location": "https://example.com/final"})
@@ -71,6 +71,8 @@ def test_safe_fetch_bytes_follows_safe_redirect_and_blocks_private_redirect():
     )
     assert res.url == "https://example.com/final"
     assert res.content == b"hello world"
+    # httpx는 요청 URL을 쿼리의 토큰까지 INFO로 남긴다. 가리는 셸이 없는 웹 모드에서는 남기지 않는다
+    assert "https://example.com" not in caplog.text
 
     with pytest.raises(InvalidSourceInputError):
         safe_fetch_bytes(

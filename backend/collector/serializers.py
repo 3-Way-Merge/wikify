@@ -177,5 +177,12 @@ class TopicSerializer(serializers.ModelSerializer):
         attrs["feed_url"] = feed_url
         return attrs
 
+    def to_representation(self, instance) -> dict:
+        data = super().to_representation(instance)
+        # 비공개 피드는 `?` 뒤에 토큰을 싣고, 파라미터 이름만으로는 토큰인지 가릴 수 없다
+        if "?" in (data["feed_url"] or ""):
+            data["feed_url"] = data["feed_url"].split("?")[0] + "?…"
+        return data
+
     def create(self, validated_data):
         return create_topic(**validated_data)

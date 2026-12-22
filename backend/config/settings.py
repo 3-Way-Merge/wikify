@@ -170,6 +170,8 @@ LOGGING = {
         }
     },
     "root": {"handlers": ["stdout"], "level": "INFO"},
+    # httpx는 요청 URL을 쿼리의 토큰까지 INFO로 남긴다. 셸이 `?` 뒤를 가리는 데스크톱에서만 켠다
+    "loggers": {"httpx": {"level": "INFO" if os.environ.get("WIKIFY_LOCAL_TOKEN") else "WARNING"}},
 }
 
 REST_FRAMEWORK = {
