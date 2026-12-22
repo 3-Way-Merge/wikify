@@ -17,6 +17,8 @@
   --accent: #0075de;
   --accent-strong: #005bab;
   --accent-tint: rgba(0, 117, 222, 0.1);
+  /* --accent로 칠한 버튼의 글자 */
+  --on-accent: #ffffff;
   /* 의미색: 오류와 Diff에만 쓴다 */
   --danger: #b4453c;
   --danger-tint: #fdebec;
@@ -58,14 +60,12 @@
   --accent: #88c6ff;
   --accent-strong: #acd8ff;
   --accent-tint: #203b55;
+  --on-accent: var(--canvas);
   --danger: #ffaaa2;
   --danger-tint: #4a292a;
   --added-tint: #203f34;
   --del-mark: #753638;
   --ins-mark: #295941;
-}
-:root[data-theme="dark"] .btn-primary {
-  color: var(--canvas);
 }
 :root[data-theme="dark"] .cm-editor {
   color: var(--ink);
@@ -501,7 +501,7 @@ mark {
 .btn-primary,
 .btn-primary:hover {
   padding: 0 12px;
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 500;
   background: var(--accent);
 }
