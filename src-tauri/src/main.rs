@@ -38,23 +38,39 @@ struct Backend {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
-#[serde(default, deny_unknown_fields)]
+// 빠진 칸은 defaults()로 채운다. auto_dreaming은 false가 기본값이 아니라 비어 있음과 구별되지 않는다.
+#[serde(default = "defaults", deny_unknown_fields)]
 struct Preferences {
     llm_model: String,
     embedding_backend: String,
     local_folder: String,
+    auto_dreaming: bool,
+    dreaming_time: String,
+    topic_folder: String,
     theme: String,
     shortcuts: std::collections::BTreeMap<String, String>,
 }
 
-struct StoredSettings {
+// Keychain 항목 하나에 두 키를 함께 둔다. 하나를 바꿀 때도 항목을 통째로 쓰므로 나머지 키를 이어받아야 한다.
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Keys {
     llm_api_key: String,
+    #[serde(default)]
+    notion_api_key: String,
+    // 일반 설정이 섞여 있던 예전 항목의 나머지 칸
+    #[serde(flatten, skip_serializing)]
+    legacy: serde_json::Map<String, serde_json::Value>,
+}
+
+struct StoredSettings {
+    keys: Keys,
     prefs: Preferences,
 }
 
 #[derive(Serialize)]
 struct PublicSettings {
     has_llm_api_key: bool,
+    has_notion_api_key: bool,
     #[serde(flatten)]
     prefs: Preferences,
     defaults: Preferences,
@@ -73,6 +89,8 @@ fn defaults() -> Preferences {
     Preferences {
         theme: "system".into(),
         embedding_backend: "api".into(),
+        auto_dreaming: true,
+        dreaming_time: "02:00".into(),
         shortcuts: [
             ("search", "Mod+K"),
             ("settings", "Mod+,"),
@@ -91,6 +109,17 @@ fn normalize(mut prefs: Preferences) -> Result<Preferences, String> {
     }
     validate_backend(&prefs.embedding_backend)?;
     local_source_roots(&prefs.local_folder)?;
+    if prefs.dreaming_time.is_empty() {
+        prefs.dreaming_time = base.dreaming_time;
+    }
+    // 못 읽는 시각이면 엔진이 뜨지 않는데, 그 화면에는 설정으로 가는 길이 없다.
+    if !matches!(
+        prefs.dreaming_time.as_bytes(),
+        [b'0' | b'1', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9']
+            | [b'2', b'0'..=b'3', b':', b'0'..=b'5', b'0'..=b'9']
+    ) {
+        return Err("INVALID_TIME".into());
+    }
     if prefs.theme.is_empty() {
         prefs.theme = base.theme;
     }
@@ -200,13 +229,25 @@ fn write_preferences(dir: &Path, prefs: &Preferences) -> Result<(), String> {
     Ok(())
 }
 
-fn store_key(key: &str) -> Result<(), String> {
+fn store_keys(keys: &Keys) -> Result<(), String> {
+    let json = serde_json::to_string(keys).map_err(|_| "KEYCHAIN_FAILED")?;
     keyring_entry()?
-        .set_password(&serde_json::json!({"llm_api_key":key}).to_string())
+        .set_password(&json)
         .map_err(|_| "KEYCHAIN_FAILED".into())
 }
 
-// 전체 초기화: 앱이 만든 DB·검색 색인·Notion 이미지 사본만 지운다. 로컬 폴더의 원문과 models/는 건드리지 않는다.
+// 설정 저장이 바꿀 키. 빈 LLM 키는 유지하고(None), clear는 두 키를 모두 지운다.
+fn changed_keys(old: Keys, llm_api_key: String, clear: bool) -> Option<Keys> {
+    if clear {
+        Some(Keys::default())
+    } else if llm_api_key.is_empty() {
+        None
+    } else {
+        Some(Keys { llm_api_key, ..old })
+    }
+}
+
+// 전체 초기화: 앱이 만든 DB·검색 색인·Notion 이미지 사본·기본 토픽 폴더만 지운다. 사용자가 고른 폴더와 models/는 건드리지 않는다.
 fn reset_data(dir: &Path) -> Result<(), String> {
     let gone = |r: std::io::Result<()>| match r {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("SETTINGS_FAILED".to_string()),
@@ -218,34 +259,31 @@ fn reset_data(dir: &Path) -> Result<(), String> {
             gone(fs::remove_file(dir.join(format!("{db}{suffix}"))))?;
         }
     }
-    gone(fs::remove_dir_all(dir.join("media")))
+    gone(fs::remove_dir_all(dir.join("media")))?;
+    gone(fs::remove_dir_all(dir.join("topics")))
 }
 
 fn load_settings(app: &AppHandle) -> Result<StoredSettings, String> {
-    let mut entry: serde_json::Value = match keyring_entry()?.get_password() {
+    let mut keys: Keys = match keyring_entry()?.get_password() {
         Ok(json) => serde_json::from_str(&json).map_err(|_| "KEYCHAIN_FAILED")?,
-        Err(keyring::Error::NoEntry) => serde_json::json!({"llm_api_key":""}),
+        Err(keyring::Error::NoEntry) => Keys::default(),
         Err(_) => return Err("KEYCHAIN_FAILED".into()),
     };
-    let key = entry
-        .as_object_mut()
-        .and_then(|obj| obj.remove("llm_api_key"))
-        .ok_or("KEYCHAIN_FAILED")?;
-    let llm_api_key = key.as_str().ok_or("KEYCHAIN_FAILED")?.to_string();
     let dir = data_path(app)?;
-    let legacy = entry != serde_json::json!({});
+    let legacy = std::mem::take(&mut keys.legacy);
+    let mixed = !legacy.is_empty();
     let prefs = normalize(match fs::read(dir.join("settings.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "SETTINGS_FAILED")?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            serde_json::from_value(entry).map_err(|_| "SETTINGS_FAILED")?
+            serde_json::from_value(legacy.into()).map_err(|_| "SETTINGS_FAILED")?
         }
         Err(_) => return Err("SETTINGS_FAILED".into()),
     })?;
-    if legacy {
+    if mixed {
         write_preferences(&dir, &prefs)?;
-        store_key(&llm_api_key)?;
+        store_keys(&keys)?;
     }
-    Ok(StoredSettings { llm_api_key, prefs })
+    Ok(StoredSettings { keys, prefs })
 }
 
 // Windows에서 GUI 앱이 콘솔 프로그램을 띄우면 빈 터미널 창이 함께 열리고, 사용자가 그 창을 닫으면 sidecar가 죽는다.
@@ -315,7 +353,7 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         ("INTERNAL_API_TOKEN".into(), random_hex(32)),
         ("WIKIFY_LOCAL_TOKEN".into(), token.clone()),
         ("DEV_BYPASS_AUTH".into(), "true".into()),
-        ("LLM_API_KEY".into(), settings.llm_api_key.clone()),
+        ("LLM_API_KEY".into(), settings.keys.llm_api_key.clone()),
         ("LLM_MODEL".into(), settings.prefs.llm_model.clone()),
         ("EMBEDDING_BACKEND".into(), backend.clone()),
         (
@@ -332,6 +370,23 @@ fn start_backend_blocking(app: &AppHandle) -> Result<(), String> {
         (
             "LOCAL_SOURCE_ROOTS".into(),
             local_source_roots(&settings.prefs.local_folder).unwrap_or_default(),
+        ),
+        // 비어 있어도 넣는다. 셸을 띄운 환경에 같은 이름이 있으면 그 값이 새어 들어간다.
+        (
+            "NOTION_API_TOKEN".into(),
+            settings.keys.notion_api_key.clone(),
+        ),
+        (
+            "TOPIC_MARKDOWN_ROOT".into(),
+            settings.prefs.topic_folder.clone(),
+        ),
+        (
+            "WIKIFY_AUTO_DREAMING".into(),
+            settings.prefs.auto_dreaming.to_string(),
+        ),
+        (
+            "WIKIFY_DREAMING_TIME_KST".into(),
+            settings.prefs.dreaming_time.clone(),
         ),
     ]);
     env.extend(DESKTOP_SEARCH_ENV.map(|(key, value)| (key.into(), value.into())));
@@ -418,7 +473,8 @@ async fn start_backend(app: AppHandle) -> Result<(), String> {
 fn get_settings(app: AppHandle) -> Result<PublicSettings, String> {
     let settings = load_settings(&app)?;
     Ok(PublicSettings {
-        has_llm_api_key: !settings.llm_api_key.is_empty(),
+        has_llm_api_key: !settings.keys.llm_api_key.is_empty(),
+        has_notion_api_key: !settings.keys.notion_api_key.is_empty(),
         prefs: settings.prefs,
         defaults: defaults(),
     })
@@ -428,17 +484,19 @@ fn get_settings(app: AppHandle) -> Result<PublicSettings, String> {
 fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> {
     let old = load_settings(&app)?;
     let prefs = normalize(settings.prefs)?;
-    if !prefs.local_folder.is_empty() && prefs.local_folder != old.prefs.local_folder {
-        return Err("INVALID_FOLDER".into());
+    // 폴더는 네이티브 선택기로 고른 값만 받는다.
+    for (new, old) in [
+        (&prefs.local_folder, &old.prefs.local_folder),
+        (&prefs.topic_folder, &old.prefs.topic_folder),
+    ] {
+        if !new.is_empty() && new != old {
+            return Err("INVALID_FOLDER".into());
+        }
     }
     let dir = data_path(&app)?;
     write_preferences(&dir, &prefs)?;
-    if settings.clear_key || !settings.llm_api_key.is_empty() {
-        if let Err(e) = store_key(if settings.clear_key {
-            ""
-        } else {
-            &settings.llm_api_key
-        }) {
+    if let Some(keys) = changed_keys(old.keys, settings.llm_api_key, settings.clear_key) {
+        if let Err(e) = store_keys(&keys) {
             write_preferences(&dir, &old.prefs)?;
             return Err(e);
         }
@@ -449,6 +507,15 @@ fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> 
         reset_data(&dir)?;
     }
     Ok(())
+}
+
+// Notion 토큰 보관 동의(빈 값이면 철회). LLM 키는 그대로 두고, 엔진에는 다음 기동 때 들어간다.
+#[tauri::command]
+fn save_notion_token(app: AppHandle, token: String) -> Result<(), String> {
+    store_keys(&Keys {
+        notion_api_key: token.trim().into(),
+        ..load_settings(&app)?.keys
+    })
 }
 
 #[derive(Serialize)]
@@ -506,10 +573,9 @@ fn open_external(url: &tauri::Url) -> bool {
     external
 }
 
-#[tauri::command]
-async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, String> {
+async fn pick_folder(app: &AppHandle) -> Result<Option<String>, String> {
     // blocking 다이얼로그는 메인 스레드에서 부르면 교착되므로 별도 스레드에서 연다.
-    let handle = app.clone();
+    let app = app.clone();
     let picked =
         tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
             .await
@@ -517,15 +583,32 @@ async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, String> {
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let folder = picked
+    let path = picked
         .into_path()
-        .map_err(|_| "INVALID_FOLDER".to_string())?
-        .to_string_lossy()
-        .into_owned();
+        .map_err(|_| "INVALID_FOLDER".to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(folder) = pick_folder(&app).await? else {
+        return Ok(None);
+    };
     local_source_roots(&folder)?;
-    let mut stored = load_settings(&handle)?;
-    stored.prefs.local_folder = folder.clone();
-    write_preferences(&data_path(&handle)?, &stored.prefs)?;
+    let mut prefs = load_settings(&app)?.prefs;
+    prefs.local_folder = folder.clone();
+    write_preferences(&data_path(&app)?, &prefs)?;
+    Ok(Some(folder))
+}
+
+#[tauri::command]
+async fn pick_topic_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(folder) = pick_folder(&app).await? else {
+        return Ok(None);
+    };
+    let mut prefs = load_settings(&app)?.prefs;
+    prefs.topic_folder = folder.clone();
+    write_preferences(&data_path(&app)?, &prefs)?;
     Ok(Some(folder))
 }
 
@@ -676,7 +759,9 @@ fn main() {
             start_backend,
             get_settings,
             save_settings,
+            save_notion_token,
             pick_local_folder,
+            pick_topic_folder,
             export_wiki,
             get_logs,
             open_log_dir
@@ -712,7 +797,13 @@ mod tests {
 
     #[test]
     fn settings_diff_and_collision() {
-        let mut prefs = normalize(Preferences::default()).unwrap();
+        // 예전 settings.json({})을 읽어도 자동 실행이 켜져 있어야 한다.
+        let mut prefs = normalize(serde_json::from_str("{}").unwrap()).unwrap();
+        assert!(prefs.auto_dreaming && prefs.dreaming_time == "02:00");
+        for bad in ["24:00", "12:60", "2:00", "+2:00", "02:00:00"] {
+            let prefs = serde_json::from_value(serde_json::json!({"dreaming_time":bad})).unwrap();
+            assert!(normalize(prefs).is_err(), "{bad}");
+        }
         assert_eq!(diff(&prefs), serde_json::json!({}));
         prefs.shortcuts.insert("search".into(), "Mod+J".into());
         assert_eq!(
@@ -721,6 +812,32 @@ mod tests {
         );
         prefs.shortcuts.insert("edit".into(), "Mod+J".into());
         assert!(normalize(prefs).is_err());
+    }
+
+    #[test]
+    fn keychain_entry_keeps_both_keys_apart_from_settings() {
+        let read = |json: &str| serde_json::from_str::<Keys>(json).unwrap();
+        let pair = |keys: &Keys| (keys.llm_api_key.clone(), keys.notion_api_key.clone());
+        // Notion 토큰이 없던 항목도 읽고, 예전 혼합 항목으로 보지 않는다.
+        let old = read(r#"{"llm_api_key":"L"}"#);
+        assert!(pair(&old) == ("L".into(), "".into()) && old.legacy.is_empty());
+        // 혼합 항목은 키를 뺀 나머지가 일반 설정이 되고, 다시 쓸 때 빠진다.
+        let mixed = read(r#"{"llm_api_key":"L","notion_api_key":"N","local_folder":"/notes"}"#);
+        let entry = serde_json::to_value(&mixed).unwrap();
+        assert_eq!(
+            entry,
+            serde_json::json!({"llm_api_key":"L","notion_api_key":"N"})
+        );
+        let prefs: Preferences = serde_json::from_value(mixed.legacy.clone().into()).unwrap();
+        assert!(prefs.local_folder == "/notes" && prefs.auto_dreaming);
+        // LLM 키를 바꿔도 Notion 토큰이 남는다. 빈 키는 아무것도 바꾸지 않고, clear만 둘 다 지운다.
+        let changed = |llm: &str, clear| {
+            changed_keys(mixed.clone(), llm.into(), clear).map(|keys| pair(&keys))
+        };
+        assert_eq!(changed("L2", false), Some(("L2".into(), "N".into())));
+        assert_eq!(changed("", false), None);
+        assert_eq!(changed("L2", true), Some(("".into(), "".into())));
+        assert!(serde_json::from_str::<Keys>(r#"{"notion_api_key":"N"}"#).is_err());
     }
 
     #[test]
@@ -749,12 +866,14 @@ mod tests {
         let dir = std::env::temp_dir().join(random_hex(16));
         fs::create_dir_all(dir.join("media/notion_images")).unwrap();
         fs::create_dir(dir.join("models")).unwrap();
+        fs::create_dir(dir.join("topics")).unwrap();
         for name in [
             "wikify.sqlite3",
             "wikify.sqlite3-wal",
             "wikify.sqlite3-shm",
             "search.sqlite3",
             "media/notion_images/a.png",
+            "topics/article.md",
             "models/model.onnx",
             "settings.json",
             "note.md",
