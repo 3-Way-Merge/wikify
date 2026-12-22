@@ -123,7 +123,12 @@ watch(
 
 async function load() {
   try {
-    proposals.value = await apiAll("/proposals/");
+    const fetched = await apiAll("/proposals/");
+    // 새 제안이 앞에 끼어도 읽던 제안을 그대로 둔다
+    const reading = active.value?.id;
+    proposals.value = fetched;
+    const moved = ordered.value.findIndex((p) => p.id === reading);
+    if (moved >= 0) cursor.value = moved;
     loadError.value = "";
     loadSources();
   } catch (e) {
@@ -180,8 +185,12 @@ onMounted(() => {
   load();
   pages.load().catch(() => {});
   window.addEventListener("wikify:dreaming-finished", load);
+  window.addEventListener("wikify:compaction-finished", load);
 });
-onBeforeUnmount(() => window.removeEventListener("wikify:dreaming-finished", load));
+onBeforeUnmount(() => {
+  window.removeEventListener("wikify:dreaming-finished", load);
+  window.removeEventListener("wikify:compaction-finished", load);
+});
 </script>
 
 <template>

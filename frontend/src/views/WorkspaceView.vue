@@ -198,18 +198,24 @@ async function startCompaction() {
     const { job_id: jobId } = await api(`/wiki/pages/${id}/compact/`, { method: "POST", body: {} });
     const job = await waitForJob(jobId);
     pages.load().catch(() => {});
-    if (job.status === "failed") saveError.value = failText(`‘${title}’ 문서 다듬기`, job);
-    else if (job.result_summary.unchanged)
-      notice.value = `‘${title}’ 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.`;
-    else {
-      notice.value = `‘${title}’ 문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.`;
-      noticeProposalLink.value = true;
-    }
+    window.dispatchEvent(new CustomEvent("wikify:compaction-finished", { detail: { job, title } }));
   } catch (e) {
     saveError.value = errorText(e);
   } finally {
     compacting.value = false;
   }
+}
+
+function onCompacted({ detail: { job, title } }) {
+  if (job.status === "failed") {
+    saveError.value = failText(`‘${title}’ 문서 다듬기`, job);
+    return;
+  }
+  const { unchanged } = job.result_summary;
+  notice.value = unchanged
+    ? `‘${title}’ 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.`
+    : `‘${title}’ 문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.`;
+  noticeProposalLink.value = !unchanged;
 }
 
 // 다음 문서를 불러오는 동안에는 화면의 page가 아직 이전 문서다
@@ -311,10 +317,12 @@ function onBeforeUnload(e) {
 onMounted(() => {
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("wikify:dreaming-finished", onDreamed);
+  window.addEventListener("wikify:compaction-finished", onCompacted);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", onBeforeUnload);
   window.removeEventListener("wikify:dreaming-finished", onDreamed);
+  window.removeEventListener("wikify:compaction-finished", onCompacted);
 });
 const exporting = ref(false);
 async function saveFile(vault) {
