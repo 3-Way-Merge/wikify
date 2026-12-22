@@ -340,7 +340,7 @@ def latest_briefing() -> dict:
     """
     runs = Job.objects.filter(job_type=Job.JobType.DREAMING).order_by("-finished_at")
     job = runs.filter(status=Job.Status.SUCCEEDED).first()
-    failed = runs.filter(status=Job.Status.FAILED, finished_at__isnull=False)
+    failed = runs.filter(status=Job.Status.FAILED)
     if job is not None:
         failed = failed.filter(finished_at__gt=job.finished_at)
     now = {

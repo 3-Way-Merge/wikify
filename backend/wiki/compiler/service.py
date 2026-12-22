@@ -276,6 +276,7 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
             body = bodies[slug]
             sentences = build_sentences(body)
             cited = {s.sentence_id: s.citations for s in out.sentences}
+            page.user_edited = False  # 되살린 문서의 새 본문은 LLM이 썼다
             version = create_version(
                 page,
                 schema_id=schema.id,

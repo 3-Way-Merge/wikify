@@ -208,6 +208,9 @@ def test_user_edited_page_is_not_overwritten_until_it_is_hidden(demo, monkeypatc
     compile_sources(DOC_IDS, SCHEMA_ID)
     page.refresh_from_db()
     assert page.current_version_no == 4 and current_version(page).body_md
+    # 되살린 본문은 LLM이 썼으므로 다음 컴파일이 다시 고칠 수 있다
+    assert not page.user_edited
+    assert compile_sources(DOC_IDS, SCHEMA_ID)["failed_pages"] == []
 
 
 def test_prompt_contains_selected_schema_sections(demo, monkeypatch):

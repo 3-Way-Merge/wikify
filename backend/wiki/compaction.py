@@ -758,7 +758,7 @@ def _propose_empty_page(page: WikiPage, current: WikiVersion) -> dict:
             citations=[],
             metadata={"category": category} if category else {},
             schema_id=str(current.schema_id),
-            change_summary="인용한 문단이 원문에서 모두 사라져 본문을 비움",
+            change_summary="인용한 원문 근거가 남지 않아 본문을 비움",
         )
     return {
         "wiki_page_id": str(page.id),
