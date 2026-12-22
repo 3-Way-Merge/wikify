@@ -1156,6 +1156,8 @@ def test_user_edited_page_is_left_to_review_instead_of_hidden(concept):
     assert page.current_version_no == 2 and memo in current_version(page).body_md
     review = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
     assert review.reason == Proposal.Reason.COMPACTION
+    # 수락하면 버전 기록에 남는 설명이다. 비우는 제안을 "다시 구성"이라고 적지 않는다
+    assert review.candidate_json["change_summary"].endswith("본문을 비움")
 
 
 def test_restored_page_is_not_hidden_again_and_gets_a_single_review(concept, settings):

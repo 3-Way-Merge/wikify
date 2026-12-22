@@ -418,9 +418,7 @@ def compact_page(
     if not sources:
         if evidence is not None or not WikiCitation.objects.filter(wiki_version=current).exists():
             raise CompactionNotReady()
-        return _propose_empty_page(
-            page, current, change_summary or "인용한 원문이 모두 삭제되어 본문을 비움"
-        )
+        return _propose_empty_page(page, current)
     schema = WikiSchema.objects.get(pk=_resolve_schema_id(source, schema_id))
     rules = schema.rules_json
     chunks_flat = [c for _, chunks in sources for c in chunks]
@@ -744,7 +742,7 @@ def _removal_confirmed(current: WikiVersion, processed: set[str]) -> bool:
     return True
 
 
-def _propose_empty_page(page: WikiPage, current: WikiVersion, change_summary: str) -> dict:
+def _propose_empty_page(page: WikiPage, current: WikiVersion) -> dict:
     """남은 근거가 없는 문서를 빈 본문으로 바꾸는 compaction 제안. 수락 경로는 다른 제안과 같다."""
     with transaction.atomic():
         locked = WikiPage.objects.select_for_update().get(pk=page.pk)
@@ -760,7 +758,7 @@ def _propose_empty_page(page: WikiPage, current: WikiVersion, change_summary: st
             citations=[],
             metadata={"category": category} if category else {},
             schema_id=str(current.schema_id),
-            change_summary=change_summary,
+            change_summary="인용한 문단이 원문에서 모두 사라져 본문을 비움",
         )
     return {
         "wiki_page_id": str(page.id),
