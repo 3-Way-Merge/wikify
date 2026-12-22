@@ -188,6 +188,7 @@ async function compile() {
       notes.push(`새 문서 ${created}개, 바뀐 문서 ${updated}개를 위키에 저장했습니다.`);
     compileNote.value = notes.join(" ") || "바뀐 문서가 없습니다.";
   } catch (e) {
+    compileJob.value = null; // 상태를 알 수 없는데 '처리 중'으로 남지 않게 한다
     compileError.value = errorText(e);
   } finally {
     compiling.value = false;
@@ -227,6 +228,7 @@ async function removeSelected() {
       failed.push(...done.result_summary.failed_pages);
     }
   } catch (e) {
+    removeJob.value = null;
     removeError.value = errorText(e);
   } finally {
     removing.value = false;

@@ -57,7 +57,10 @@ function rename(index, value) {
 }
 async function run(path, body) {
   progress.value = await api(path, { method: "POST", body });
-  const result = await waitForJob(progress.value.job_id, (j) => (progress.value = j));
+  const result = await waitForJob(progress.value.job_id, (j) => (progress.value = j)).catch((e) => {
+    progress.value = null;
+    throw e;
+  });
   if (result.status === "failed") throw Error(result.error_message.replace(/^[A-Z_]+: /, ""));
   return result.result_summary;
 }
@@ -65,6 +68,7 @@ async function choose(kind) {
   if (mode.value === kind) return;
   mode.value = kind;
   error.value = "";
+  progress.value = null;
   if (kind === "date") {
     rules.classification_criteria =
       "기록에 명시된 날짜를 우선하고 없으면 다음 수정일을 사용해 연월별로 정리한다. " +

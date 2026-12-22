@@ -60,8 +60,8 @@ function copy() {
 function openFolder() {
   invoke("open_log_dir").catch(() => (note.value = "로그 폴더를 열지 못했습니다."));
 }
-// 방금 난 오류는 끝에 있다
-watch(text, () => view.value?.scrollTo(0, view.value.scrollHeight), { flush: "post" });
+// 방금 난 오류는 끝에 있다. 작업 목록이 늦게 와도 로그 폭이 바뀌므로 다시 내린다
+watch([text, jobs], () => view.value?.scrollTo(0, view.value.scrollHeight), { flush: "post" });
 onMounted(load);
 </script>
 
