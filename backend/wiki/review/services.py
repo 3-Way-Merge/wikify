@@ -276,9 +276,9 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
     """Dreaming이 숨긴 고아 문서를 DB에서 완전 삭제(`purge`)하거나 숨긴 채 둔다(`keep_hidden`).
 
     현재 버전이 아직 Dreaming 숨김 버전인 문서만 처리하고 그 id를 돌려준다. 그 사이 되살렸거나
-    다시 컴파일돼 보이게 된 문서는 건드리지 않는다. `purge`는 원문 삭제의 완전 삭제와 같이
-    이력·제안·챗 기록을 지우고, 그 이력만 인용하던 숨긴 원문(`archived_at`)의 행도 지운 뒤
-    커밋 뒤 DB 파일을 정리한다.
+    다시 컴파일돼 보이게 된 문서는 건드리지 않는다. `purge`는 그 사이 복원 제안이 생겨 목록
+    (`dreaming_orphans`)에서 빠진 문서도 뺀다. 원문 삭제의 완전 삭제와 같이 이력·제안·챗 기록을
+    지우고, 그 이력만 인용하던 숨긴 원문(`archived_at`)의 행도 지운 뒤 커밋 뒤 DB 파일을 정리한다.
     """
     with transaction.atomic():
         advisory_xact_lock(SOURCE_LOCK)
@@ -310,7 +310,8 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
                 wiki_page__in=pages, author_type=WikiVersion.AuthorType.USER
             ).values_list("wiki_page_id", flat=True)
         )
-        ids = [str(page.pk) for page in pages if page.pk not in written]
+        listed = {o["wiki_page_id"] for o in dreaming_orphans()}
+        ids = [str(p.pk) for p in pages if p.pk not in written and str(p.pk) in listed]
         held = set(
             WikiCitation.objects.filter(
                 wiki_version__wiki_page_id__in=ids,
