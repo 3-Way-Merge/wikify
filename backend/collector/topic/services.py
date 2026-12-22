@@ -19,6 +19,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from html import unescape
+from html.entities import html5
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -130,6 +132,19 @@ def _plain(raw: str, *, html: bool = False) -> str:
     return "\n\n".join(p for p in paragraphs if p)
 
 
+def _title(element: ET.Element | None) -> str:
+    """제목 한 줄. 두 번 이스케이프해 보내는 피드(Django 블로그의 `&#x27;`)가 있어 한 번 더 푼다.
+
+    숫자와 HTML 이름만 푼다. `unescape`는 모르는 이름의 앞부분(`&params;`의 `&para`)도 바꾼다.
+    """
+    text = re.sub(
+        r"&(#?\w+;)",
+        lambda m: unescape(m[0]) if m[1][0] == "#" or m[1] in html5 else m[0],
+        _text(element),
+    )
+    return " ".join(_plain(text).split())
+
+
 def _utc(parse, raw: str) -> datetime | None:
     """날짜가 없거나 읽을 수 없으면 None. 시간대가 없으면 UTC로 본다."""
     try:
@@ -186,7 +201,7 @@ def _atom_entry(entry: ET.Element, channel: str) -> FeedEntry | None:
     authors = (_plain(_text(a.find(f"{ATOM}name"))) for a in entry.findall(f"{ATOM}author"))
     return FeedEntry(
         external_id=external_id,
-        title=" ".join(_plain(_text(entry.find(f"{ATOM}title"))).split()) or link,
+        title=_title(entry.find(f"{ATOM}title")) or link,
         link=link,
         published_at=published or updated,
         time=updated or published,
@@ -207,7 +222,7 @@ def _rss_entry(item: ET.Element) -> FeedEntry | None:
     published = _utc(parsedate_to_datetime, _text(item.find("pubDate")))
     return FeedEntry(
         external_id=external_id,
-        title=" ".join(_plain(_text(item.find("title"))).split()) or link,
+        title=_title(item.find("title")) or link,
         link=link,
         published_at=published,
         time=published,

@@ -352,6 +352,9 @@ label {
 summary {
   cursor: pointer;
 }
+details > small {
+  display: block;
+}
 .check {
   display: flex;
   align-items: center;

@@ -448,6 +448,29 @@ def test_angle_brackets_in_plain_text_are_kept_and_only_html_is_stripped(feeds, 
     _assert_converged(root)
 
 
+def test_twice_escaped_titles_are_unescaped_once(feeds, root, topics):
+    # 실제 Django 블로그 피드처럼 제목을 두 번 이스케이프해 보내면 XML을 읽은 뒤에도 엔티티가 남는다
+    feeds.payloads[RSS_URL] = _rss(
+        _item(SHARED_LINK, "Foundation&#x27;s Q&A: Vec&lt;T&gt;", "첫 글"),
+        _item(CHUNKING_LINK, "Q&A: &params, &params; for $p<q$", "둘째 글"),
+    )
+    _collect(topic_ids=[topics.blog.pk])
+
+    shared = _document(SHARED_LINK)
+    assert shared.title == "Foundation's Q&A: Vec<T>"
+    assert SourceVersion.objects.get(document=shared).body_md.splitlines()[0] == f"# {shared.title}"
+    assert _document(CHUNKING_LINK).title == "Q&A: &params, &params; for $p<q$"
+
+    feeds.payloads[RSS_URL] = (
+        '<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">'
+        f'<entry><title type="html">Atom&amp;#x27;s</title><link href="{BLOG}/atom"/>'
+        "<updated>2026-12-21T09:00:00Z</updated><summary>본문</summary></entry></feed>"
+    ).encode()
+    _collect(topic_ids=[topics.blog.pk])
+    assert _document(f"{BLOG}/atom").title == "Atom's"
+    _assert_converged(root)
+
+
 def test_duplicate_entries_within_one_feed_keep_the_first(feeds, root, topics):
     feeds.payloads[RSS_URL] = _rss(
         _item(SHARED_LINK, "RAG 입문", "첫 항목"),

@@ -63,6 +63,7 @@ async function loadFolders() {
 // 뒤에서 이어 찾는다. 찾는 동안에도 고르고 가져올 수 있다. 토큰은 입력 칸 값을 그대로 다시 보낸다.
 const preview = ref(null); // { pages }: 지금까지 찾은 페이지(page_id로 합침, 찾은 순서)
 const checked = ref([]);
+const skippedDatabases = ref(new Set()); // Notion이 조회를 거절해 목록에 없는 하위 DB의 id
 const cursor = ref(null); // 아직 찾을 하위 페이지가 남았으면 이어 찾기 값
 const discovering = ref(false);
 const paused = ref(null); // { message }: 응답 지연·오류로 멈춤. [이어서 찾기]로 같은 자리부터 다시
@@ -81,6 +82,7 @@ function stopDiscovery() {
 function resetPreview() {
   stopDiscovery();
   preview.value = null;
+  skippedDatabases.value.clear();
   cursor.value = null;
   paused.value = null;
   waitUntil = 0;
@@ -137,6 +139,7 @@ function cascade(page, on) {
 // 미리보기 응답 하나를 반영한다. 계속 찾아도 되면 true
 function applyPreview(res) {
   addPages(res.pages);
+  res.skipped_database_ids.forEach((id) => skippedDatabases.value.add(id));
   cursor.value = res.next_cursor;
   waitUntil = res.stop_reason === "rate_limited" ? Date.now() + res.retry_after * 1000 : 0;
   if (res.stop_reason === "timeout") {
@@ -463,6 +466,11 @@ defineExpose({ working: computed(() => busy.value || connecting.value) });
                 {{ paused?.message }} 아직 찾지 못한 하위 페이지가 있습니다.
                 <button type="button" class="link" @click="discover">이어서 찾기</button>
               </template>
+            </p>
+            <p v-if="skippedDatabases.size" class="hint" role="status">
+              하위 데이터베이스 {{ skippedDatabases.size }}개는 Notion이 조회를 거절해 목록에
+              없습니다. 다른 곳의 데이터베이스를 보여 주는 보기, 데이터 소스가 여러 개인
+              데이터베이스, 이 토큰에 공유되지 않은 데이터베이스는 읽지 못합니다.
             </p>
             <label class="choice"
               ><input

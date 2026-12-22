@@ -33,6 +33,7 @@ const selected = ref([]);
 const fresh = ref([]);
 
 const schemas = ref(null);
+const schemasFailed = ref(false);
 const schemaId = ref("");
 // 스키마 편집 패널: 고른 스키마 rules_json의 사본. null이면 닫힘
 const editing = ref(null);
@@ -95,7 +96,7 @@ async function loadSchemas() {
     const preset = schemas.value.find((s) => s.name === "개념 위키") ?? schemas.value[0];
     schemaId.value = preset?.id ?? "";
   } catch {
-    schemas.value = [];
+    schemasFailed.value = true;
   }
 }
 
@@ -418,8 +419,11 @@ onMounted(async () => {
         <p v-if="schemaNote" class="notice" role="status">{{ schemaNote }}</p>
       </div>
       <div class="form bare compile-row">
-        <p v-if="schemas && !schemas.length" class="save-error">
-          사용할 스키마가 없습니다. 스키마 목록을 불러오지 못했거나 프리셋이 적재되지 않았습니다.
+        <p v-if="schemasFailed" class="save-error" role="alert">
+          스키마 목록을 불러오지 못했습니다.
+        </p>
+        <p v-else-if="schemas && !schemas.length" class="save-error">
+          사용할 스키마가 없습니다. 프리셋이 적재되지 않았습니다.
         </p>
         <label v-else>
           스키마
