@@ -1070,6 +1070,30 @@ def test_page_losing_its_only_evidence_is_hidden_once_with_history_kept(concept,
     }
 
 
+def test_hiding_left_by_an_earlier_run_happens_even_when_every_new_source_fails(
+    concept, monkeypatch
+):
+    """늘 실패하는 원문 하나가 남아 있어도 지난 실행이 못 끝낸 숨김은 다음 실행이 마친다."""
+    document, page = _orphan_setup(concept)
+    v2 = SourceVersion.objects.get(document=document, version_no=2)
+    Job.objects.create(
+        job_type="dreaming",
+        input_hash="x",
+        status="succeeded",
+        result_summary={"source_version_ids": [str(v2.pk)]},
+    )
+    _syn_source("늘실패", _paragraphs("늘실패"))
+
+    def fail(*args):
+        raise CitationVerificationFailed()
+
+    monkeypatch.setattr(mock, "dreaming_result", fail)
+
+    with pytest.raises(CitationVerificationFailed):
+        run_dreaming()
+    assert not visible_pages().filter(pk=page.pk).exists()
+
+
 def test_edit_started_before_hiding_conflicts_instead_of_overwriting(concept):
     """숨기기 전 버전을 열어 둔 편집은 기존 동시 편집 보호(409)를 그대로 받는다."""
     _, page = _orphan_setup(concept, "동시편집")
