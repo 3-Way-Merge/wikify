@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::http::{Request, Response, StatusCode};
+use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
 
@@ -467,20 +468,42 @@ fn get_logs(app: AppHandle) -> Result<Logs, String> {
     })
 }
 
-#[tauri::command]
-fn open_log_dir(app: AppHandle) -> Result<(), String> {
+fn open_in_os(windows: &[&str], target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
     let opener = if cfg!(windows) {
-        "explorer"
+        windows
     } else if cfg!(target_os = "macos") {
-        "open"
+        &["open"]
     } else {
-        "xdg-open"
+        &["xdg-open"]
     };
-    Command::new(opener)
-        .arg(data_path(&app)?)
+    Command::new(opener[0])
+        .args(&opener[1..])
+        .arg(target)
         .spawn()
         .map(drop)
         .map_err(|_| "OPEN_FAILED".into())
+}
+
+#[tauri::command]
+fn open_log_dir(app: AppHandle) -> Result<(), String> {
+    open_in_os(&["explorer"], data_path(&app)?)
+}
+
+// 앱 화면의 주소는 macOS·Linux가 tauri://localhost, Windows가 http://tauri.localhost, 개발 중에는 localhost다.
+fn is_external(url: &tauri::Url) -> bool {
+    let host = url.host_str();
+    let app = host == Some("tauri.localhost") || (tauri::is_dev() && host == Some("localhost"));
+    matches!(url.scheme(), "http" | "https") && !app
+}
+
+// 바깥 주소는 기본 브라우저로 넘긴다. 앱 창을 덮은 페이지는 wikify:// 프록시로 로컬 API를 부를 수 있다.
+fn open_external(url: &tauri::Url) -> bool {
+    let external = is_external(url);
+    if external {
+        // explorer는 쉼표나 등호가 든 주소를 자기 옵션으로 읽을 수 있다.
+        let _ = open_in_os(&["rundll32", "url.dll,FileProtocolHandler"], url.as_str());
+    }
+    external
 }
 
 #[tauri::command]
@@ -639,6 +662,16 @@ fn main() {
             let app = ctx.app_handle().clone();
             thread::spawn(move || responder.respond(handle_protocol(&app, &request)));
         })
+        .setup(|app| {
+            WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_navigation(|url| !open_external(url))
+                .on_new_window(|url, _| {
+                    open_external(&url);
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             start_backend,
             get_settings,
@@ -660,6 +693,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_outside_pages_leave_the_app_window() {
+        let external = |url: &str| is_external(&url.parse().unwrap());
+        assert!(external("https://example.com/a?b=1&c=2"));
+        assert!(external("http://tauri.localhost.example.com/"));
+        for app in [
+            "tauri://localhost/wiki/rag",
+            "http://tauri.localhost/wiki/rag",
+            "http://localhost:5173/",
+            "wikify://localhost/api/health/",
+            "about:blank",
+        ] {
+            assert!(!external(app), "{app}");
+        }
+    }
 
     #[test]
     fn settings_diff_and_collision() {

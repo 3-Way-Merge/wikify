@@ -231,8 +231,9 @@ function startEdit() {
   editing.value = true;
 }
 
-function cancelEdit() {
-  if (dirty.value && !window.confirm("저장하지 않은 변경 사항을 버릴까요?")) return;
+// 데스크톱의 window.confirm은 dialog 플러그인이 바꾼 비동기 함수라 항상 기다린다
+async function cancelEdit() {
+  if (dirty.value && !(await window.confirm("저장하지 않은 변경 사항을 버릴까요?"))) return;
   const shouldReload = Boolean(conflict.value || pendingReloadAfterEdit);
   editing.value = false;
   editBaseVersion.value = null;
@@ -275,7 +276,11 @@ async function save() {
 }
 
 async function loadLatest() {
-  if (!window.confirm("지금 초안을 버리고 최신본을 불러올까요? 남길 내용은 먼저 복사해 두세요."))
+  if (
+    !(await window.confirm(
+      "지금 초안을 버리고 최신본을 불러올까요? 남길 내용은 먼저 복사해 두세요."
+    ))
+  )
     return;
   try {
     // 새 기준 버전 번호와 문장·출처까지 함께 받는다
@@ -296,9 +301,9 @@ const confirmLeave = () =>
   !dirty.value || window.confirm("저장하지 않은 변경 사항이 있습니다. 이 화면을 떠날까요?");
 onBeforeRouteLeave(confirmLeave);
 // 문서 사이 이동은 같은 화면의 slug만 바뀌므로 여기서도 막는다
-onBeforeRouteUpdate((to, from) => {
+onBeforeRouteUpdate(async (to, from) => {
   if (to.params.slug === from.params.slug) return;
-  if (!confirmLeave()) return false;
+  if (!(await confirmLeave())) return false;
   editing.value = false;
   editBaseVersion.value = null;
   editBaseBody.value = "";
