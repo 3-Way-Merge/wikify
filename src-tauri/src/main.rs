@@ -573,11 +573,19 @@ fn open_external(url: &tauri::Url) -> bool {
     external
 }
 
+// 앱 데이터 폴더 안은 받지 않는다. 전체 초기화가 topics/·media/를 지울 때 사용자가 고른 폴더까지 지운다.
+fn picked_folder(data_dir: &Path, path: &Path) -> Result<String, String> {
+    if path.starts_with(data_dir) {
+        return Err("INVALID_FOLDER".into());
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 async fn pick_folder(app: &AppHandle) -> Result<Option<String>, String> {
     // blocking 다이얼로그는 메인 스레드에서 부르면 교착되므로 별도 스레드에서 연다.
-    let app = app.clone();
+    let handle = app.clone();
     let picked =
-        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        tauri::async_runtime::spawn_blocking(move || handle.dialog().file().blocking_pick_folder())
             .await
             .map_err(|_| "DIALOG_FAILED".to_string())?;
     let Some(picked) = picked else {
@@ -586,7 +594,7 @@ async fn pick_folder(app: &AppHandle) -> Result<Option<String>, String> {
     let path = picked
         .into_path()
         .map_err(|_| "INVALID_FOLDER".to_string())?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    picked_folder(&data_path(app)?, &path).map(Some)
 }
 
 #[tauri::command]
@@ -891,6 +899,15 @@ mod tests {
         assert_eq!(left, ["models", "note.md", "settings.json"]);
         assert!(dir.join("models/model.onnx").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_inside_app_data_are_refused() {
+        let data = Path::new("/Users/me/Wikify");
+        for inside in ["", "topics", "topics/mine", "media/mine"] {
+            assert!(picked_folder(data, &data.join(inside)).is_err(), "{inside}");
+        }
+        assert!(picked_folder(data, Path::new("/Users/me/Wikify-notes")).is_ok());
     }
 
     #[test]
