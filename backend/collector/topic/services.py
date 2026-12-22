@@ -19,7 +19,7 @@ import threading
 import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -50,6 +50,9 @@ MAX_FEED_BYTES = 2 * 1024 * 1024
 FEED_DEADLINE_SECONDS = 10.0
 # 처음 보는 글은 토픽마다 한 번에 최신 20건까지만 받는다. 새 원문마다 Dreaming LLM 호출이 생긴다
 MAX_NEW_ARTICLES_PER_TOPIC = 20
+# 처음 보는 글은 지난 수집 시각보다 이만큼 앞선 글까지 새 글로 본다. arXiv는 제출(<updated>) 뒤
+# 공개까지 주말·휴일이면 사흘 넘게 걸려(실측 83시간) 매일 수집해도 새 논문이 워터마크보다 이르다
+NEW_ARTICLE_LOOKBACK = timedelta(days=7)
 ARXIV_MAX_RESULTS = 50
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 NEWS_RSS_URL = "https://news.google.com/rss/search"
@@ -161,9 +164,13 @@ def _text(element: ET.Element | None) -> str:
     return "".join(element.itertext()).strip() if element is not None else ""
 
 
-def _plain(raw: str) -> str:
-    """HTML 태그를 벗기고 NFC로 맞춘 뒤 문단 안 공백을 한 칸으로 줄인다(같은 글이면 같은 해시)."""
-    if "<" in raw:
+def _plain(raw: str, *, html: bool = False) -> str:
+    """NFC로 맞추고 문단 안 공백을 한 칸으로 줄인다(같은 글이면 같은 해시).
+
+    HTML로 온 본문(RSS `description`, Atom `type="html"`)만 태그를 벗긴다. 제목과 일반 텍스트의
+    `<`는 글자다(arXiv 초록의 `$p<q$`, 제목의 `Vec<T>`).
+    """
+    if html and "<" in raw:
         raw = BeautifulSoup(raw, "html.parser").get_text(" ")
     text = unicodedata.normalize("NFC", normalize_newlines(raw))
     paragraphs = (" ".join(part.split()) for part in re.split(r"\n\s*\n", text))
@@ -212,14 +219,16 @@ def _link_identity(link: str) -> tuple[str, str] | None:
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest(), canonical
 
 
-def _entry(external_id, link, *, title, published, updated, summary, authors=()) -> FeedEntry:
+def _entry(
+    external_id, link, *, title, published, updated, summary, html_summary, authors=()
+) -> FeedEntry:
     return FeedEntry(
         external_id=external_id,
         title=" ".join(_plain(title).split()) or link,
         link=link,
         published_at=published or updated,
         updated_at=updated,
-        summary=_plain(summary),
+        summary=_plain(summary, html=html_summary),
         authors=authors,
     )
 
@@ -247,13 +256,17 @@ def _atom_entry(entry: ET.Element, channel: str) -> FeedEntry | None:
             return None
         external_id, link = identity
     authors = (_plain(_text(a.find(f"{ATOM}name"))) for a in entry.findall(f"{ATOM}author"))
+    summary = entry.find(f"{ATOM}summary")
+    if not _text(summary):
+        summary = entry.find(f"{ATOM}content")
     return _entry(
         external_id,
         link,
         title=_text(entry.find(f"{ATOM}title")),
         published=_iso_time(_text(entry.find(f"{ATOM}published"))),
         updated=_iso_time(_text(entry.find(f"{ATOM}updated"))),
-        summary=_text(entry.find(f"{ATOM}summary")) or _text(entry.find(f"{ATOM}content")),
+        summary=_text(summary),
+        html_summary=summary is not None and summary.get("type") == "html",
         authors=tuple(name for name in authors if name),
     )
 
@@ -272,6 +285,7 @@ def _rss_entry(item: ET.Element) -> FeedEntry | None:
         published=_rfc822_time(_text(item.find("pubDate"))),
         updated=None,
         summary=_text(item.find("description")),
+        html_summary=True,
     )
 
 
@@ -347,8 +361,8 @@ def _collect_topic(topic: Topic) -> tuple[dict, list[SaveSourceResult]]:
     """한 토픽의 피드를 읽어 저장한다. `entries`는 언제나 `ENTRY_OUTCOMES` 합계와 같다.
 
     이미 아는 글(같은 `external_id`)은 날짜와 관계없이 해시를 비교해 바뀌었으면 새 버전을 만든다.
-    처음 보는 글은 `last_collected_at` 이후 글만 최신순으로 상한까지 받는다. 워터마크는 피드를
-    읽고 모든 항목을 저장했을 때만 피드를 읽기 시작한 시각으로 옮긴다.
+    처음 보는 글은 `last_collected_at` 7일 전 이후 글만 최신순으로 상한까지 받는다. 워터마크는
+    피드를 읽고 모든 항목을 저장했을 때만 피드를 읽기 시작한 시각으로 옮긴다.
     """
     started_at = timezone.now()
     resource = safe_fetch_bytes(
@@ -381,6 +395,8 @@ def _collect_topic(topic: Topic) -> tuple[dict, list[SaveSourceResult]]:
         ).values_list("external_id", "archived_at")
     )
     since = topic.last_collected_at
+    # 겹쳐 읽는 구간의 아는 글은 위에서 해시 비교로 걸러지므로 다시 저장되지 않는다
+    threshold = since - NEW_ARTICLE_LOOKBACK if since is not None else None
     todo, fresh = [], []
     for entry in candidates:
         if entry.external_id in known:
@@ -388,7 +404,7 @@ def _collect_topic(topic: Topic) -> tuple[dict, list[SaveSourceResult]]:
                 counts["archived"] += 1  # 사용자가 지운 원문은 되살리지 않는다
             else:
                 todo.append(entry)
-        elif since is not None and entry.time is not None and entry.time < since:
+        elif threshold is not None and entry.time is not None and entry.time < threshold:
             counts["old"] += 1
         else:
             fresh.append(entry)
@@ -434,7 +450,8 @@ def _collect_topic(topic: Topic) -> tuple[dict, list[SaveSourceResult]]:
             logger.warning("Topic %s watermark save failed with %s", topic.pk, type(exc).__name__)
             report.update(status="failed", error_code="WATERMARK_SAVE_FAILED")
 
-    # 피드가 지난 수집 시각까지 거슬러 가지 않거나 상한에 걸리면 그 사이 글이 빠졌을 수 있다
+    # 피드가 지난 수집 시각까지 거슬러 가지 않거나 상한에 걸리면 그 사이 글이 빠졌을 수 있다.
+    # 기준은 겹쳐 읽는 구간이 아니라 지난 수집 시각이다(짧은 피드가 매번 경고하지 않게)
     dated = [entry.time for entry in unique.values() if entry.time is not None]
     gap_to = None
     if since is not None and counts["capped"]:
@@ -576,6 +593,8 @@ def collect_active_topics(*, topic_ids=None) -> dict:
     for result in results:
         by_document.setdefault(result.document.pk, result)
     summary = build_collect_result_summary(list(by_document.values()))
+    # 채널마다 요약이 달라 한 실행에서 같은 글에 버전이 둘 생길 수 있어 버전은 모두 센다
+    summary["versions_created"] = sum(1 for result in results if result.created_version)
     summary.update(
         topics=reports,
         topics_failed=[r["topic_id"] for r in reports if r["status"] == "failed"],

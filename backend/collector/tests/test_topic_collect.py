@@ -14,6 +14,7 @@ import errno
 import os
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
@@ -33,6 +34,7 @@ from wiki.models import Job
 RSS_URL = "https://blog.example.com/feed.xml"
 SHARED_LINK = "https://blog.example.com/posts/rag-intro"
 CHUNKING_LINK = "https://blog.example.com/posts/chunking"
+BLOG = "https://blog.example.com/posts"
 NEWS_LONG_LINK = "https://news.google.com/rss/articles/CBMi" + "a" * 300 + "?oc=5"
 PUB = "Mon, 21 Dec 2026 09:00:00 GMT"
 
@@ -285,6 +287,24 @@ def test_same_article_through_two_topics_in_either_order_is_one_document(feeds, 
     _assert_converged(root)
 
 
+def test_same_link_with_other_summaries_counts_every_version_and_then_settles(feeds, root, topics):
+    # 뉴스와 블로그가 같은 글을 다른 요약으로 실으면 나중 토픽이 v2를 한 번 만들고 그 뒤는 그대로
+    feeds.payloads[RSS_URL] = _rss(_item(SHARED_LINK, "RAG 입문", "블로그가 쓴 다른 요약"))
+
+    first = _collect(topic_ids=[topics.news.pk, topics.blog.pk])
+
+    assert _report(first, topics.news)["created"] == 2
+    assert _report(first, topics.blog)["updated"] == 1
+    assert _db() == (2, 3)
+    assert (first["documents_collected"], first["versions_created"]) == (2, 3)
+
+    again = _collect(topic_ids=[topics.news.pk, topics.blog.pk])
+    assert again["versions_created"] == 0
+    assert [r["unchanged"] for r in again["topics"]] == [2, 1]
+    assert _db() == (2, 3)
+    _assert_converged(root)
+
+
 # 3. 같은 URL의 내용이 바뀜 ------------------------------------------------------------------
 
 
@@ -433,6 +453,36 @@ def test_latin1_and_undecodable_feeds(feeds, root, topics):
     feeds.payloads[RSS_URL] = b"<html><body>not a feed</body></html>"
     html = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
     assert (html["status"], html["error_code"]) == ("failed", "FEED_PARSE_ERROR")
+
+
+def test_angle_brackets_in_plain_text_are_kept_and_only_html_is_stripped(feeds, root, topics):
+    feeds.payloads[services.ARXIV_API_URL] = _atom(
+        _entry("2412.00009v1", "Bounds for $p<q$ in Vec<T>", "We show $x<y$ and $a>b$ hold.")
+    )
+    feeds.payloads[RSS_URL] = _rss(
+        _item(CHUNKING_LINK, "Rust Vec<T> internals", "<p>Vec&lt;T&gt; 는 <b>힙</b>에 둡니다.</p>")
+    )
+    _collect(topic_ids=[topics.arxiv.pk, topics.blog.pk])
+
+    paper = _document("arxiv:2412.00009")
+    assert paper.title == "Bounds for $p<q$ in Vec<T>"
+    assert "\nWe show $x<y$ and $a>b$ hold.\n" in SourceVersion.objects.get(document=paper).body_md
+    post = _document(CHUNKING_LINK)
+    assert post.title == "Rust Vec<T> internals"
+    assert SourceVersion.objects.get(document=post).body_md.endswith("\nVec<T> 는 힙 에 둡니다.\n")
+
+    # Atom은 type="html"일 때만 HTML이다
+    feeds.payloads[RSS_URL] = (
+        '<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">'
+        f'<entry><title>Atom html</title><link href="{BLOG}/atom"/>'
+        "<updated>2026-12-21T09:00:00Z</updated>"
+        '<summary type="html">&lt;p&gt;a &amp;lt; b&lt;/p&gt;</summary></entry></feed>'
+    ).encode()
+    _collect(topic_ids=[topics.blog.pk])
+    assert SourceVersion.objects.get(document=_document(f"{BLOG}/atom")).body_md.endswith(
+        "\na < b\n"
+    )
+    _assert_converged(root)
 
 
 # 5. 한 피드 안의 중복 항목 -----------------------------------------------------------------
@@ -853,28 +903,46 @@ def test_files_of_deleted_sources_are_counted_as_orphans_not_removed(feeds, root
 # 12. 워터마크는 시도가 아니라 결과를 나타낸다 ------------------------------------------------
 
 
-def test_watermark_admits_only_new_articles_and_flags_possible_gap(feeds, root, topics):
+def test_late_listed_articles_dated_before_the_watermark_are_still_new(feeds, root, topics):
+    _collect(topic_ids=[topics.blog.pk])
+    since = Topic.objects.get(pk=topics.blog.pk).last_collected_at
+    assert since is not None
+
+    def before(delta):
+        return format_datetime(since - delta, usegmt=True)
+
+    # arXiv처럼 지난 수집 전에 제출됐지만 이제야 피드에 나온 글은 새 글이다
+    feeds.payloads[RSS_URL] = _rss(
+        _item(SHARED_LINK, "RAG 입문", "검색 증강 생성 입문"),
+        _item(f"{BLOG}/late-1h", "한 시간 늦게 나온 글", pub=before(timedelta(hours=1))),
+        _item(f"{BLOG}/late-3d", "주말 지나 나온 글", pub=before(timedelta(days=3, hours=11))),
+        _item(f"{BLOG}/stale", "오래된 글", pub=before(timedelta(days=8))),
+    )
+    report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
+
+    assert _counts(report, "entries", "created", "unchanged", "old", "possible_gap") == {
+        "entries": 4, "created": 2, "unchanged": 1, "old": 1, "possible_gap": None,
+    }  # fmt: skip
+    assert not SourceDocument.objects.filter(external_id=f"{BLOG}/stale").exists()
+
+
+def test_feed_not_reaching_back_to_the_last_collection_flags_possible_gap(feeds, root, topics):
     since = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
     Topic.objects.filter(pk=topics.blog.pk).update(last_collected_at=since)
     feeds.payloads[RSS_URL] = _rss(
-        _item("https://blog.example.com/posts/new", "새 글", pub="Tue, 22 Dec 2026 01:00:00 GMT"),
-        _item("https://blog.example.com/posts/old", "예전 글", pub="Mon, 21 Dec 2026 11:00:00 GMT"),
+        _item(f"{BLOG}/new", "새 글", pub="Tue, 22 Dec 2026 03:00:00 GMT"),
     )
 
-    report = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)
-
-    assert _counts(report, "created", "old", "possible_gap") == {
-        "created": 1,
-        "old": 1,
-        "possible_gap": None,
-    }
-
-    Topic.objects.filter(pk=topics.blog.pk).update(last_collected_at=since)
-    feeds.payloads[RSS_URL] = _rss(
-        _item("https://blog.example.com/posts/new2", "새 글2", pub="Tue, 22 Dec 2026 03:00:00 GMT"),
-    )
     gap = _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)["possible_gap"]
     assert gap == {"from": since.isoformat(), "to": "2026-12-22T03:00:00+00:00"}
+
+    # 지난 수집 직후라 피드가 그 시각까지 거슬러 가면 7일보다 짧아도 경고하지 않는다
+    feeds.payloads[RSS_URL] = _rss(
+        _item(f"{BLOG}/new", "새 글", pub="Tue, 22 Dec 2026 03:00:00 GMT"),
+        _item(f"{BLOG}/prev", "지난 수집 전 글", pub="Mon, 21 Dec 2026 11:00:00 GMT"),
+    )
+    Topic.objects.filter(pk=topics.blog.pk).update(last_collected_at=since)
+    assert _report(_collect(topic_ids=[topics.blog.pk]), topics.blog)["possible_gap"] is None
 
 
 def test_cap_limits_new_articles_and_reports_the_skipped_window(feeds, root, topics, monkeypatch):
