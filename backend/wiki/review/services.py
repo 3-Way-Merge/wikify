@@ -333,20 +333,27 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
 
 
 def latest_briefing() -> dict:
-    """가장 최근에 성공한 Dreaming의 요약. 이력이 없으면 값이 빈 카드를 돌려준다."""
-    job = (
-        Job.objects.filter(job_type=Job.JobType.DREAMING, status=Job.Status.SUCCEEDED)
-        .order_by("-finished_at")
-        .first()
-    )
-    pending = Proposal.objects.filter(status=Proposal.Status.PENDING).count()
+    """가장 최근에 성공한 Dreaming의 요약. 이력이 없으면 값이 빈 카드를 돌려준다.
+
+    `last_failed_at`은 그 성공 뒤에 실패한 Dreaming의 시각이다. 없으면 null이다.
+    """
+    runs = Job.objects.filter(job_type=Job.JobType.DREAMING).order_by("-finished_at")
+    job = runs.filter(status=Job.Status.SUCCEEDED).first()
+    failed = runs.filter(status=Job.Status.FAILED, finished_at__isnull=False)
+    if job is not None:
+        failed = failed.filter(finished_at__gt=job.finished_at)
+    now = {
+        "last_failed_at": failed.values_list("finished_at", flat=True).first(),
+        "pending_proposal_count": Proposal.objects.filter(status=Proposal.Status.PENDING).count(),
+        "hidden_page_count": len(dreaming_orphans()),
+    }
     if job is None:
         return {
             "job_id": None,
             "finished_at": None,
             "result_summary": None,
             "updated_pages": [],
-            "pending_proposal_count": pending,
+            **now,
         }
     summary = job.result_summary or {}
     versions = WikiVersion.objects.filter(id__in=summary.get("wiki_version_ids", []))
@@ -354,8 +361,11 @@ def latest_briefing() -> dict:
         "job_id": str(job.id),
         "finished_at": job.finished_at,
         "result_summary": {
-            key: summary.get(key, 0)
-            for key in ("sources_read", "pages_updated", "proposals_created")
+            **{
+                key: summary.get(key, 0)
+                for key in ("sources_read", "pages_updated", "proposals_created")
+            },
+            "sources_failed": len(summary.get("failed_source_version_ids", [])),
         },
         "updated_pages": [
             {
@@ -365,7 +375,7 @@ def latest_briefing() -> dict:
             }
             for v in versions.select_related("wiki_page").order_by("wiki_page__title")
         ],
-        "pending_proposal_count": pending,
+        **now,
     }
 
 
