@@ -1156,6 +1156,8 @@ def test_user_edited_page_is_left_to_review_instead_of_hidden(concept):
     assert page.current_version_no == 2 and memo in current_version(page).body_md
     review = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
     assert review.reason == Proposal.Reason.COMPACTION
+    # 수락하면 버전 기록에 남는 설명이다. 비우는 제안을 "다시 구성"이라고 적지 않는다
+    assert review.candidate_json["change_summary"].endswith("본문을 비움")
 
 
 def test_restored_page_is_not_hidden_again_and_gets_a_single_review(concept, settings):
@@ -1490,6 +1492,30 @@ def test_keep_hidden_closes_a_restore_proposal_made_while_the_dialog_was_open(co
     assert not Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).exists()
     assert [v.version_no for v in _versions(page)] == [1, 2, 3]
     assert not visible_pages().filter(pk=page.pk).exists()
+
+
+def test_purge_skips_a_page_whose_restore_proposal_was_made_while_the_dialog_was_open(
+    concept, settings
+):
+    """대화상자를 연 뒤 근거가 돌아와 목록에서 빠진 문서는 완전 삭제하지 않는다."""
+    page, x_doc, x_texts, _ = _two_source_orphan(concept)
+    _, still_orphan = _orphan_setup(concept, "그대로고아")
+    _dream()
+    api = _api(settings)
+    opened = [o["wiki_page_id"] for o in api.get("/api/wiki/orphans/").json()["results"]]
+    assert set(opened) == {str(page.pk), str(still_orphan.pk)}
+    _restore_x(x_doc, x_texts)
+    _dream()
+
+    res = api.post(
+        "/api/wiki/orphans/decision/", {"wiki_page_ids": opened, "action": "purge"}, format="json"
+    )
+
+    assert res.json()["wiki_page_ids"] == [str(still_orphan.pk)]
+    assert [v.version_no for v in _versions(page)] == [1, 2]
+    proposal = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    decide_proposal(proposal.id, "accept")
+    assert visible_pages().filter(pk=page.pk).exists()
 
 
 def test_restore_proposal_is_stale_after_the_user_rolls_back(concept):

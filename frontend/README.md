@@ -43,4 +43,4 @@ npm run dev            # http://localhost:5173, /api는 vite 프록시로 http:/
 - 챗봇 답의 `[n]`은 응답 `citations[n-1]`입니다(`docs/SPEC.md` 참조).
 - 본문 이미지는 수집기가 저장한 `/media/`만 그립니다(`lib/markdown.js`). 본문은 수집한 글을 LLM이 옮긴 것이라 외부 이미지 주소는 열람 사실을 밖으로 보냅니다.
 - 색·간격은 `styles/wikify.css`의 토큰만 씁니다(컴포넌트 scoped 스타일에 색 값을 직접 쓰지 않습니다). 화면마다 스크롤 영역은 `<main class="page">` 하나이고, 본문 열은 `.doc`(720px)입니다.
-- Job 폴링(`waitForJob`)은 화면을 떠날 때 `AbortSignal`로 멈추고, 10분이 지나면 안내 문구로 끝납니다. 새 화면에서 쓸 때도 `signal`을 넘깁니다.
+- Job 폴링(`waitForJob`)은 화면을 떠날 때 `AbortSignal`로 멈추고, 서버가 버려진 Job으로 보는 2시간이 지나면 안내 문구로 끝납니다. 새 화면에서 쓸 때도 `signal`을 넘깁니다. Dreaming과 문서 다듬기는 화면을 옮겨도 결과를 알려야 해서 넘기지 않습니다.

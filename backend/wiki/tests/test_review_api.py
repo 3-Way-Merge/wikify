@@ -1,9 +1,13 @@
+from datetime import timedelta
+
 import pytest
 from django.core.management import call_command
+from django.db import transaction
 from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.test import APIClient
 
+from wiki.compaction import hide_page
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import parse_candidate
 from wiki.review.services import STALE_PROPOSAL
@@ -159,7 +163,9 @@ def test_briefing_without_dreaming_returns_empty_card(api):
         "finished_at": None,
         "result_summary": None,
         "updated_pages": [],
+        "last_failed_at": None,
         "pending_proposal_count": 1,
+        "hidden_page_count": 0,
     }
 
 
@@ -171,7 +177,10 @@ def test_briefing_summarizes_latest_succeeded_dreaming(api):
         "proposals_created": 1,
         "wiki_version_ids": [str(v1.id)],
         "source_version_ids": [],
+        "failed_source_version_ids": ["x"],
     }
+    old = timezone.now() - timedelta(days=1)
+    Job.objects.create(job_type="dreaming", input_hash="z", status="failed", finished_at=old)
     job = Job.objects.create(
         job_type="dreaming",
         input_hash="x",
@@ -188,13 +197,34 @@ def test_briefing_summarizes_latest_succeeded_dreaming(api):
         "finished_at",
         "result_summary",
         "updated_pages",
+        "last_failed_at",
         "pending_proposal_count",
+        "hidden_page_count",
     }
     assert body["job_id"] == str(job.id)
-    assert body["result_summary"] == {"sources_read": 2, "pages_updated": 1, "proposals_created": 1}
+    assert body["result_summary"] == {
+        "sources_read": 2,
+        "sources_failed": 1,
+        "pages_updated": 1,
+        "proposals_created": 1,
+    }
+    assert body["last_failed_at"] is None  # 성공보다 앞선 실패는 알리지 않는다
     assert body["updated_pages"] == [
         {"wiki_page_id": CHUNKING_ID, "title": "청킹", "change_summary": v1.change_summary}
     ]
+
+    Job.objects.filter(input_hash="y").update(finished_at=timezone.now())
+    with transaction.atomic():
+        hide_page(
+            WikiPage.objects.select_for_update().get(pk=CHUNKING_ID),
+            v1,
+            change_summary="숨김",
+            author_type="llm",
+            dreaming_orphan=True,
+        )
+    after_failure = api.get("/api/briefing/latest/").json()
+    assert after_failure["job_id"] == str(job.id) and after_failure["last_failed_at"]
+    assert after_failure["hidden_page_count"] == 1
 
 
 def test_accepting_delete_does_not_revive_a_duplicate_marker(api):

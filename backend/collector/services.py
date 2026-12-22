@@ -210,11 +210,11 @@ def preview_notion(
                     queue.rotate(-1)
                     stop_reason = None if moved else "timeout"
                 break
-            except (NotionPageAccessError, InvalidSourceInputError) as exc:
+            except (NotionPageAccessError, InvalidSourceInputError):
                 # 지워졌거나 연결이 끊긴 하위 페이지·블록(403·404)과 API가 읽어 주지 않는 블록(400,
-                # AI 블록 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
+                # AI 블록·링크된 DB 뷰 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
                 if UUID(item["block_id"]).hex == root_id or (
-                    item["kind"] == "database" and isinstance(exc, InvalidSourceInputError)
+                    item["kind"] == "database" and item["cursor"]
                 ):
                     raise
                 queue.popleft()
@@ -524,11 +524,12 @@ def _drop_rows(document: SourceDocument, *, purge: bool) -> None:
 def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, int]:
     """원문을 삭제한다. 돌려주는 값은 (`"deleted"`|`"archived"`, 재구성 Job|None, 고아 문서 수).
 
-    위키가 한 번도 인용하지 않은 원문은 행을 지운다. 인용된 원문은 과거 버전의 출처가 가리키고
-    있어(`WikiCitation` PROTECT) `archived_at`만 찍어 숨긴다. 현재 버전이 이 원문을 인용하는 문서 중
-    남은 원문이 없는 문서(고아)는 `orphans`대로 숨기거나(`hide`) 이력째 지우고(`purge`), 남은 원문이
-    있는 문서는 다시 구성하는 제안 Job을 시작한다. `purge`로 인용이 모두 사라진 숨긴 원문(이 원문과,
-    고아의 이력이 인용하던 앞서 숨긴 원문)은 행도 지운다 (docs/SPEC.md §4.4).
+    위키가 한 번도 인용하지 않은 원문은 행을 지운다(토픽이 모은 글은 `purge`일 때만). 인용된 원문은
+    과거 버전의 출처가 가리키고 있어(`WikiCitation` PROTECT) `archived_at`만 찍어 숨긴다. 현재
+    버전이 이 원문을 인용하는 문서 중 남은 원문이 없는 문서(고아)는 `orphans`대로 숨기거나(`hide`)
+    이력째 지우고(`purge`), 남은 원문이 있는 문서는 다시 구성하는 제안 Job을 시작한다. `purge`로
+    인용이 모두 사라진 숨긴 원문(이 원문과, 고아의 이력이 인용하던 앞서 숨긴 원문)은 행도 지운다
+    (docs/SPEC.md §4.4).
     """
     purge = orphans == "purge"
     with transaction.atomic():
@@ -543,7 +544,9 @@ def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, 
             raise SourceDeleteBlockedError()
         if purge:
             transaction.on_commit(compact_database)
-        if not citations.exists():
+        # 토픽이 모은 글은 행을 지우면 다음 수집에서 다시 들어온다
+        keep_row = not purge and document.source_type == SourceDocument.SourceType.TOPIC_AUTO
+        if not citations.exists() and not keep_row:
             _drop_rows(document, purge=purge)
             return "deleted", None, 0
 

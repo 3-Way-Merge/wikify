@@ -1,3 +1,10 @@
+<script>
+import { ref } from "vue";
+// 문서나 화면을 옮겨도 이어지는 작업 표시. 화면마다 새로 그려지므로 모듈에 둔다
+const dreaming = ref(false);
+const compacting = ref(false);
+</script>
+
 <script setup>
 // S03 위키 워크스페이스: 사이드바 문서 목록·목차, 가운데 본문(브리핑·직접 편집), 필요할 때 여는 우측 출처·질문 패널
 import {
@@ -7,7 +14,6 @@ import {
   onBeforeUnmount,
   onMounted,
   reactive,
-  ref,
   watch,
 } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
@@ -139,20 +145,13 @@ const conflict = ref(null); // 409 VERSION_CONFLICT의 detail
 const saveError = ref("");
 const notice = ref("");
 const noticeProposalLink = ref(false);
-const compacting = ref(false);
-const dreaming = ref(false);
-const briefingKey = ref(0);
-let compactTimer = null;
-let dreamController = null;
 let pendingReloadAfterEdit = false;
 const dirty = computed(() => editing.value && draft.value !== editBaseBody.value);
 
-function stopCompactPoll() {
-  if (compactTimer) {
-    clearTimeout(compactTimer);
-    compactTimer = null;
-  }
-}
+// 작업 실패 문구. 온보딩과 달리 이 화면에는 설정 버튼이 있어 로그 위치만 알린다
+const failText = (what, job) =>
+  `${what}에 실패했습니다. ${job.error_message.replace(/^[A-Z_]+: /, "")}` +
+  (isDesktop ? " 자세한 기록은 설정의 [문제 해결 로그]에 있습니다." : "");
 
 async function runDreamingNow() {
   if (dreaming.value) return;
@@ -160,35 +159,32 @@ async function runDreamingNow() {
   saveError.value = "";
   notice.value = "";
   noticeProposalLink.value = false;
-  dreamController = new AbortController();
   try {
     const { job_id: jobId } = await api("/wiki/dreaming/run/", { method: "POST", body: {} });
-    const job = await waitForJob(jobId, () => {}, dreamController.signal);
-    if (job.status === "succeeded") {
-      const s = job.result_summary || {};
-      const read = s.sources_read ?? 0;
-      const updated = (s.pages_updated ?? 0) + (s.pages_created ?? 0);
-      const proposals = s.proposals_created ?? 0;
-      notice.value = `Dreaming 완료: 원문 ${read}건 처리, 위키 ${updated}건 반영, 제안 ${proposals}건`;
-      noticeProposalLink.value = proposals > 0;
-      await pages.load();
-      briefingKey.value += 1;
-      // 근거를 잃어 숨긴 문서가 생겼으면 AppShell의 고아 정리 대화상자가 묻는다
-      window.dispatchEvent(new CustomEvent("wikify:dreaming-finished"));
-      if (editing.value) {
-        pendingReloadAfterEdit = true;
-      } else if (currentSlug()) {
-        await open(currentSlug());
-      }
-    } else {
-      saveError.value = job.error_message || "Dreaming 실행에 실패했습니다.";
-    }
+    const job = await waitForJob(jobId);
+    await pages.load();
+    // 지금 보이는 화면이 받는다: 이 화면의 결과 안내, 제안 목록, AppShell의 고아 정리 대화상자
+    window.dispatchEvent(new CustomEvent("wikify:dreaming-finished", { detail: job }));
   } catch (e) {
-    if (e?.name !== "AbortError") saveError.value = errorText(e);
+    saveError.value = errorText(e);
   } finally {
     dreaming.value = false;
-    dreamController = null;
   }
+}
+
+function onDreamed({ detail: job }) {
+  if (job.status === "failed") {
+    saveError.value = `${failText("Dreaming", job)} 처리하지 못한 원문은 다음 Dreaming에서 다시 시도합니다.`;
+    return;
+  }
+  const s = job.result_summary;
+  const failed = s.failed_source_version_ids.length;
+  notice.value =
+    `Dreaming 완료: 원문 ${s.sources_read}건 처리, 위키 변경 ${s.pages_updated + s.pages_created}건, 제안 ${s.proposals_created}건.` +
+    (failed ? ` 원문 ${failed}건은 처리하지 못해 다음 Dreaming에서 다시 시도합니다.` : "");
+  noticeProposalLink.value = s.proposals_created > 0;
+  if (editing.value) pendingReloadAfterEdit = true;
+  else if (currentSlug() !== null) open(currentSlug());
 }
 
 async function startCompaction() {
@@ -197,41 +193,29 @@ async function startCompaction() {
   saveError.value = "";
   notice.value = "";
   noticeProposalLink.value = false;
-  const pageId = page.value.id;
+  const { id, title } = page.value;
   try {
-    const { job_id: jobId } = await api(`/wiki/pages/${pageId}/compact/`, {
-      method: "POST",
-      body: {},
-    });
-    const poll = async () => {
-      try {
-        const job = await api(`/jobs/${jobId}/`);
-        if (job.status === "queued" || job.status === "running") {
-          compactTimer = setTimeout(poll, 1000);
-          return;
-        }
-        compacting.value = false;
-        if (job.status === "succeeded") {
-          if (job.result_summary?.unchanged) {
-            notice.value = "현재 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.";
-          } else {
-            notice.value = "문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.";
-            noticeProposalLink.value = true;
-          }
-          pages.load().catch(() => {});
-        } else {
-          saveError.value = job.error_message || "문서 다듬기에 실패했습니다.";
-        }
-      } catch (e) {
-        compacting.value = false;
-        saveError.value = errorText(e);
-      }
-    };
-    await poll();
+    const { job_id: jobId } = await api(`/wiki/pages/${id}/compact/`, { method: "POST", body: {} });
+    const job = await waitForJob(jobId);
+    pages.load().catch(() => {});
+    window.dispatchEvent(new CustomEvent("wikify:compaction-finished", { detail: { job, title } }));
   } catch (e) {
-    compacting.value = false;
     saveError.value = errorText(e);
+  } finally {
+    compacting.value = false;
   }
+}
+
+function onCompacted({ detail: { job, title } }) {
+  if (job.status === "failed") {
+    saveError.value = failText(`‘${title}’ 문서 다듬기`, job);
+    return;
+  }
+  const { unchanged } = job.result_summary;
+  notice.value = unchanged
+    ? `‘${title}’ 문서가 이미 정리된 상태라 새 제안을 만들지 않았습니다.`
+    : `‘${title}’ 문서 다듬기 제안을 만들었습니다. Diff를 확인한 뒤 반영하세요.`;
+  noticeProposalLink.value = !unchanged;
 }
 
 // 다음 문서를 불러오는 동안에는 화면의 page가 아직 이전 문서다
@@ -323,10 +307,6 @@ onBeforeRouteUpdate((to, from) => {
   notice.value = "";
   noticeProposalLink.value = false;
   saveError.value = "";
-  stopCompactPoll();
-  dreamController?.abort();
-  compacting.value = false;
-  dreaming.value = false;
 });
 
 function onBeforeUnload(e) {
@@ -334,11 +314,15 @@ function onBeforeUnload(e) {
   e.preventDefault();
   e.returnValue = "";
 }
-onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
+onMounted(() => {
+  window.addEventListener("beforeunload", onBeforeUnload);
+  window.addEventListener("wikify:dreaming-finished", onDreamed);
+  window.addEventListener("wikify:compaction-finished", onCompacted);
+});
 onBeforeUnmount(() => {
-  stopCompactPoll();
-  dreamController?.abort();
   window.removeEventListener("beforeunload", onBeforeUnload);
+  window.removeEventListener("wikify:dreaming-finished", onDreamed);
+  window.removeEventListener("wikify:compaction-finished", onCompacted);
 });
 const exporting = ref(false);
 async function saveFile(vault) {
@@ -452,7 +436,7 @@ async function saveFile(vault) {
       </template>
     </template>
 
-    <BriefingCard :key="briefingKey" @open-page="openPage" />
+    <BriefingCard @open-page="openPage" />
     <main ref="scroller" class="page">
       <div class="doc">
         <template v-if="page">
@@ -508,13 +492,17 @@ async function saveFile(vault) {
 
         <div v-else-if="problem === 'missing'" class="empty">
           <b>문서를 찾을 수 없습니다</b>
-          <p>주소의 문서가 없거나 지워졌습니다. 왼쪽 목록에서 다른 문서를 골라 주세요.</p>
+          <p>
+            주소의 문서가 없거나, 숨겼거나 지운 문서입니다. 왼쪽 목록에서 다른 문서를 골라 주세요.
+          </p>
           <RouterLink class="link" to="/wiki">첫 문서 열기</RouterLink>
         </div>
         <div v-else-if="problem === 'empty'" class="empty">
           <b>아직 위키 문서가 없습니다</b>
-          <p>원문을 등록하고 컴파일하면 개념별 위키 문서가 만들어집니다.</p>
-          <RouterLink class="link" to="/sources">원문 등록하러 가기</RouterLink>
+          <p>원문을 고르고 위키 만들기를 누르면 개념별 위키 문서가 만들어집니다.</p>
+          <RouterLink class="link" to="/sources">원문 고르러 가기</RouterLink>
+          <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+          <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
         </div>
         <div v-else-if="problem === 'error'" class="empty" role="alert">
           <b>문서를 불러오지 못했습니다</b>
@@ -551,6 +539,12 @@ async function saveFile(vault) {
 </template>
 
 <style scoped>
+/* 긴 문서를 내려 읽는 중에 끝난 작업의 오류도 보이게 붙여 둔다 */
+.doc > .save-error {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+}
 /* 409 동시 편집 충돌: 초안은 그대로 두고, 무엇이 일어났고 다음에 무엇을 할지만 말한다 */
 .conflict {
   display: grid;

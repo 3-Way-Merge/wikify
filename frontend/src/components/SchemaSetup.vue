@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { api, waitForJob } from "@/api/client";
+import SourceJobProgress from "@/components/SourceJobProgress.vue";
 import SchemaRulesForm, { rulesValid } from "@/components/SchemaRulesForm.vue";
 const props = defineProps({
   rows: { type: Array, required: true },
@@ -22,6 +23,7 @@ const rules = reactive({
   focus_keywords: [],
 });
 watch(step, () => nextTick(() => heading.value?.focus()));
+const progress = ref(null);
 const topic = ref(null),
   attempted = ref(false);
 const names = computed(() =>
@@ -54,15 +56,19 @@ function rename(index, value) {
   });
 }
 async function run(path, body) {
-  const job = await api(path, { method: "POST", body });
-  const result = await waitForJob(job.job_id);
-  if (result.status === "failed") throw Error(result.error_message);
+  progress.value = await api(path, { method: "POST", body });
+  const result = await waitForJob(progress.value.job_id, (j) => (progress.value = j)).catch((e) => {
+    progress.value = null;
+    throw e;
+  });
+  if (result.status === "failed") throw Error(result.error_message.replace(/^[A-Z_]+: /, ""));
   return result.result_summary;
 }
 async function choose(kind) {
   if (mode.value === kind) return;
   mode.value = kind;
   error.value = "";
+  progress.value = null;
   if (kind === "date") {
     rules.classification_criteria =
       "기록에 명시된 날짜를 우선하고 없으면 다음 수정일을 사용해 연월별로 정리한다. " +
@@ -123,7 +129,8 @@ async function compile() {
       schema_id: schema.id,
     });
     if (result.failed_pages.length) {
-      error.value = `출처 확인에 실패한 문서 ${result.failed_pages.length}개는 반영하지 않았습니다.`;
+      const saved = result.pages_created + result.pages_updated;
+      error.value = `직접 편집했거나 출처 확인에 실패한 문서 ${result.failed_pages.length}개는 바꾸지 않았습니다.${saved ? " 나머지는 위키에 저장했습니다." : ""}`;
       return;
     }
     emit("compiled");
@@ -210,7 +217,11 @@ defineExpose({ busy });
         확인하고 위키 만들기
       </button>
     </div>
-    <p v-if="busy" role="status">처리 중…</p>
+    <SourceJobProgress
+      v-if="progress && progress.status !== 'succeeded'"
+      label="정리 작업"
+      :status="progress.status"
+    />
     <p v-if="error" role="alert">{{ error }}</p>
   </fieldset>
 </template>

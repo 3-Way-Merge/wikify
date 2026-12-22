@@ -22,6 +22,7 @@ from rest_framework.test import APIClient
 from collector.exceptions import SourceFetchError
 from collector.ingest.security import FetchedResource
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
+from collector.services import delete_source
 from collector.tests.test_storage_and_api import _wait_job
 from collector.topic import services
 from wiki.models import Job
@@ -555,6 +556,8 @@ def test_crash_after_db_commit_before_any_file_is_repaired_by_rerun(feeds, root,
         mp.setattr(services, "save_source_version", save_then_crash)
         services.collect_active_topics()
     assert _db() == (2, 2)  # arXiv 2건은 커밋됨
+    # 중간에 멈춰도 앞서 저장한 글은 이미 이 토픽 것이라 다음 토픽이 가져가지 않는다
+    assert _document("arxiv:2412.00001").topic_id == topics.arxiv.pk
     assert Topic.objects.get(pk=topics.arxiv.pk).last_collected_at is None
     assert not root.exists()
 
@@ -651,14 +654,16 @@ def test_hidden_source_is_not_revived_and_its_file_is_left(feeds, root, topics):
     _collect(topic_ids=[topics.blog.pk])
     document = _document(CHUNKING_LINK)
     path = _path(root, document)
-    SourceDocument.objects.filter(pk=document.pk).update(archived_at=timezone.now())
+    # 위키가 인용하지 않은 글도 행을 남겨 숨긴다. 완전 삭제만 행을 지운다
+    assert delete_source(document.pk) == ("archived", None, 0)
+    assert delete_source(_document(SHARED_LINK).pk, "purge") == ("deleted", None, 0)
 
     summary = _collect(topic_ids=[topics.blog.pk])
 
     assert _counts(_report(summary, topics.blog), "created", "updated", "unchanged") == {
-        "created": 0,
+        "created": 1,
         "updated": 0,
-        "unchanged": 1,
+        "unchanged": 0,
     }
     document.refresh_from_db()
     assert document.archived_at is not None
@@ -807,9 +812,9 @@ def test_collect_api_requires_authentication(db, settings):
     [
         ({"keyword": "블로그", "channel": "rss", "feed_url": RSS_URL}, 201, RSS_URL),
         (
-            {"keyword": "긴 주소", "channel": "rss", "feed_url": RSS_URL + "?q=" + "a" * 400},
+            {"keyword": "비공개", "channel": "rss", "feed_url": RSS_URL + "?token=" + "a" * 400},
             201,
-            RSS_URL + "?q=" + "a" * 400,
+            RSS_URL + "?…",
         ),
         ({"keyword": "RAG", "channel": "news", "feed_url": ""}, 201, None),
         ({"keyword": "RAG", "channel": "news"}, 201, None),
@@ -826,5 +831,7 @@ def test_topic_feed_url_rules(api, db, body, status, feed_url):
     if status == 201:
         assert response.json()["feed_url"] == feed_url
         assert response.json()["last_collected_at"] is None
+        # 응답에서만 가린다. 수집은 등록한 전체 주소를 쓴다
+        assert Topic.objects.get().feed_url == (body.get("feed_url") or None)
     else:
         assert "feed_url" in response.json()["detail"]

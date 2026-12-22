@@ -25,7 +25,7 @@ const channel = ref(CHANNELS[0][0]);
 const collecting = ref(false);
 const collectNote = ref("");
 const collectError = ref("");
-// 마지막 [지금 수집]의 토픽별 결과(topic_id → result_summary.topics 항목)
+// 마지막 수집의 토픽별 결과(topic_id → result_summary.topics 항목)
 const lastRun = ref({});
 
 // 화면을 떠나면 수집 Job 폴링을 멈춘다. 수집은 서버에서 계속된다
@@ -91,12 +91,12 @@ function collectText(summary) {
   const updated = sum(summary.topics, "updated");
   const lines = [
     created + updated
-      ? `새 글 ${created}건, 내용이 바뀐 글 ${updated}건을 원문 목록에 넣었습니다.`
+      ? `새 글 ${created}건, 내용이 바뀐 글 ${updated}건을 원문 목록에 넣었습니다. 위키에 반영하려면 위키 화면에서 [Dreaming 실행]을 누르세요.`
       : "새 글이나 내용이 바뀐 글이 없습니다.",
   ];
   if (summary.topics_failed.length)
     lines.push(
-      `토픽 ${summary.topics_failed.length}개는 가져오지 못해 다음 수집 때 다시 시도합니다.`
+      `토픽 ${summary.topics_failed.length}개는 가져오지 못했습니다. 아래 목록에서 확인하세요.`
     );
   if (summary.files.failed)
     lines.push(
@@ -105,6 +105,17 @@ function collectText(summary) {
   if (summary.files.modified)
     lines.push(`직접 고친 .md 파일 ${summary.files.modified}건은 덮어쓰지 않았습니다.`);
   return lines.join(" ");
+}
+
+function showRun(job) {
+  lastRun.value = Object.fromEntries(job.result_summary.topics.map((r) => [r.topic_id, r]));
+}
+
+// 화면을 나갔다 와도 고장 난 토픽이 보이게 최근 작업에서 마지막 수집 결과를 찾는다
+async function loadLastRun() {
+  const jobs = await api("/jobs/");
+  const last = jobs.find((j) => j.job_type === "topic" && j.status === "succeeded");
+  if (last && !collecting.value) showRun(last);
 }
 
 async function collect() {
@@ -118,7 +129,7 @@ async function collect() {
       collectError.value = "수집하지 못했습니다. 잠시 뒤 다시 시도하세요.";
       return;
     }
-    lastRun.value = Object.fromEntries(job.result_summary.topics.map((r) => [r.topic_id, r]));
+    showRun(job);
     collectNote.value = collectText(job.result_summary);
     await load();
   } catch (e) {
@@ -128,7 +139,10 @@ async function collect() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  loadLastRun().catch(() => {});
+});
 </script>
 
 <template>
@@ -199,7 +213,12 @@ onMounted(load);
                     피드 주소가 없어 수집할 수 없음 · 지우고 피드 주소와 함께 다시 등록하세요
                   </span>
                   <span v-else-if="lastRun[topic.id]?.status === 'failed'" class="warn">
-                    가져오지 못함
+                    {{
+                      topic.channel === "rss" &&
+                      lastRun[topic.id].error_code === "INVALID_SOURCE_INPUT"
+                        ? "피드로 읽을 수 없는 주소 · RSS 주소가 맞는지 확인하세요"
+                        : "가져오지 못함 · 다음 수집 때 다시 시도합니다"
+                    }}
                   </span>
                   <span v-else-if="lastRun[topic.id]?.capped" class="warn">
                     상한을 넘은 새 글 {{ lastRun[topic.id].capped }}건은 이번에 받지 않음

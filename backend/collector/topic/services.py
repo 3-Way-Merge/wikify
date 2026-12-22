@@ -302,18 +302,16 @@ def _collect_topic(topic: Topic, report: dict) -> None:
     new.sort(key=lambda entry: entry.time or _EPOCH, reverse=True)
     report["capped"] = max(0, len(new) - MAX_NEW_ARTICLES_PER_TOPIC)
 
-    saved = []
     for entry in [e for e in wanted if e.external_id in known] + new[:MAX_NEW_ARTICLES_PER_TOPIC]:
         try:
             result = save_source_version(_draft(entry, topic.channel))
         except SourceArchivedError:
             continue  # 사용자가 지운(숨긴) 원문은 되살리지 않는다
-        saved.append(result.document.pk)
+        SourceDocument.objects.filter(pk=result.document.pk, topic__isnull=True).update(topic=topic)
         if not result.created_version:
             report["unchanged"] += 1
         else:
             report["created" if result.version.version_no == 1 else "updated"] += 1
-    SourceDocument.objects.filter(pk__in=saved, topic__isnull=True).update(topic=topic)
 
     # 피드가 지난 수집 시각까지 거슬러 가지 않으면 그 사이 글이 빠졌을 수 있다
     times = [entry.time for entry in entries.values() if entry.time]

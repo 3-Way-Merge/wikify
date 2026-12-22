@@ -266,12 +266,17 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
             elif page is None or page.current_version_no != snapshot.get(slug):
                 codes[slug] = "VERSION_CONFLICT"
                 continue
+            elif page.user_edited and current_version(page).body_md:
+                # 직접 편집한 본문은 덮어쓰지 않는다(AGENTS.md §6.4). 숨긴 문서는 본문이 비어 있다
+                codes[slug] = "USER_EDITED"
+                continue
             locked[slug] = page
         for slug, page in locked.items():
             out = passed[slug]
             body = bodies[slug]
             sentences = build_sentences(body)
             cited = {s.sentence_id: s.citations for s in out.sentences}
+            page.user_edited = False  # 되살린 문서의 새 본문은 LLM이 썼다
             version = create_version(
                 page,
                 schema_id=schema.id,

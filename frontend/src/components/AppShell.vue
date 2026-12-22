@@ -55,7 +55,7 @@ onMounted(() => {
   if (!pages.loaded) pages.load().catch(() => {});
 });
 
-// Dreaming이 근거를 잃어 숨긴 문서를 앱을 열 때와 수동 Dreaming이 끝났을 때 묻는다 (폴링 없음)
+// Dreaming이 근거를 잃어 숨긴 문서를 앱을 열 때, 수동 Dreaming이 끝났을 때, 브리핑에서 누를 때 묻는다 (폴링 없음)
 const checkOrphans = () => orphanDialog.value.refresh();
 onMounted(() => {
   if (!orphansChecked) {
@@ -63,8 +63,12 @@ onMounted(() => {
     checkOrphans();
   }
   window.addEventListener("wikify:dreaming-finished", checkOrphans);
+  window.addEventListener("wikify:review-orphans", checkOrphans);
 });
-onBeforeUnmount(() => window.removeEventListener("wikify:dreaming-finished", checkOrphans));
+onBeforeUnmount(() => {
+  window.removeEventListener("wikify:dreaming-finished", checkOrphans);
+  window.removeEventListener("wikify:review-orphans", checkOrphans);
+});
 
 async function shortcut(e) {
   if (

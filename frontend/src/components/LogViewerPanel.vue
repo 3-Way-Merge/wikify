@@ -1,7 +1,7 @@
 <script setup>
 // 문제 해결 로그: 셸이 가려서 기록한 sidecar 로그(현재·직전 실행)와 최근 작업 요약 (docs/SPEC.md §1).
 // 로그는 Rust IPC로 바로 읽어 엔진이 멈춰도 보인다. 작업 요약만 엔진 API를 부른다.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@/desktop";
 import { api } from "@/api/client";
 import { formatDateTime } from "@/lib/format";
@@ -60,6 +60,8 @@ function copy() {
 function openFolder() {
   invoke("open_log_dir").catch(() => (note.value = "로그 폴더를 열지 못했습니다."));
 }
+// 방금 난 오류는 끝에 있다. 작업 목록이 늦게 와도 로그 폭이 바뀌므로 다시 내린다
+watch([text, jobs], () => view.value?.scrollTo(0, view.value.scrollHeight), { flush: "post" });
 onMounted(load);
 </script>
 

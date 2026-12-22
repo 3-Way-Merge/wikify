@@ -1,6 +1,6 @@
 <script setup>
 // Dreaming이 근거 원문 청크가 모두 지워져 숨긴 문서(고아)를 DB에서도 지울지 묻는다 (docs/SPEC.md §4.2-6).
-// 폴링하지 않는다. AppShell이 앱을 열 때와 수동 Dreaming이 끝났을 때 refresh()를 부른다.
+// 폴링하지 않는다. AppShell이 앱을 열 때, 수동 Dreaming이 끝났을 때, 브리핑에서 누를 때 refresh()를 부른다.
 import { ref } from "vue";
 import { createTwoFilesPatch } from "diff";
 import { html as diffHtml } from "diff2html";
@@ -14,6 +14,8 @@ const dialog = ref(null);
 const orphans = ref([]);
 const busy = ref(false);
 const error = ref("");
+// 완전 삭제에서 빠진 문서만 남은 상태. 여기서 [숨김 유지]를 누르면 돌아온 복원 제안이 닫히므로 감춘다
+const skipped = ref(false);
 
 const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 // 삭제 전 본문 → 빈 문서. diff2html은 줄 내용을 이스케이프하고 파일 이름도 고정 문구만 넘긴다
@@ -40,6 +42,7 @@ async function refresh() {
     return;
   }
   error.value = "";
+  skipped.value = false;
   if (orphans.value.length) dialog.value.showModal();
 }
 
@@ -47,11 +50,17 @@ async function decide(action) {
   busy.value = true;
   error.value = "";
   try {
-    await api("/wiki/orphans/decision/", {
+    const { wiki_page_ids: done } = await api("/wiki/orphans/decision/", {
       method: "POST",
       body: { wiki_page_ids: orphans.value.map((o) => o.wiki_page_id), action },
     });
-    dialog.value.close();
+    // 창을 연 뒤 근거가 돌아온 문서는 서버가 지우지 않는다. 지운 줄 알고 닫지 않게 남겨서 알린다
+    orphans.value = orphans.value.filter((o) => !done.includes(o.wiki_page_id));
+    skipped.value = action === "purge" && orphans.value.length > 0;
+    if (skipped.value)
+      error.value =
+        "남은 문서는 이 창을 연 뒤 원문 근거가 돌아왔거나 상태가 바뀌어 지우지 않았습니다. 제안 검수에서 복원 제안을 확인하세요.";
+    else dialog.value.close();
     pages.load().catch(() => {});
   } catch (e) {
     // 409 JOB_IN_PROGRESS: 위키 작업이 끝난 뒤 다시 누르면 된다. 대화상자는 열어 둔다
@@ -72,11 +81,13 @@ defineExpose({ refresh });
     @cancel="busy && $event.preventDefault()"
   >
     <h2 id="orphans-title">
-      원문 청크가 삭제된 문서가 {{ orphans.length }}건 있습니다. DB에서도 완전히 삭제할까요?
+      근거가 사라진 문서 {{ orphans.length }}건을 숨겼습니다. 완전히 삭제할까요?
     </h2>
     <p class="lead">
-      근거 원문이 바뀌어 인용한 문단이 모두 사라져서 목록과 검색에서 숨겼습니다. 숨김을 유지하면
-      버전 기록이 남아 나중에 되돌릴 수 있고, 완전 삭제하면 문서와 버전 기록을 지웁니다.
+      인용한 문단이 원문에서 모두 사라져 목록과 검색에서 뺐습니다. 되살리려면 [버전 기록 보기]에서
+      이전 버전으로 되돌리세요. [숨김 유지]를 누르면 다시 묻지 않고, 이 문서를 다시 열 수 없습니다.
+      [완전 삭제]를 누르면 모든 버전과 제안, 이 문서를 인용한 챗 기록까지 되돌릴 수 없게 지웁니다.
+      원문 목록과 내 파일은 그대로입니다.
     </p>
     <section v-for="o in orphans" :key="o.wiki_page_id" class="orphan">
       <h3>{{ o.title }}</h3>
@@ -97,12 +108,17 @@ defineExpose({ refresh });
     </section>
     <p v-if="error" class="save-error" role="alert">{{ error }}</p>
     <div class="actions">
-      <button type="button" class="btn" :disabled="busy" @click="decide('keep_hidden')">
-        숨김 유지
+      <button type="button" class="btn" :disabled="busy" @click="dialog.close()">
+        다음에 다시 묻기
       </button>
-      <button type="button" class="btn btn-danger" :disabled="busy" @click="decide('purge')">
-        {{ busy ? "처리 중…" : "DB에서 완전 삭제" }}
-      </button>
+      <template v-if="!skipped">
+        <button type="button" class="btn" :disabled="busy" @click="decide('keep_hidden')">
+          숨김 유지
+        </button>
+        <button type="button" class="btn btn-danger" :disabled="busy" @click="decide('purge')">
+          {{ busy ? "처리 중…" : "완전 삭제" }}
+        </button>
+      </template>
     </div>
   </dialog>
 </template>

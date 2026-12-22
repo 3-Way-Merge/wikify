@@ -162,9 +162,10 @@ class SourceListView(generics.ListAPIView):
 class SourceDetailView(APIView):
     """DELETE /api/sources/{source_document_id}/?orphans=hide|purge — 원문 삭제.
 
-    미인용 원문은 행을 지우고(`deleted`), 인용된 원문은 숨긴다(`archived`). 이 원문 말고는 인용한
-    원문이 없는 문서는 `orphans`대로 숨기거나 이력째 지우고 그 수를 `orphan_pages`로 알린다. 남은
-    원문이 있는 문서가 있으면 다시 구성하는 제안 Job을 시작해 `202`와 `job_id`를 함께 돌려준다.
+    미인용 원문은 행을 지우고(`deleted`), 인용된 원문과 토픽이 모은 글은 숨긴다(`archived`). 이 원문
+    말고는 인용한 원문이 없는 문서는 `orphans`대로 숨기거나 이력째 지우고 그 수를 `orphan_pages`로
+    알린다. 남은 원문이 있는 문서가 있으면 다시 구성하는 제안 Job을 시작해 `202`와 `job_id`를 함께
+    돌려준다.
     """
 
     @extend_schema(
