@@ -14,7 +14,7 @@ from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from search_rag import contracts
 from search_rag.models import ChatLog
 from wiki import compaction, llm
-from wiki.compaction import SUCCESSOR_RATIO, _hide_page, compact_page, linked_source_chunks
+from wiki.compaction import SUCCESSOR_RATIO, compact_page, hide_page, linked_source_chunks
 from wiki.compiler import mock
 from wiki.compiler.output import (
     LlmCitation,
@@ -1197,42 +1197,6 @@ def _purge(settings, page):
     )
 
 
-@pytest.mark.parametrize(
-    ("v3", "dream_v3", "purged"),
-    [
-        # 숨긴 뒤 원문을 다시 수집해 인용 문단이 돌아왔다. Dreaming 전이어도 지우지 않는다
-        ("restored", True, False),
-        ("restored", False, False),
-        # 숨긴 뒤 새 수집이 로그인 화면이면 삭제를 확인할 수 없다
-        ("login-wall", False, False),
-        # 다른 문단만 더 바뀌고 인용 문단은 여전히 없다: 사용자가 고른 완전 삭제를 한다
-        ("still-gone", False, True),
-    ],
-)
-def test_purge_rechecks_evidence_in_the_newest_collected_version(
-    concept, settings, v3, dream_v3, purged
-):
-    document, page = _orphan_setup(concept, "근거복귀")
-    _dream()
-    texts = _paragraphs("근거복귀")
-    paragraphs = {
-        "restored": [*texts, "근거복귀 넷째 문단은 새로 더한 운영 메모다."],
-        "login-wall": ["로그인이 필요한 페이지입니다. 계속하려면 계정으로 로그인하세요."],
-        "still-gone": [texts[0], "근거복귀 셋째 문단을 새 측정값으로 고쳐 다시 적었다."],
-    }[v3]
-    _syn_version(document, 3, paragraphs)
-    if dream_v3:
-        _dream()
-
-    res = _purge(settings, page)
-
-    assert res.status_code == 200
-    assert res.json()["wiki_page_ids"] == ([str(page.pk)] if purged else [])
-    assert WikiPage.objects.filter(pk=page.pk).exists() is not purged
-    if not purged:
-        assert [v.version_no for v in _versions(page)] == [1, 2]
-
-
 def test_page_with_user_written_history_is_left_to_review_instead_of_hidden(concept, settings):
     """편집 뒤 LLM 버전으로 되돌려 지금은 user_edited가 아니어도, 완전 삭제가 그 편집 버전을
     지우므로 자동으로 숨기지 않는다."""
@@ -1261,7 +1225,7 @@ def test_purge_never_deletes_user_written_history(concept, settings):
     rollback(page.pk, 1)
     with transaction.atomic():
         locked = WikiPage.objects.select_for_update().get(pk=page.pk)
-        _hide_page(
+        hide_page(
             locked,
             current_version(locked),
             change_summary="합성 숨김",
@@ -1367,7 +1331,7 @@ def test_purge_removes_only_the_orphan_and_sources_nothing_else_cites(concept, s
 
 
 def test_purge_waits_for_wiki_jobs_and_keep_hidden_only_appends_a_version(concept, settings):
-    document, page = _orphan_setup(concept, "작업중")
+    _, page = _orphan_setup(concept, "작업중")
     _dream()
     api = _api(settings)
     running = Job.objects.create(
@@ -1392,7 +1356,7 @@ def test_purge_waits_for_wiki_jobs_and_keep_hidden_only_appends_a_version(concep
     confirmed = current_version(WikiPage.objects.get(pk=page.pk))
     assert confirmed.version_no == 3 and confirmed.body_md == ""
     assert confirmed.author_type == WikiVersion.AuthorType.USER
-    assert confirmed.metadata_json == {"title": page.title, "source_title": document.title}
+    assert confirmed.metadata_json == {"title": page.title}
     assert not visible_pages().filter(pk=page.pk).exists()
     assert api.get("/api/wiki/orphans/").json()["count"] == 0
     # 확인한 문서는 이제 대화상자로 지울 수 없다(숨김 확정)
@@ -1480,15 +1444,9 @@ def test_rejected_restore_proposal_is_not_regenerated_and_the_page_is_asked_agai
     assert Proposal.objects.filter(wiki_page=page).count() == 1
     api = _api(settings)
     assert api.get("/api/wiki/orphans/").json()["count"] == 1
-    # 근거가 있어 완전 삭제는 하지 않는다. 숨김 유지로 결정을 끝낼 수 있다
-    assert _purge(settings, page).json()["wiki_page_ids"] == []
-    kept = api.post(
-        "/api/wiki/orphans/decision/",
-        {"wiki_page_ids": [str(page.pk)], "action": "keep_hidden"},
-        format="json",
-    )
-    assert kept.json()["wiki_page_ids"] == [str(page.pk)]
-    assert [v.version_no for v in _versions(page)] == [1, 2, 3]
+    # 복원을 거절한 문서도 사용자가 고르면 완전 삭제한다. 거부하면 앱을 열 때마다 다시 묻게 된다
+    assert _purge(settings, page).json()["wiki_page_ids"] == [str(page.pk)]
+    assert api.get("/api/wiki/orphans/").json()["count"] == 0
 
 
 def test_no_restore_proposal_without_evidence_or_for_a_page_kept_hidden(concept, settings):

@@ -613,7 +613,7 @@ def remove_orphan_pages(page_ids: list[str], mode: str, source_title: str) -> No
         ).delete()
         return
     for page in pages:
-        _hide_page(
+        hide_page(
             page,
             current_version(page),
             change_summary=f"삭제한 원문 「{source_title}」 말고는 인용한 원문이 없어 문서를 비움",
@@ -621,7 +621,7 @@ def remove_orphan_pages(page_ids: list[str], mode: str, source_title: str) -> No
         )
 
 
-def _hide_page(
+def hide_page(
     page: WikiPage, current: WikiVersion, *, change_summary: str, author_type: str, **extra
 ) -> None:
     """대기 제안을 닫고 본문이 빈 새 버전을 만들어 목록·자동 링크·검색에서 뺀다. 이력은 남는다."""
@@ -651,10 +651,8 @@ def hide_dreaming_orphan(page_id, source_title: str, processed: set[str] = froze
     `dreaming_orphan`을 표시한다. 과거 버전은 그대로 남고, DB 완전 삭제는 사용자가 확인 대화상자에서
     고를 때만 한다(`wiki/review/services.py` `decide_orphans`). 숨겼으면 True.
 
-    삭제가 확인되지 않으면 숨기지 않고 False를 돌려 기존 빈 본문 재구성 제안(검토)으로 넘긴다:
-    이력에 사용자가 쓴 버전이 있는 문서(§6.4. 지금은 LLM 버전으로 되돌렸어도 완전 삭제가 그 버전을
-    지운다), 숨겼다가 사용자가 되살린 문서, 근거가 사라졌다고 확인되지 않은 문서
-    (`evidence_gone`).
+    이력에 사용자가 만든 버전(직접 편집·되돌리기)이 있거나 삭제가 확인되지 않으면
+    (`_removal_confirmed`) 숨기지 않고 False를 돌려 빈 본문 재구성 제안(검토)으로 넘긴다(§6.4).
     """
     with transaction.atomic():
         # 제안 수락·되돌리기와 같은 순서(원문 잠금 → 문서)로 잠가 PostgreSQL 교착을 막는다
@@ -662,17 +660,16 @@ def hide_dreaming_orphan(page_id, source_title: str, processed: set[str] = froze
         page = WikiPage.objects.select_for_update().get(pk=page_id)
         current = current_version(page)
         if (
-            page.user_edited
-            or not WikiCitation.objects.filter(wiki_version=current).exists()
+            not WikiCitation.objects.filter(wiki_version=current).exists()
             or WikiVersion.objects.filter(
-                models.Q(author_type=WikiVersion.AuthorType.USER)
-                | models.Q(metadata_json__dreaming_orphan=True),
                 wiki_page=page,
+                author_type__in=[WikiVersion.AuthorType.USER, WikiVersion.AuthorType.ROLLBACK],
             ).exists()
-            or not evidence_gone(current, processed)
+            or linked_source_chunks(current, processed)
+            or not _removal_confirmed(current, processed)
         ):
             return False
-        _hide_page(
+        hide_page(
             page,
             current,
             change_summary=f"원문 「{source_title}」에서 인용한 문단이 모두 지워져 문서를 숨김",
@@ -681,28 +678,6 @@ def hide_dreaming_orphan(page_id, source_title: str, processed: set[str] = froze
             source_title=source_title,
         )
     return True
-
-
-def evidence_gone(version: WikiVersion, processed: set[str] = frozenset()) -> bool:
-    """`version`이 인용한 원문 근거가 모두 사라졌고, 그것이 수집 오류가 아니라 확인된 삭제인지.
-
-    원문마다 Dreaming이 처리한 가장 새 버전(`processed`를 더한)을 본다. 완전 삭제 직전 재확인은
-    `collected_versions`를 넘겨 아직 Dreaming 전인 새 수집 버전까지 본다.
-    """
-    return not linked_source_chunks(version, processed) and _removal_confirmed(version, processed)
-
-
-def collected_versions(version: WikiVersion) -> set[str]:
-    """`version`이 인용한 원문 문서의 수집된 모든 원문 버전 ID (Dreaming 처리 여부와 관계없이)."""
-    documents = WikiCitation.objects.filter(wiki_version=version).values(
-        "source_chunk__source_version__document_id"
-    )
-    return {
-        str(pk)
-        for pk in SourceVersion.objects.filter(document_id__in=documents).values_list(
-            "id", flat=True
-        )
-    }
 
 
 def version_before_hiding(page_id, version_no: int) -> WikiVersion | None:
@@ -721,10 +696,7 @@ def orphans_with_returned_evidence(
     """Dreaming이 숨겨 결정 대기인 문서 중 숨기기 전 버전의 인용 근거가 Dreaming이 처리한 원문에
     다시 나타난 문서마다 (문서 ID, 숨기기 전 버전, 근거 원문 제목).
 
-    근거가 있는 청크(`linked_source_chunks`)가 실제로 있어야 한다. 삭제를 확인할 수 없을 뿐인
-    문서(로그인 화면 등)는 되살릴 근거가 없어 넣지 않는다. 대기 중인 재구성 제안이 있거나 숨김
-    버전을 기준으로 만든 제안(거절 포함)이 있으면 넣지 않아 같은 제안을 다시 만들지 않는다.
-    숨김을 확정한 문서(`dreaming_orphan` 없음)는 보지 않는다.
+    숨김 버전을 기준으로 만든 제안(거절 포함)이 있으면 넣지 않아 같은 제안을 다시 만들지 않는다.
     """
     found = []
     hidden = WikiVersion.objects.filter(
@@ -732,9 +704,7 @@ def orphans_with_returned_evidence(
     ).order_by("created_at", "id")
     for version in hidden:
         if Proposal.objects.filter(
-            models.Q(status=Proposal.Status.PENDING) | models.Q(base_version=version),
-            wiki_page_id=version.wiki_page_id,
-            reason=Proposal.Reason.COMPACTION,
+            base_version=version, reason=Proposal.Reason.COMPACTION
         ).exists():
             continue
         before = version_before_hiding(version.wiki_page_id, version.version_no)

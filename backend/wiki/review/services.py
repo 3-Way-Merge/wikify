@@ -6,15 +6,10 @@ from django.db import transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404
 
-from collector.exceptions import SourceArchivedError
+from collector.exceptions import SourceArchivedError, SourceDeleteBlockedError
 from collector.models import SourceChunk, SourceDocument
-from wiki.compaction import (
-    collected_versions,
-    evidence_gone,
-    remove_orphan_pages,
-    version_before_hiding,
-)
-from wiki.errors import ProposalNotPending, VersionConflict, WikiJobInProgress
+from wiki.compaction import hide_page, remove_orphan_pages, version_before_hiding
+from wiki.errors import ProposalNotPending, VersionConflict
 from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job
 from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
@@ -281,17 +276,17 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
     """Dreaming이 숨긴 고아 문서를 DB에서 완전 삭제(`purge`)하거나 숨긴 채 둔다(`keep_hidden`).
 
     현재 버전이 아직 Dreaming 숨김 버전인 문서만 처리하고 그 id를 돌려준다. 그 사이 되살렸거나
-    다시 컴파일돼 보이게 된 문서는 건드리지 않는다. `purge`는 숨긴 뒤 수집한 원문 새 버전(Dreaming
-    전 포함)에 인용 근거가 다시 생겼거나 그 버전이 수집 오류로 보이는 문서도 지우지 않는다(버전
-    기록에서 되살리거나 숨긴 채 둔다). 지우는 문서는 원문 삭제의 완전 삭제와
-    같이 이력·제안·챗 기록을 지우고, 그 이력만 인용하던 숨긴 원문(`archived_at`)의 행도 지운 뒤
+    다시 컴파일돼 보이게 된 문서는 건드리지 않는다. `purge`는 원문 삭제의 완전 삭제와 같이
+    이력·제안·챗 기록을 지우고, 그 이력만 인용하던 숨긴 원문(`archived_at`)의 행도 지운 뒤
     커밋 뒤 DB 파일을 정리한다.
     """
     with transaction.atomic():
         advisory_xact_lock(SOURCE_LOCK)
         if action == "purge" and has_active_job(WIKI_WRITE_JOB_TYPES):
             # 실행 중인 작업이 지울 문서에 새 버전을 쓰거나 지울 원문 청크를 인용할 수 있다
-            raise WikiJobInProgress()
+            raise SourceDeleteBlockedError(
+                "위키 작업이 진행 중이라 문서를 삭제할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요."
+            )
         pages = [
             page
             for page in WikiPage.objects.select_for_update()
@@ -299,41 +294,23 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
             .order_by("title", "id")
             if (current_version(page).metadata_json or {}).get("dreaming_orphan")
         ]
-        ids = [str(page.pk) for page in pages]
         if action == "keep_hidden":
             for page in pages:
-                current = current_version(page)
-                # 대화상자를 연 뒤 근거가 돌아와 생긴 복원 제안은 숨김 유지로 정했으니 닫는다
-                Proposal.objects.filter(wiki_page=page, status=Proposal.Status.PENDING).update(
-                    status=Proposal.Status.REJECTED
-                )
-                create_version(
+                # `dreaming_orphan`이 없는 확인 버전이라 다시 묻지 않는다
+                hide_page(
                     page,
-                    schema_id=current.schema_id,
-                    body_md="",
-                    sentences=[],
-                    citations=[],
-                    # 확인한 문서는 다시 묻지 않는다. 빈 본문이라 목록·검색에서는 계속 빠진다
-                    metadata={
-                        k: v for k, v in current.metadata_json.items() if k != "dreaming_orphan"
-                    },
+                    current_version(page),
                     change_summary="원문 근거가 사라진 문서를 숨긴 채 두기로 확인",
                     author_type=WikiVersion.AuthorType.USER,
-                    skip_unchanged=False,
                 )
-            return ids
-        pages = [
-            page
-            for page in pages
-            # 숨긴 뒤 아직 Dreaming 전인 새 수집 버전에 근거가 돌아왔거나 수집 오류로 보이면 남긴다.
-            # 사용자가 쓴 버전은 숨기기에서 이미 막지만, 완전 삭제는 되돌릴 수 없어 한 번 더 본다
-            if (before := version_before_hiding(page.pk, page.current_version_no))
-            and evidence_gone(before, collected_versions(before))
-            and not WikiVersion.objects.filter(
-                wiki_page=page, author_type=WikiVersion.AuthorType.USER
-            ).exists()
-        ]
-        ids = [str(page.pk) for page in pages]
+            return [str(page.pk) for page in pages]
+        # 숨기기가 이미 막지만, 완전 삭제는 되돌릴 수 없어 사용자가 쓴 이력이 있는지 한 번 더 본다
+        written = set(
+            WikiVersion.objects.filter(
+                wiki_page__in=pages, author_type=WikiVersion.AuthorType.USER
+            ).values_list("wiki_page_id", flat=True)
+        )
+        ids = [str(page.pk) for page in pages if page.pk not in written]
         held = set(
             WikiCitation.objects.filter(
                 wiki_version__wiki_page_id__in=ids,
