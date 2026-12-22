@@ -1,8 +1,8 @@
 <script setup>
-// S08 관심 토픽: 키워드·채널·제외 조건을 등록하고 지운다. 수집은 야간 DAG가 한다.
-import { onMounted, ref } from "vue";
-import { api, errorText } from "@/api/client";
-import { formatDate } from "@/lib/format";
+// S08 관심 토픽: 키워드·채널·제외 단어를 등록하고 지운다. [지금 수집]은 POST /api/topics/collect/ Job이다.
+import { onMounted, onUnmounted, ref } from "vue";
+import { api, errorText, waitForJob } from "@/api/client";
+import { formatDate, formatDateTime } from "@/lib/format";
 import AppShell from "@/components/AppShell.vue";
 
 // backend/collector/models.py Topic.Channel
@@ -20,6 +20,17 @@ const formError = ref("");
 const confirmId = ref("");
 const deleting = ref(false);
 const rowError = ref("");
+// RSS는 키워드를 이름으로 쓰고 피드 주소를 따로 받는다 (docs/SPEC.md §4.6)
+const channel = ref(CHANNELS[0][0]);
+const collecting = ref(false);
+const collectNote = ref("");
+const collectError = ref("");
+// 마지막 [지금 수집]의 토픽별 결과(topic_id → result_summary.topics 항목)
+const lastRun = ref({});
+
+// 화면을 떠나면 수집 Job 폴링을 멈춘다. 수집은 서버에서 계속된다
+const leaving = new AbortController();
+onUnmounted(() => leaving.abort());
 
 // 인라인 삭제 확인이 열리면 지운 버튼 대신 [취소]로 포커스를 옮긴다
 const vFocus = { mounted: (el) => el.focus() };
@@ -40,6 +51,7 @@ async function create(event) {
   body.keyword = body.keyword.trim();
   // 제외 조건은 선택이라 비었으면 보내지 않는다
   if (!body.exclude_rules.trim()) delete body.exclude_rules;
+  if (body.feed_url !== undefined) body.feed_url = body.feed_url.trim();
   formError.value = "";
   if (topics.value.some((t) => t.keyword === body.keyword && t.channel === body.channel)) {
     formError.value = "이미 등록된 토픽입니다.";
@@ -49,6 +61,7 @@ async function create(event) {
   try {
     await api("/topics/", { method: "POST", body });
     form.reset();
+    channel.value = CHANNELS[0][0];
     await load();
   } catch (e) {
     formError.value = errorText(e);
@@ -71,6 +84,47 @@ async function remove(topic) {
   }
 }
 
+const sum = (reports, key) => reports.reduce((total, r) => total + r[key], 0);
+
+function collectText(summary) {
+  const reports = summary.topics;
+  const lines = [
+    `새 글 ${sum(reports, "created")}건, 내용이 바뀐 글 ${sum(reports, "updated")}건을 원문 목록에 넣었습니다.`,
+  ];
+  if (summary.topics_failed.length)
+    lines.push(
+      `토픽 ${summary.topics_failed.length}개는 가져오지 못해 다음 수집 때 다시 시도합니다.`
+    );
+  if (summary.files.failed)
+    lines.push(
+      `.md 파일 ${summary.files.failed}건을 저장하지 못했습니다. 다음 수집 때 다시 씁니다.`
+    );
+  if (summary.files.modified)
+    lines.push(`직접 고친 .md 파일 ${summary.files.modified}건은 덮어쓰지 않았습니다.`);
+  return lines.join(" ");
+}
+
+async function collect() {
+  collecting.value = true;
+  collectNote.value = "";
+  collectError.value = "";
+  try {
+    const accepted = await api("/topics/collect/", { method: "POST", body: {} });
+    const job = await waitForJob(accepted.job_id, () => {}, leaving.signal);
+    if (job.status === "failed") {
+      collectError.value = "수집하지 못했습니다. 잠시 뒤 다시 시도하세요.";
+      return;
+    }
+    lastRun.value = Object.fromEntries(job.result_summary.topics.map((r) => [r.topic_id, r]));
+    collectNote.value = collectText(job.result_summary);
+    await load();
+  } catch (e) {
+    if (e?.name !== "AbortError") collectError.value = errorText(e);
+  } finally {
+    collecting.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -84,8 +138,22 @@ onMounted(load);
       <div class="doc">
         <h1 class="doc-title">관심 토픽</h1>
         <p class="doc-meta">
-          매일 오전 2시(KST)에 등록한 토픽으로 새 글을 모으고, 모은 글은 원문 목록에 들어갑니다.
+          등록한 토픽으로 arXiv·뉴스·RSS의 새 글을 모아 원문 목록에 넣고, 토픽 폴더에 .md 파일로도
+          저장합니다. 이미 모은 글은 내용이 바뀌었을 때만 새 버전이 됩니다.
         </p>
+        <div class="collect">
+          <button
+            type="button"
+            class="btn"
+            :disabled="collecting || listState !== 'ok' || !topics.length"
+            @click="collect"
+          >
+            {{ collecting ? "수집 중…" : "지금 수집" }}
+          </button>
+          <p v-if="collecting" class="notice" role="status">피드를 읽는 중입니다.</p>
+          <p v-else-if="collectNote" class="notice" role="status">{{ collectNote }}</p>
+        </div>
+        <p v-if="collectError" class="save-error" role="alert">{{ collectError }}</p>
 
         <section class="topics" aria-labelledby="topic-list-title">
           <h2 id="topic-list-title" class="sr-only">등록한 토픽</h2>
@@ -113,8 +181,26 @@ onMounted(load);
                 <b>{{ topic.keyword }}</b>
                 <p class="topic-meta">
                   <span>{{ CHANNEL_LABEL[topic.channel] ?? topic.channel }}</span>
+                  <span v-if="topic.feed_url">{{ topic.feed_url }}</span>
                   <span v-if="topic.exclude_rules">제외: {{ topic.exclude_rules }}</span>
                   <span>{{ formatDate(topic.created_at) }} 등록</span>
+                  <span>
+                    {{
+                      topic.last_collected_at
+                        ? `${formatDateTime(topic.last_collected_at)} 수집`
+                        : "아직 수집 전"
+                    }}
+                  </span>
+                  <span v-if="lastRun[topic.id]?.status === 'failed'" class="warn">
+                    가져오지 못함
+                  </span>
+                  <span
+                    v-else-if="lastRun[topic.id]?.possible_gap"
+                    class="warn"
+                    :title="`${formatDateTime(lastRun[topic.id].possible_gap.from)} ~ ${formatDateTime(lastRun[topic.id].possible_gap.to)}`"
+                  >
+                    피드가 짧아 빠진 글이 있을 수 있음
+                  </span>
                 </p>
               </div>
               <div
@@ -160,25 +246,37 @@ onMounted(load);
           <form class="form" @submit.prevent="create">
             <fieldset :disabled="saving">
               <label>
-                키워드
+                {{ channel === "rss" ? "이름" : "키워드" }}
                 <input
                   name="keyword"
                   required
                   maxlength="120"
-                  placeholder="예: retrieval augmented generation"
+                  :placeholder="
+                    channel === 'rss' ? '예: 팀 기술 블로그' : '예: retrieval augmented generation'
+                  "
                 />
               </label>
               <label>
                 채널
-                <select name="channel" required>
+                <select v-model="channel" name="channel" required>
                   <option v-for="[value, label] in CHANNELS" :key="value" :value="value">
                     {{ label }}
                   </option>
                 </select>
               </label>
+              <label v-if="channel === 'rss'" class="feed">
+                피드 주소
+                <input
+                  name="feed_url"
+                  type="url"
+                  required
+                  maxlength="2048"
+                  placeholder="https://example.com/feed.xml"
+                />
+              </label>
               <label>
-                제외 조건 (선택)
-                <input name="exclude_rules" placeholder="예: 단순 제품 홍보 기사 제외" />
+                제외 단어 (선택, 쉼표로 구분)
+                <input name="exclude_rules" placeholder="예: 광고, 채용" />
               </label>
               <div class="form-actions">
                 <button class="btn btn-primary" type="submit">
@@ -234,6 +332,18 @@ onMounted(load);
 .topic-meta span {
   margin-right: 12px;
 }
+.topic-meta .warn {
+  color: var(--danger);
+}
+.collect {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+.collect .notice {
+  margin: 0;
+}
 .confirm {
   display: flex;
   flex: none;
@@ -260,6 +370,11 @@ onMounted(load);
 .form-actions {
   align-self: end;
 }
+/* RSS 피드 주소는 키워드·채널·제외 단어 줄 아래 한 줄을 쓴다 */
+.form .feed {
+  grid-row: 2;
+  grid-column: 1 / 4;
+}
 .form-actions .btn {
   height: 32px;
 }
@@ -269,6 +384,10 @@ onMounted(load);
 @media (max-width: 600px) {
   .form fieldset {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .form .feed {
+    grid-row: auto;
+    grid-column: auto;
   }
 }
 </style>
