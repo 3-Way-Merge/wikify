@@ -189,7 +189,12 @@ async function pickFolder() {
   error.value = "";
   try {
     // 고르면 엔진을 다시 켜므로 도는 작업이 끊긴다. 셸이 고르는 즉시 저장하니 고르기 전에 본다
-    if ((await api("/jobs/active/")).active) {
+    // 멈춘 엔진(503)에는 도는 작업이 없다. 폴더를 고르면 다시 켜진다
+    const { active } = await api("/jobs/active/").catch((e) => {
+      if (e.status !== 503) throw e;
+      return {};
+    });
+    if (active) {
       error.value = "진행 중인 작업이 끝나면 폴더를 고르세요.";
       return;
     }
@@ -225,6 +230,8 @@ function send(data) {
 async function submit(event) {
   const form = event.target;
   const data = new FormData(form);
+  // 접수를 기다리는 사이 화면을 떠나면 ref가 비므로 보내기 전에 읽는다
+  const keep = keepToken.value?.checked;
   if (tab.value === "notion" && !preview.value) {
     busy.value = true;
     job.value = null;
@@ -272,7 +279,7 @@ async function submit(event) {
       resetPreview();
       form.elements.notion_token.value = "";
       // 접수됐으면 Notion이 받아들인 토큰이다. 저장에 실패해도 수집은 계속한다
-      if (keepToken.value?.checked)
+      if (keep)
         invoke("save_notion_token", { token: data.get("notion_token") }).catch(
           () => (error.value = "Notion 토큰을 키체인에 보관하지 못했습니다. 수집은 계속됩니다.")
         );
