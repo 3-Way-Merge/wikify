@@ -1,13 +1,16 @@
 import pytest
 from django.core.management import call_command
+from django.db import transaction
 from langchain_core.exceptions import OutputParserException
 
 from wiki import llm
+from wiki.compaction import hide_page
 from wiki.compiler import mock
 from wiki.compiler.output import LlmCompileResult
 from wiki.compiler.service import compile_sources, load_sources
 from wiki.errors import CitationVerificationFailed, LlmOutputInvalid
 from wiki.models import WikiCitation, WikiPage, WikiSchema, WikiVersion
+from wiki.services import save_user_edit
 from wiki.versions import create_version, current_version
 
 DOC_IDS = ["00000002-0000-4000-8000-000000000001", "00000002-0000-4000-8000-000000000002"]
@@ -182,6 +185,29 @@ def test_page_edited_while_llm_runs_is_skipped_as_version_conflict(demo, monkeyp
 
     assert {"slug": "rag", "error_code": "VERSION_CONFLICT"} in summary["failed_pages"]
     assert not WikiVersion.objects.filter(wiki_page__slug="rag", version_no=3).exists()
+
+
+def test_user_edited_page_is_not_overwritten_until_it_is_hidden(demo, monkeypatch):
+    output = _mock_output()
+    output.pages[0].slug = "rag"
+    monkeypatch.setattr("django.conf.settings.USE_MOCK_LLM", False)
+    monkeypatch.setattr(llm, "invoke_structured", lambda messages, schema: output)
+    page = WikiPage.objects.get(slug="rag")
+    memo = "직접 적은 메모"
+    save_user_edit(page.pk, 1, f"{current_version(page).body_md}\n\n{memo}")
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert {"slug": "rag", "error_code": "USER_EDITED"} in summary["failed_pages"]
+    page.refresh_from_db()
+    assert page.current_version_no == 2 and memo in current_version(page).body_md
+
+    # 숨긴(본문이 빈) 문서는 지킬 본문이 없으므로 새 버전으로 다시 보인다 (docs/SPEC.md §4.4-4)
+    with transaction.atomic():
+        hide_page(page, current_version(page), change_summary="숨김", author_type="user")
+    compile_sources(DOC_IDS, SCHEMA_ID)
+    page.refresh_from_db()
+    assert page.current_version_no == 4 and current_version(page).body_md
 
 
 def test_prompt_contains_selected_schema_sections(demo, monkeypatch):
