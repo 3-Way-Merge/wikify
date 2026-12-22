@@ -10,7 +10,7 @@ from collector.exceptions import SourceArchivedError, SourceDeleteBlockedError
 from collector.models import SourceChunk, SourceDocument
 from wiki.compaction import hide_page, remove_orphan_pages, version_before_hiding
 from wiki.errors import ProposalNotPending, VersionConflict
-from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job
+from wiki.jobs import INTERRUPTED_MESSAGE, SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job
 from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
@@ -336,11 +336,12 @@ def decide_orphans(page_ids: list[str], action: str) -> list[str]:
 def latest_briefing() -> dict:
     """가장 최근에 성공한 Dreaming의 요약. 이력이 없으면 값이 빈 카드를 돌려준다.
 
-    `last_failed_at`은 그 성공 뒤에 실패한 Dreaming의 시각이다. 없으면 null이다.
+    `last_failed_at`은 그 성공 뒤에 실패한 Dreaming의 시각이다. 없으면 null이다. 앱을 꺼서 중단된
+    것은 실패로 알리지 않는다. 자동 실행이면 앱을 켤 때 이미 다시 돌고 있다.
     """
     runs = Job.objects.filter(job_type=Job.JobType.DREAMING).order_by("-finished_at")
     job = runs.filter(status=Job.Status.SUCCEEDED).first()
-    failed = runs.filter(status=Job.Status.FAILED)
+    failed = runs.filter(status=Job.Status.FAILED).exclude(error_message=INTERRUPTED_MESSAGE)
     if job is not None:
         failed = failed.filter(finished_at__gt=job.finished_at)
     now = {

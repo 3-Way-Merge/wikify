@@ -24,6 +24,7 @@ WIKI_WRITE_JOB_TYPES = (Job.JobType.COMPILE, Job.JobType.DREAMING, Job.JobType.C
 SOURCE_LOCK = "wiki:source-delete"
 
 FAILURE_MESSAGE = "INTERNAL_ERROR: 작업 중 오류가 발생했습니다."
+INTERRUPTED_MESSAGE = "INTERRUPTED: 앱이 꺼져 작업이 중단되었습니다."
 
 _executor = ThreadPoolExecutor()
 
@@ -58,6 +59,19 @@ def start_job_once(job_type: str, input_hash: str, func: Callable[[], dict | Non
         ).update(status=Job.Status.FAILED, error_message=FAILURE_MESSAGE, finished_at=now)
         active = same.filter(status__in=[Job.Status.QUEUED, Job.Status.RUNNING]).first()
         return active or start_job(job_type, input_hash, func)
+
+
+def reconcile_interrupted_jobs() -> None:
+    """앞선 프로세스가 끝내지 못하고 남긴 Job을 모두 실패로 정리한다.
+
+    이 DB의 Job을 혼자 돌리는 데스크톱 sidecar가 켜질 때만 부른다. 다른 서버 프로세스가 있으면
+    그쪽에서 실행 중인 Job까지 실패로 바꾸고 원문 삭제 보호(409)도 풀린다.
+    """
+    count = Job.objects.filter(status__in=[Job.Status.QUEUED, Job.Status.RUNNING]).update(
+        status=Job.Status.FAILED, error_message=INTERRUPTED_MESSAGE, finished_at=timezone.now()
+    )
+    if count:
+        logger.warning("Marked %d jobs interrupted by the last shutdown as failed", count)
 
 
 def has_active_job(job_types) -> bool:
