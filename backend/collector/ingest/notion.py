@@ -7,7 +7,7 @@ import math
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -269,11 +269,12 @@ def fetch_notion_blocks_recursive(
     max_blocks: int = MAX_TOTAL_BLOCKS,
     client: httpx.Client | None = None,
     root_is_database: bool = False,
+    known_locators: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """모든 부모 페이지네이션(has_more/next_cursor)과 has_children 재귀 순회를 수행한다.
 
     `root_is_database`면 루트가 풀페이지 DB라 블록 대신 행 목록을 합성 `child_database` 블록
-    하나로 돌려준다.
+    하나로 돌려준다. `known_locators`는 지난 버전의 청크 위치다. 표를 읽은 적이 있는 DB가 거기 있다.
     """
     token = notion_token.strip()
     deadline = time.monotonic() + deadline_seconds
@@ -284,7 +285,8 @@ def fetch_notion_blocks_recursive(
     def _query_database_rows(database_id: str) -> list[dict[str, Any]]:
         """DB 행(페이지) 메타 목록. 링크된 뷰·미공유 DB(400/403/404)는 그 DB만 건너뛴다.
 
-        루트 DB와 읽던 DB의 다음 쪽 거절은 오류다. 행이 빠진 본문을 새 버전으로 저장하지 않는다.
+        루트 DB, 읽던 DB의 다음 쪽, 지난 버전에 표가 있던 DB의 거절은 오류다. 행이 빠진 본문을
+        새 버전으로 저장하지 않는다.
         """
         rows: list[dict[str, Any]] = []
         body: dict[str, Any] = {"page_size": 100}
@@ -297,8 +299,12 @@ def fetch_notion_blocks_recursive(
                 headers=_notion_headers(token),
                 json=body,
             )
-            child_start = database_id != root_block_id and "start_cursor" not in body
-            if child_start and response.status_code in (400, 403, 404):
+            skippable = (
+                database_id != root_block_id
+                and "start_cursor" not in body
+                and database_id.replace("-", "") not in known_locators
+            )
+            if skippable and response.status_code in (400, 403, 404):
                 return []
             _handle_notion_status(response)
             try:
@@ -923,6 +929,7 @@ def build_notion_ingest_draft(
     page_meta: NotionPageMeta,
     notion_client: httpx.Client | None = None,
     image_persister: ImagePersister | None = None,
+    known_locators: Collection[str] = (),
 ) -> SourceIngestDraft:
     """preflight가 완료된 Notion 페이지의 블록을 재귀 수집해 저장 초안으로 컴파일한다."""
     blocks = fetch_notion_blocks_recursive(
@@ -930,6 +937,7 @@ def build_notion_ingest_draft(
         root_block_id=page_meta.canonical_page_id,
         client=notion_client,
         root_is_database=page_meta.is_database,
+        known_locators=known_locators,
     )
     compiled = compile_notion_blocks(
         blocks,

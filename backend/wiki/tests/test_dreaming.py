@@ -771,8 +771,8 @@ def test_refresh_tracked_sources_updates_changed_url_and_isolates_errors(demo, m
     first = collector_services.refresh_tracked_sources(include_urls=True)
     second = collector_services.refresh_tracked_sources(include_urls=True)
 
-    assert first == {"local_updated": 0, "url_updated": 1}
-    assert second == {"local_updated": 0, "url_updated": 0}
+    assert first == {"local_updated": 0, "url_updated": 1, "notion_updated": 0}
+    assert second == {"local_updated": 0, "url_updated": 0, "notion_updated": 0}
     assert SourceVersion.objects.filter(document=ok_doc).count() == 2
 
 

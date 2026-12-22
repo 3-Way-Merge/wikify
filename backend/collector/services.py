@@ -7,10 +7,12 @@ import math
 import os
 import time
 from collections import deque
+from collections.abc import Collection
 from datetime import timedelta
 from uuid import UUID
 
 import httpx
+from django.conf import settings
 from django.core import signing
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import F
@@ -22,6 +24,7 @@ from collector.exceptions import (
     DuplicateSourceError,
     DuplicateTopicError,
     InvalidSourceInputError,
+    NotionAuthError,
     NotionPageAccessError,
     NotionUpstreamError,
     SourceArchivedError,
@@ -47,7 +50,7 @@ from collector.ingest.storage import (
     find_duplicate_document,
     save_source_version,
 )
-from collector.ingest.types import NotionPageMeta, SaveSourceResult
+from collector.ingest.types import NotionPageMeta, SaveSourceResult, SourceIngestDraft
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
 from wiki.compaction import (
     linked_source_chunks,
@@ -110,6 +113,26 @@ def _unchanged_notion_version(page: NotionPageMeta) -> SourceVersion | None:
     ):
         return latest
     return None
+
+
+def _read_notion_page(
+    token: str, page: NotionPageMeta, client: httpx.Client, known_locators: Collection[str] = ()
+) -> tuple[SourceIngestDraft, list[str]]:
+    """본문을 읽어 (저장 초안, 하위 페이지 ID)를 돌려준다. 다음에 건너뛸 수 있는지도 기록한다."""
+    settled = _edit_minute_passed(page)
+    draft = build_notion_ingest_draft(
+        notion_token=token, page_meta=page, notion_client=client, known_locators=known_locators
+    )
+    meta = draft.metadata_json
+    child_ids = meta.pop("child_page_ids", [])
+    # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
+    meta["skip_until_edited"] = (
+        settled
+        and not child_ids
+        and not meta.get("block_types", {}).get("synced_block")
+        and not meta.get("has_external_images")
+    )
+    return draft, child_ids
 
 
 def _load_preview_frontier(cursor: str, root_id: str) -> list[dict]:
@@ -341,10 +364,7 @@ def start_notion_collect(
                         )
                         continue
 
-                    settled = _edit_minute_passed(page)
-                    draft = build_notion_ingest_draft(
-                        notion_token=notion_token, page_meta=page, notion_client=client
-                    )
+                    draft, child_ids = _read_notion_page(notion_token, page, client)
                 except NotionPageAccessError:
                     if recursive and depth == 0:
                         raise
@@ -362,8 +382,6 @@ def start_notion_collect(
                     first_error = first_error or exc
                     continue
 
-                meta = draft.metadata_json
-                child_ids = meta.pop("child_page_ids", [])
                 if not recursive and not draft.chunks:
                     skipped.append(page_id)
                     continue
@@ -376,13 +394,6 @@ def start_notion_collect(
                     # 원문으로 만들지 않는다.
                     continue
 
-                # 하위 목록·동기화 원본·외부 이미지는 페이지 수정 시각과 무관하게 바뀐다.
-                meta["skip_until_edited"] = (
-                    settled
-                    and not child_ids
-                    and not meta.get("block_types", {}).get("synced_block")
-                    and not meta.get("has_external_images")
-                )
                 try:
                     results.append(save_source_version(draft))
                 except SourceArchivedError:
@@ -588,14 +599,54 @@ def delete_source(document_id, orphans: str = "hide") -> tuple[str, Job | None, 
         return "archived", job, len(orphan_ids)
 
 
+def _refresh_notion_pages(token: str) -> int:
+    """이미 수집한 Notion 원문만 다시 읽어 새 버전 수를 돌려준다. 새 하위 페이지는 만들지 않는다.
+
+    지웠거나 연결이 끊긴 페이지처럼 한 문서만의 실패는 건너뛴다. 토큰이 틀렸거나 요청 한도에
+    막히면 남은 문서도 같으므로 멈춘다.
+    """
+    updated = 0
+    documents = SourceDocument.objects.filter(
+        source_type=SourceDocument.SourceType.NOTION, archived_at__isnull=True
+    ).order_by("collected_at", "id")
+    with httpx.Client(follow_redirects=False) as client:
+        for document in documents:
+            try:
+                page = preflight_notion_page(
+                    notion_token=token,
+                    page_url=f"https://www.notion.so/{document.external_id}",
+                    client=client,
+                    deadline_seconds=90.0,
+                    allow_database=True,
+                )
+                if _unchanged_notion_version(page):
+                    continue
+                # 지난 버전에 표가 있던 DB가 거절되면 표가 빠진 버전 대신 이 문서를 건너뛴다
+                latest = SourceVersion.objects.filter(document=document).order_by("-version_no")[:1]
+                chunks = SourceChunk.objects.filter(source_version__in=latest)
+                known = set(chunks.values_list("locator", flat=True))
+                draft, _ = _read_notion_page(token, page, client, known)
+                # 본문을 모두 지운 페이지는 빈 버전을 만들지 않는다(선택 수집과 같다)
+                if draft.chunks:
+                    updated += save_source_version(draft).created_version
+            except Exception as exc:
+                logger.warning(
+                    "Notion refresh failed for %s with %s", document.id, type(exc).__name__
+                )
+                # 페이지 접근 오류(403·404)는 NotionAuthError의 하위 클래스라 401만 고른다
+                if type(exc) is NotionAuthError or getattr(exc, "reason", "") == "rate_limited":
+                    break
+    return updated
+
+
 def refresh_tracked_sources(*, include_urls: bool = True) -> dict[str, int]:
-    """컴파일된 로컬 `.md` 원문과 URL 원문의 변경분을 재수집해 새 `SourceVersion`을 만든다.
+    """컴파일된 로컬 `.md`, URL, 토큰이 있으면 Notion 원문의 변경분을 새 `SourceVersion`으로 만든다.
 
     로컬 파일은 위키가 인용한 문서(사용자가 컴파일한 문서)만 다시 읽는다. 가져오기만 했거나
     한 번도 가져오지 않은 파일은 읽지 않는다. 개별 폴더·URL 실패는 경고 로그만 남기고 계속한다.
     절대 경로와 예외 문구는 로그에 싣지 않는다.
     """
-    counts = {"local_updated": 0, "url_updated": 0}
+    counts = {"local_updated": 0, "url_updated": 0, "notion_updated": 0}
     tracked = set(
         SourceDocument.objects.filter(
             source_type=SourceDocument.SourceType.LOCAL_FILE,
@@ -637,6 +688,8 @@ def refresh_tracked_sources(*, include_urls: bool = True) -> dict[str, int]:
             logger.warning("URL refresh failed for %s with %s", document.id, type(exc).__name__)
             continue
         counts["url_updated"] += 1
+    if settings.NOTION_API_TOKEN:
+        counts["notion_updated"] = _refresh_notion_pages(settings.NOTION_API_TOKEN)
     return counts
 
 

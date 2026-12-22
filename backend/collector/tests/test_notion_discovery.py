@@ -19,11 +19,12 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from collector import services
 from collector.ingest import notion
-from collector.models import SourceChunk, SourceDocument
+from collector.models import SourceChunk, SourceDocument, SourceVersion
 from wiki.models import Job
 
 urlpatterns = [path("api/", include("collector.urls"))]
@@ -974,3 +975,97 @@ def test_collection_auth_failure_still_fails_the_whole_job(monkeypatch):
     fake.faults = revoked
     job = collect(root, [UUID(p).hex for p in (a, b, c)])
     assert job.status == Job.Status.FAILED and "NOTION_AUTH_ERROR" in job.error_message
+
+
+# --- 매일 재조회: 이미 수집한 원문만, 읽지 못한 문서는 지난 버전 그대로 ---
+
+
+@pytest.fixture
+def refresh(transactional_db, monkeypatch, settings):
+    """페이지·DB를 하나씩 수집해 두고 (가짜 Notion, 다음 날 재조회 함수)를 돌려준다."""
+    settings.ROOT_URLCONF = __name__
+    settings.DEV_BYPASS_AUTH = True
+    settings.NOTION_API_TOKEN = TOKEN
+
+    def start(tree: Tree, *pages: str):
+        fake = install(monkeypatch, tree)
+        for page in pages:
+            assert collect(page, [UUID(page).hex]).status == Job.Status.SUCCEEDED
+
+        def run() -> int:
+            fake.calls.clear()
+            return services.refresh_tracked_sources()["notion_updated"]
+
+        return fake, run
+
+    return start
+
+
+def _bodies(page: str) -> list[str]:
+    versions = SourceVersion.objects.filter(document__external_id=UUID(page).hex)
+    return list(versions.order_by("version_no").values_list("body_md", flat=True))
+
+
+def test_refresh_reads_only_collected_sources_and_skips_unchanged_pages(refresh, monkeypatch):
+    t = Tree()
+    row = t.page()
+    plain, db, hidden = t.page(t.para("본문")), t.database([row]), t.page(t.para("숨김"))
+    fake, run = refresh(t, plain, db, hidden)
+    SourceDocument.objects.filter(external_id=UUID(hidden).hex).update(archived_at=timezone.now())
+
+    assert run() == 0
+    assert [r for _, r in fake.calls if r.startswith("blocks/")] == []  # 수정 시각이 그대로다
+    assert not [r for _, r in fake.calls if hidden in r]
+
+    # DB에 행이 늘면 속성 표만 새 버전이 된다. 새 행과 새 하위 페이지는 원문으로 만들지 않는다
+    t.databases[db]["rows"].append(t.page(t.para("새 행"), title="추가된 행"))
+    monkeypatch.setitem(globals(), "EDITED", "2026-12-02T00:00:00.000Z")
+    t.containers[plain] += [t.para("덧붙인 문단"), t.child(t.page(t.para("새 하위")))]
+    assert run() == 2
+    assert "추가된 행" in _bodies(db)[1] and "덧붙인 문단" in _bodies(plain)[1]
+    assert SourceDocument.objects.count() == 3 and len(_bodies(hidden)) == 1
+
+
+def test_refresh_skips_unreadable_pages_and_stops_only_when_every_page_would_fail(refresh):
+    t = Tree()
+    pages = [t.page(t.para(f"본문 {i}"), t.db_block(t.database([t.page()]))) for i in range(5)]
+    fake, run = refresh(t, *pages)
+    refused = {
+        f"pages/{pages[0]}": _error(404, "object_not_found", "no"),
+        f"databases/{pages[0]}": _error(404, "object_not_found", "no"),
+        f"blocks/{pages[1]}/children": _error(400, "validation_error", "ai_block"),
+        f"pages/{pages[2]}": _error(403, "restricted_resource", "no"),
+        f"blocks/{pages[3]}/children": _error(502, "bad_gateway", "no"),
+    }
+    fake.faults = lambda _n, _method, route: refused.get(route)
+    t.containers[pages[4]].append(t.para("바뀐 문단"))
+    assert run() == 1 and "바뀐 문단" in _bodies(pages[4])[1]
+
+    fake.faults = lambda *_: _error(401, "unauthorized", "bad")
+    assert run() == 0 and len(fake.calls) == 1
+    fake.faults = lambda *_: _rate_limited_response(60)
+    assert run() == 0 and len(fake.calls) == 2  # 첫 문서가 한도로 포기하면 남은 문서도 그만둔다
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_refresh_keeps_the_version_when_a_database_it_used_to_read_is_rejected(refresh, status):
+    t = Tree()
+    db, emptied = (t.database([t.page(title="표 행")]) for _ in range(2))
+    linked = t.database([], linked=True)  # 처음부터 읽지 못한 DB는 계속 그 DB만 건너뛴다
+    page = t.page(t.para("본문"), t.db_block(db))
+    other = t.page(t.para("본문"), t.db_block(emptied), t.db_block(linked))
+    fake, run = refresh(t, page, other)
+    reject = f"databases/{db}/query"
+    fake.faults = lambda _n, _m, route: (
+        _error(status, "rejected", "no") if route == reject else None
+    )
+    t.containers[page].append(t.para("바뀐 문단"))
+    t.databases[emptied]["rows"] = []
+
+    assert run() == 1
+    assert len(_bodies(page)) == 1
+    assert "표 행" not in _bodies(other)[1]  # 정말로 비운 DB는 비운 대로 저장한다
+
+    # 사용자가 직접 다시 수집하면 전처럼 거절된 DB만 빼고 저장한다
+    collect(page, [UUID(page).hex])
+    assert "바뀐 문단" in _bodies(page)[1] and "표 행" not in _bodies(page)[1]
