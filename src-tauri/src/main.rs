@@ -247,6 +247,13 @@ fn changed_keys(old: Keys, llm_api_key: String, clear: bool) -> Option<Keys> {
     }
 }
 
+fn with_notion_token(old: Keys, token: &str) -> Keys {
+    Keys {
+        notion_api_key: token.trim().into(),
+        ..old
+    }
+}
+
 // 전체 초기화: 앱이 만든 DB·검색 색인·Notion 이미지 사본·기본 토픽 폴더만 지운다. 사용자가 고른 폴더와 models/는 건드리지 않는다.
 fn reset_data(dir: &Path) -> Result<(), String> {
     let gone = |r: std::io::Result<()>| match r {
@@ -512,10 +519,7 @@ fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<(), String> 
 // Notion 토큰 보관 동의(빈 값이면 철회). LLM 키는 그대로 두고, 엔진에는 다음 기동 때 들어간다.
 #[tauri::command]
 fn save_notion_token(app: AppHandle, token: String) -> Result<(), String> {
-    store_keys(&Keys {
-        notion_api_key: token.trim().into(),
-        ..load_settings(&app)?.keys
-    })
+    store_keys(&with_notion_token(load_settings(&app)?.keys, &token))
 }
 
 #[derive(Serialize)]
@@ -845,6 +849,11 @@ mod tests {
         assert_eq!(changed("L2", false), Some(("L2".into(), "N".into())));
         assert_eq!(changed("", false), None);
         assert_eq!(changed("L2", true), Some(("".into(), "".into())));
+        // 토큰을 바꾸거나 지워도 LLM 키가 남는다.
+        for (token, saved) in [(" N2 ", "N2"), ("", "")] {
+            let keys = with_notion_token(mixed.clone(), token);
+            assert_eq!(pair(&keys), ("L".into(), saved.into()));
+        }
         assert!(serde_json::from_str::<Keys>(r#"{"notion_api_key":"N"}"#).is_err());
     }
 
