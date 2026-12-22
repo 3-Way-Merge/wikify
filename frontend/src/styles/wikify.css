@@ -509,6 +509,11 @@ mark {
 .btn-primary:active {
   background: var(--accent-strong);
 }
+/* 켜 둔 토글(Chat)은 옅은 칠로 바꿔, 누르면 닫힌다는 것을 나타낸다 */
+.btn.btn-primary[aria-pressed="true"] {
+  color: var(--accent-strong);
+  background: var(--accent-tint);
+}
 /* 꺼진 기본 버튼은 칠을 빼서, 파란색이 "지금 누를 수 있다"만 뜻하게 한다 */
 .btn-primary:disabled {
   color: var(--ink-2);

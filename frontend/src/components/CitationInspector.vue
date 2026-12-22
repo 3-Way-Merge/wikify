@@ -1,5 +1,5 @@
 <script setup>
-// S03 우측 패널: 출처(위키 문장 ↔ 수집 당시 원문 대조)와 질문(챗봇). 어느 쪽을 보일지는 상단 바가 tab으로 정한다
+// S03 우측 패널: 출처(위키 문장 ↔ 수집 당시 원문 대조)와 Chat(챗봇). 어느 쪽을 보일지는 상단 바가 tab으로 정한다
 import { computed, nextTick, reactive, watch } from "vue";
 import { ChevronDown, ChevronUp, X } from "lucide-vue-next";
 import { api } from "@/api/client";
@@ -92,7 +92,7 @@ const papers = computed(() =>
 
 <template>
   <header class="panel-head">
-    <h2>{{ tab === "sources" ? "출처" : "질문" }}</h2>
+    <h2>{{ tab === "sources" ? "출처" : "Chat" }}</h2>
     <template v-if="tab === 'sources' && sentences.length">
       <span class="step">{{ index < 0 ? "–" : index + 1 }} / {{ sentences.length }}</span>
       <button
