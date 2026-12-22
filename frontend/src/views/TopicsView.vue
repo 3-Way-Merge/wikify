@@ -87,9 +87,12 @@ async function remove(topic) {
 const sum = (reports, key) => reports.reduce((total, r) => total + r[key], 0);
 
 function collectText(summary) {
-  const reports = summary.topics;
+  const created = sum(summary.topics, "created");
+  const updated = sum(summary.topics, "updated");
   const lines = [
-    `새 글 ${sum(reports, "created")}건, 내용이 바뀐 글 ${sum(reports, "updated")}건을 원문 목록에 넣었습니다.`,
+    created + updated
+      ? `새 글 ${created}건, 내용이 바뀐 글 ${updated}건을 원문 목록에 넣었습니다.`
+      : "새 글이나 내용이 바뀐 글이 없습니다.",
   ];
   if (summary.topics_failed.length)
     lines.push(
@@ -337,6 +340,7 @@ onMounted(load);
 }
 .collect {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 16px;
