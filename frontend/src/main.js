@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import App from "./App.vue";
+import LogViewerPanel from "./components/LogViewerPanel.vue";
 import router from "./router";
 import { setUnauthorizedHandler } from "./api/client";
 import { bootDesktop, isDesktop } from "./desktop";
@@ -14,7 +15,10 @@ setUnauthorizedHandler(() => {
   }
 });
 
-(isDesktop ? bootDesktop() : Promise.resolve()).then(() => {
+// 로그 패널은 Rust가 읽은 파일을 보여 주므로 엔진이 뜨지 않은 부트 화면에서도 쓴다
+const showLogs = (target) => createApp(LogViewerPanel).mount(target);
+
+(isDesktop ? bootDesktop(showLogs) : Promise.resolve()).then(() => {
   document.getElementById("app").replaceChildren();
   createApp(App).use(createPinia()).use(router).mount("#app");
 });

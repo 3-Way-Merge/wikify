@@ -43,6 +43,14 @@ class JobDetailView(generics.RetrieveAPIView):
     lookup_url_kwarg = "job_id"
 
 
+class JobListView(generics.ListAPIView):
+    """문제 해결 로그의 최근 작업 20건 (docs/SPEC.md §2)."""
+
+    serializer_class = JobSerializer
+    pagination_class = None
+    queryset = Job.objects.order_by("-created_at")[:20]
+
+
 def accepted(job: Job) -> Response:
     """202 응답 본문 (docs/CONVENTIONS.md §3)."""
     return Response(

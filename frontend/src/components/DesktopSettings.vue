@@ -2,6 +2,7 @@
 import { computed, ref, toRaw } from "vue";
 import { applyPreferences, chord, invoke, mac, ONBOARDED_KEY } from "@/desktop";
 import { api, waitForJob } from "@/api/client";
+import LogViewerPanel from "@/components/LogViewerPanel.vue";
 
 const dialog = ref(null),
   keyInput = ref(null),
@@ -110,6 +111,9 @@ async function reindex() {
     busy.value = false;
   }
 }
+// 문제 해결 로그는 설정 읽기와 상관없이 보이도록 설정 칸 밖에 둔다(키체인을 못 읽어도 열린다).
+// 펼칠 때 패널을 올려 그때의 로그를 읽는다.
+const logsOpen = ref(false);
 defineExpose({ open });
 </script>
 <template>
@@ -118,7 +122,7 @@ defineExpose({ open });
     class="dialog"
     aria-labelledby="settings-title"
     @cancel="busy && $event.preventDefault()"
-    @close="!dialog.open && (prefs = null)"
+    @close="!dialog.open && ((prefs = null), (logsOpen = false))"
   >
     <form class="form" @submit.prevent="save">
       <h2 id="settings-title">설정</h2>
@@ -230,6 +234,10 @@ defineExpose({ open });
           삭제합니다. 로컬 폴더의 .md 파일은 지우지 않습니다.
         </p>
       </fieldset>
+      <details :open="logsOpen" @toggle="logsOpen = $event.target.open">
+        <summary>문제 해결 로그</summary>
+        <LogViewerPanel v-if="logsOpen" />
+      </details>
       <p v-if="conflict" role="alert">단축키가 중복됩니다.</p>
       <p v-if="error || busy" role="status">{{ busy ? "처리 중…" : error }}</p>
       <div class="form-actions">
