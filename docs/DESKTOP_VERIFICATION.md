@@ -490,7 +490,9 @@ foreach ($n in $data) { if (Test-Path "$app\$n") { Copy-Item "$app\$n" "$work\ba
 foreach ($n in $data) { if ((Test-Path "$app\$n") -ne (Test-Path "$work\backup\$n")) { throw "백업 누락: $n" } }
 foreach ($n in $data) {
   if (-not (Test-Path "$app\$n")) { continue }
-  foreach ($f in @(Get-ChildItem "$app\$n" -Recurse -File -Force)) {
+  $files = @(if (Test-Path "$app\$n" -PathType Container) { Get-ChildItem "$app\$n" -Recurse -File -Force }
+             else { Get-Item "$app\$n" -Force })
+  foreach ($f in $files) {
     $copy = Join-Path "$work\backup" $f.FullName.Substring($app.Length + 1)
     if ((Get-FileHash -LiteralPath $f.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
       throw "백업이 원본과 다르다: $copy" }
