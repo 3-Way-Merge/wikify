@@ -173,6 +173,8 @@ async function runDreamingNow() {
       noticeProposalLink.value = proposals > 0;
       await pages.load();
       briefingKey.value += 1;
+      // 근거를 잃어 숨긴 문서가 생겼으면 AppShell의 고아 정리 대화상자가 묻는다
+      window.dispatchEvent(new CustomEvent("wikify:dreaming-finished"));
       if (editing.value) {
         pendingReloadAfterEdit = true;
       } else if (currentSlug()) {

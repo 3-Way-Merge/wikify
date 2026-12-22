@@ -4,7 +4,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from wiki.models import Proposal, WikiPage, WikiVersion
-from wiki.review.services import decide_proposal, latest_briefing, rollback, timeline_sources
+from wiki.review.services import (
+    decide_orphans,
+    decide_proposal,
+    dreaming_orphans,
+    latest_briefing,
+    rollback,
+    timeline_sources,
+)
 from wiki.views import WikiPageDetailSerializer
 
 
@@ -112,3 +119,38 @@ class BriefingView(APIView):
         if finished_at is not None:
             briefing["finished_at"] = serializers.DateTimeField().to_representation(finished_at)
         return Response(briefing)
+
+
+class OrphanSerializer(serializers.Serializer):
+    wiki_page_id = serializers.UUIDField()
+    slug = serializers.CharField()
+    title = serializers.CharField()
+    source_title = serializers.CharField(allow_blank=True)
+    version_no = serializers.IntegerField()
+    hidden_at = serializers.DateTimeField()
+    before_version_no = serializers.IntegerField(allow_null=True)
+    before_body_md = serializers.CharField(allow_blank=True)
+
+
+class OrphanListView(APIView):
+    """Dreaming이 숨긴 뒤 완전 삭제·숨김 유지를 아직 고르지 않은 문서 (docs/SPEC.md §4.2-6)."""
+
+    def get(self, request):
+        orphans = dreaming_orphans()
+        return Response(
+            {"count": len(orphans), "results": OrphanSerializer(orphans, many=True).data}
+        )
+
+
+class OrphanDecisionRequestSerializer(serializers.Serializer):
+    wiki_page_ids = serializers.ListField(child=serializers.UUIDField(), min_length=1)
+    action = serializers.ChoiceField(choices=["purge", "keep_hidden"])
+
+
+class OrphanDecisionView(APIView):
+    def post(self, request):
+        serializer = OrphanDecisionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        page_ids = decide_orphans([str(pk) for pk in data["wiki_page_ids"]], data["action"])
+        return Response({"action": data["action"], "wiki_page_ids": page_ids})

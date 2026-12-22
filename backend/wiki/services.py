@@ -15,7 +15,13 @@ from django.shortcuts import get_object_or_404
 from collector.models import SourceChunk, SourceVersion
 from search_rag import contracts
 from wiki import llm
-from wiki.compaction import compact_page, needs_compaction
+from wiki.compaction import (
+    compact_page,
+    hide_dreaming_orphan,
+    linked_source_chunks,
+    needs_compaction,
+    orphans_with_returned_evidence,
+)
 from wiki.compiler import mock, prompt
 from wiki.compiler.output import (
     LlmCompileResult,
@@ -37,7 +43,7 @@ from wiki.sentences import (
     sentence_text,
 )
 from wiki.validator.citations import match_quote, summarize_errors
-from wiki.versions import create_version, current_version
+from wiki.versions import create_version, current_version, visible_pages
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +86,8 @@ def save_user_edit(
             body_md=body_md,
             sentences=sentences,
             citations=citations,
-            metadata=current.metadata_json,
+            # 숨긴 고아에 다시 쓴 글은 보이는 문서다. 표시를 물려주면 고아 목록에 남는다
+            metadata={k: v for k, v in current.metadata_json.items() if k != "dreaming_orphan"},
             change_summary=change_summary,
             author_type=WikiVersion.AuthorType.USER,
         )
@@ -179,6 +186,9 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
 
     모든 add를 반영한 뒤 문서당 한 번 만들고, 이전 실행에서 실패하거나 선행 컴파일로 처리됨 표시만
     남은 구버전 인용 문서도 자동 복구한다. 같은 원문 버전에서 생긴 중복 문장 패치 제안은 닫는다.
+    인용할 원문 청크가 하나도 남지 않은 문서는 제안 대신 바로 숨긴다(`hide_dreaming_orphan`).
+    숨긴 뒤 인용 근거가 원문에 다시 나타난 문서는 남은 근거로 다시 구성한 제안을 만든다. 자동으로
+    되살리지 않는다: 근거가 일부만 돌아오면 숨기기 전 본문에 근거 없는 문장이 섞인다.
     """
     run_version_ids = set(summary["source_version_ids"])
     done = processed_source_versions() | run_version_ids
@@ -193,6 +203,20 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
     targets.update(_stale_citing_pages(done, set(targets)))
     for page_id, (title, trigger_ids) in targets.items():
         try:
+            # 새 문단으로 고치자는 제안이 있으면 근거를 잃은 것이 아니다. 숨기거나 빈 본문 제안을
+            # 만들면 그 제안이 닫혀 새 내용이 사라진다
+            if Proposal.objects.filter(
+                wiki_page_id=page_id,
+                status=Proposal.Status.PENDING,
+                candidate_json__op="replace",
+                candidate_json__source_version_id__in=list(trigger_ids),
+            ).exists() and not linked_source_chunks(
+                current_version(WikiPage.objects.get(pk=page_id)), run_version_ids
+            ):
+                continue
+            # 인용 문단이 모두 지워져 근거가 0건이면 빈 본문 제안 대신 바로 숨긴다(§4.2-6)
+            if hide_dreaming_orphan(page_id, title, run_version_ids):
+                continue
             created = compact_page(
                 page_id,
                 change_summary=f"원문 「{title}」에서 인용한 문단이 바뀌어 최신 버전으로 다시 구성",
@@ -227,6 +251,24 @@ def _recompact_changed_citations(versions: list[SourceVersion], summary: dict) -
             summary["proposals_created"] = max(
                 0, summary["proposals_created"] + 1 - closed_this_run
             )
+    # 숨긴 뒤 근거가 돌아온 문서. 실패해도 다음 실행이 숨김 버전 기준 제안이 없어 다시 시도한다
+    for page_id, before, title in orphans_with_returned_evidence(run_version_ids):
+        try:
+            created = compact_page(
+                page_id,
+                change_summary=f"원문 「{title}」에 인용 근거가 다시 생겨 숨긴 문서를 다시 구성",
+                processed=run_version_ids,
+                evidence=before,
+            )["proposal_id"]
+        except Exception as exc:
+            logger.warning(
+                "Restore proposal after source change failed for page %s with %s",
+                page_id,
+                type(exc).__name__,
+            )
+            continue
+        if created:
+            summary["proposals_created"] += 1
 
 
 def _trigger_auto_compaction(summary: dict) -> None:
@@ -411,7 +453,7 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
     chunk_texts = {str(c.id): c.body_text for c in chunks}
     id_to_alias, alias_to_id = prompt.chunk_aliases(chunks)
     candidates, matched_sections = _candidates(version, chunks)
-    pages = list(WikiPage.objects.order_by("title", "id"))
+    pages = list(visible_pages().order_by("title", "id"))
     messages = prompt.build_dreaming_messages(
         schema.rules_json,
         version.document,
@@ -454,7 +496,10 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
         for update in result.updates:
             _apply_update(update, snapshots[update.slug], stats, str(version.id))
         if new_pages:
-            saved = save_pages(new_pages, {}, schema, {})
+            # 숨긴 문서와 slug가 같으면 컴파일처럼 새 버전을 붙여 다시 보이게 한다(§4.4-4)
+            hidden = WikiPage.objects.filter(slug__in=new_pages).exclude(pk__in=visible_pages())
+            snapshot = dict(hidden.values_list("slug", "current_version_no"))
+            saved = save_pages(new_pages, snapshot, schema, {})
             if saved["failed_pages"]:
                 logger.warning(
                     "Dreaming new_pages verification failed source_version=%s codes=%s",
@@ -464,6 +509,7 @@ def _dream_one(version: SourceVersion, schema: WikiSchema, done: set[str]) -> di
                 # 최종 마커 검증·버전 충돌로 빠진 새 문서가 있으면 이 원문을 다시 처리한다
                 raise CitationVerificationFailed()
             stats["pages_created"] += saved["pages_created"]
+            stats["pages_updated"] += saved["pages_updated"]
             stats["wiki_version_ids"] += [
                 str(current_version(page).id)
                 for page in WikiPage.objects.filter(pk__in=saved["wiki_page_ids"])
@@ -499,8 +545,8 @@ def _check_dreaming(
                 id_to_alias=id_to_alias,
             ):
                 errors.append(f"{update.slug} ops[{i}]: {error}")
-    # 이미 있는 slug의 새 문서는 만들지 않는다 (기존 문서 갱신은 updates로만 한다)
-    existing = set(WikiPage.objects.values_list("slug", flat=True))
+    # 보이는 slug의 새 문서는 만들지 않는다 (기존 문서 갱신은 updates로만 한다)
+    existing = set(visible_pages().values_list("slug", flat=True))
     passed = {}
     fresh = LlmCompileResult(pages=[p for p in result.new_pages if p.slug not in existing])
     for slug, _, page_errors, _ in check_pages(

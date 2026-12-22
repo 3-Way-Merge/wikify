@@ -77,6 +77,14 @@ const wordDiff = (p) =>
     intlSegmenter: korean,
   });
 
+// Compaction이 제목을 바꾸자고 할 때만 낱말 Diff를 돌려준다. 예전 제안에는 제목 필드가 없다
+const titleDiff = (p) => {
+  const { before_title: before, after_title: after } = p.candidate_json;
+  return before && after && before !== after
+    ? diffWords(before, after, { intlSegmenter: korean })
+    : null;
+};
+
 const pageById = computed(() => Object.fromEntries(pages.pages.map((p) => [p.id, p])));
 // 서버 순서(기준 버전이 최근인 순)를 지키며 문서별로 묶는다
 const groups = computed(() => {
@@ -297,6 +305,24 @@ onMounted(() => {
             {{ active.candidate_json.change_summary }}
           </p>
 
+          <p v-if="opOf(active) === 'compact' && titleDiff(active)" class="title-change">
+            <b>제목 변경</b>
+            <span>
+              <span class="sr-only">기존 제목</span>
+              <template v-for="(part, i) in titleDiff(active)" :key="i">
+                <del v-if="part.removed">{{ part.value }}</del>
+                <template v-else-if="!part.added">{{ part.value }}</template>
+              </template>
+            </span>
+            <span aria-hidden="true">→</span>
+            <span>
+              <span class="sr-only">새 제목</span>
+              <template v-for="(part, i) in titleDiff(active)" :key="i">
+                <ins v-if="part.added">{{ part.value }}</ins>
+                <template v-else-if="!part.removed">{{ part.value }}</template>
+              </template>
+            </span>
+          </p>
           <!-- eslint-disable-next-line vue/no-v-html -- diff2html escapes diff line content -->
           <div v-if="opOf(active) === 'compact'" class="diff" v-html="compactDiff(active)"></div>
           <!-- 문장 하나의 변경: 지우는 문장(−)과 넣는 문장(+)을 Diff와 같은 줄 모양으로 쌓는다 -->
@@ -386,6 +412,17 @@ onMounted(() => {
   color: var(--ink-2);
   word-break: keep-all;
   overflow-wrap: anywhere;
+}
+.title-change {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin-top: 32px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.title-change b {
+  font-weight: 600;
 }
 /* 전역 .diff와 같은 줄 모양: 틴트는 본문 열보다 24px씩 넓고, 그 여백에 −/+가 놓인다 */
 .change,

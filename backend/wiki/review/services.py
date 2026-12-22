@@ -3,12 +3,14 @@
 from collections import defaultdict
 
 from django.db import transaction
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 
-from collector.exceptions import SourceArchivedError
-from collector.models import SourceChunk
+from collector.exceptions import SourceArchivedError, SourceDeleteBlockedError
+from collector.models import SourceChunk, SourceDocument
+from wiki.compaction import hide_page, remove_orphan_pages, version_before_hiding
 from wiki.errors import ProposalNotPending, VersionConflict
-from wiki.jobs import SOURCE_LOCK
+from wiki.jobs import SOURCE_LOCK, WIKI_WRITE_JOB_TYPES, has_active_job
 from wiki.locks import advisory_xact_lock
 from wiki.models import Job, Proposal, WikiCitation, WikiPage, WikiVersion
 from wiki.proposals import CompactionCandidate, SentencePatchCandidate, parse_candidate
@@ -33,6 +35,7 @@ def rollback(page_id, version_no: int) -> WikiPage:
     """대상 버전의 내용을 복사한 새 버전을 만든다. 과거 버전은 그대로 둔다 (AGENTS.md §7.2).
 
     `user_edited`는 대상 버전이 사용자 작성이거나 사용자가 고친 문장을 가지면 true다.
+    제목은 대상 버전 당시 제목(`_title_at`)으로 되돌린다.
     """
     with transaction.atomic():
         advisory_xact_lock(SOURCE_LOCK)
@@ -46,6 +49,7 @@ def rollback(page_id, version_no: int) -> WikiPage:
         page.user_edited = target.author_type == WikiVersion.AuthorType.USER or any(
             s.get("user_edited") for s in target.sentences_json
         )
+        page.title = _title_at(page, target)
         create_version(
             page,
             schema_id=target.schema_id,
@@ -55,13 +59,36 @@ def rollback(page_id, version_no: int) -> WikiPage:
                 (c.sentence_id, str(c.source_chunk_id), c.quote_text)
                 for c in WikiCitation.objects.filter(wiki_version=target)
             ],
-            metadata=target.metadata_json,
+            # 숨김 버전으로 되돌린 것은 사용자가 정한 것이라 고아 정리 대화상자에서 다시 묻지 않는다
+            metadata={
+                k: v for k, v in (target.metadata_json or {}).items() if k != "dreaming_orphan"
+            },
             change_summary=f"버전 {version_no}{_ro(version_no)} 되돌리기",
             author_type=WikiVersion.AuthorType.ROLLBACK,
             # 사용자가 요청한 되돌리기는 내용이 같아도 이력과 재색인을 남긴다
             skip_unchanged=False,
         )
     return page
+
+
+def _title_at(page: WikiPage, version: WikiVersion) -> str:
+    """버전 당시 제목. `metadata_json["title"]`을 남기기 전 버전은 그 뒤 처음 수락한 Compaction
+    제안의 `before_title`이다. 제목은 Compaction 수락(과 롤백)으로만 바뀌고, 그 제안은 기준 버전
+    (= 수락 직전 버전)일 때의 제목을 남긴다. 그런 제안이 없으면 그 뒤로 제목이 바뀐 적이 없다.
+    """
+    title = (version.metadata_json or {}).get("title")
+    if title:
+        return title
+    accepted = Proposal.objects.filter(
+        wiki_page=page,
+        reason=Proposal.Reason.COMPACTION,
+        status=Proposal.Status.ACCEPTED,
+        base_version__version_no__gte=version.version_no,
+    ).order_by("base_version__version_no")
+    for candidate in accepted.values_list("candidate_json", flat=True):
+        if candidate.get("before_title"):
+            return candidate["before_title"]
+    return page.title
 
 
 def _citing(proposals, chunk_ids: set[str], source_version_ids: set[str]) -> list:
@@ -180,9 +207,13 @@ def _accept_patch(
 def _accept_compaction(
     proposal: Proposal, page: WikiPage, current: WikiVersion, candidate: CompactionCandidate
 ) -> None:
-    """문서 다듬기(Compaction) 제안 수락: 기준 버전 일치 검증 후 전체 본문 새 버전 생성."""
+    """문서 다듬기(Compaction) 제안 수락: 기준 버전 일치 검증 후 전체 본문 새 버전 생성.
+
+    제안에 바뀐 제목(`after_title`)이 있으면 `WikiPage.title`도 바꾼다. `slug`는 그대로다.
+    """
     if proposal.base_version_id != current.id:
         raise VersionConflict(STALE_PROPOSAL)
+    page.title = candidate.after_title or page.title
     body = candidate.after_body_md
     citations = [
         (c["sentence_id"], str(c["source_chunk_id"]), c["quote_text"]) for c in candidate.citations
@@ -203,6 +234,102 @@ def _accept_compaction(
         author_type=WikiVersion.AuthorType.PROPOSAL_ACCEPT,
         skip_unchanged=False,
     )
+
+
+def dreaming_orphans() -> list[dict]:
+    """Dreaming이 숨긴 뒤 사용자가 아직 정하지 않은 고아 문서와 숨기기 전 본문 (§4.2-6).
+
+    근거가 돌아와 숨김 버전을 기준으로 한 복원(재구성) 제안이 대기 중인 문서는 제안 화면에서
+    정하므로 뺀다. 그 제안을 거절하면 다시 나온다.
+    """
+    hidden = (
+        WikiVersion.objects.filter(
+            version_no=F("wiki_page__current_version_no"), metadata_json__dreaming_orphan=True
+        )
+        .exclude(
+            pk__in=Proposal.objects.filter(
+                status=Proposal.Status.PENDING, reason=Proposal.Reason.COMPACTION
+            ).values("base_version_id")
+        )
+        .select_related("wiki_page")
+        .order_by("created_at", "id")
+    )
+    items = []
+    for version in hidden:
+        before = version_before_hiding(version.wiki_page_id, version.version_no)
+        items.append(
+            {
+                "wiki_page_id": str(version.wiki_page_id),
+                "slug": version.wiki_page.slug,
+                "title": version.wiki_page.title,
+                "source_title": version.metadata_json.get("source_title") or "",
+                "version_no": version.version_no,
+                "hidden_at": version.created_at,
+                "before_version_no": before.version_no if before else None,
+                "before_body_md": before.body_md if before else "",
+            }
+        )
+    return items
+
+
+def decide_orphans(page_ids: list[str], action: str) -> list[str]:
+    """Dreaming이 숨긴 고아 문서를 DB에서 완전 삭제(`purge`)하거나 숨긴 채 둔다(`keep_hidden`).
+
+    현재 버전이 아직 Dreaming 숨김 버전인 문서만 처리하고 그 id를 돌려준다. 그 사이 되살렸거나
+    다시 컴파일돼 보이게 된 문서는 건드리지 않는다. `purge`는 원문 삭제의 완전 삭제와 같이
+    이력·제안·챗 기록을 지우고, 그 이력만 인용하던 숨긴 원문(`archived_at`)의 행도 지운 뒤
+    커밋 뒤 DB 파일을 정리한다.
+    """
+    with transaction.atomic():
+        advisory_xact_lock(SOURCE_LOCK)
+        if action == "purge" and has_active_job(WIKI_WRITE_JOB_TYPES):
+            # 실행 중인 작업이 지울 문서에 새 버전을 쓰거나 지울 원문 청크를 인용할 수 있다
+            raise SourceDeleteBlockedError(
+                "위키 작업이 진행 중이라 문서를 삭제할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요."
+            )
+        pages = [
+            page
+            for page in WikiPage.objects.select_for_update()
+            .filter(pk__in=page_ids)
+            .order_by("title", "id")
+            if (current_version(page).metadata_json or {}).get("dreaming_orphan")
+        ]
+        if action == "keep_hidden":
+            for page in pages:
+                # `dreaming_orphan`이 없는 확인 버전이라 다시 묻지 않는다
+                hide_page(
+                    page,
+                    current_version(page),
+                    change_summary="원문 근거가 사라진 문서를 숨긴 채 두기로 확인",
+                    author_type=WikiVersion.AuthorType.USER,
+                )
+            return [str(page.pk) for page in pages]
+        # 숨기기가 이미 막지만, 완전 삭제는 되돌릴 수 없어 사용자가 쓴 이력이 있는지 한 번 더 본다
+        written = set(
+            WikiVersion.objects.filter(
+                wiki_page__in=pages, author_type=WikiVersion.AuthorType.USER
+            ).values_list("wiki_page_id", flat=True)
+        )
+        ids = [str(page.pk) for page in pages if page.pk not in written]
+        held = set(
+            WikiCitation.objects.filter(
+                wiki_version__wiki_page_id__in=ids,
+                source_chunk__source_version__document__archived_at__isnull=False,
+            ).values_list("source_chunk__source_version__document_id", flat=True)
+        )
+        # collector.services가 이 모듈을 불러 오므로 순환 import를 피해 여기서 부른다.
+        # 원문 행 삭제는 원문 삭제의 완전 삭제(§4.4-4)와 같은 함수를 써서 규칙을 하나로 둔다
+        from collector.services import _drop_rows, compact_database
+
+        remove_orphan_pages(ids, "purge", "")
+        for document in SourceDocument.objects.filter(pk__in=held):
+            if not WikiCitation.objects.filter(
+                source_chunk__source_version__document=document
+            ).exists():
+                _drop_rows(document, purge=True)
+        if ids:
+            transaction.on_commit(compact_database)
+    return ids
 
 
 def latest_briefing() -> dict:

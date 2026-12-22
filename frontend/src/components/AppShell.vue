@@ -1,3 +1,8 @@
+<script>
+// AppShell은 화면마다 새로 그려진다. 앱을 열 때의 고아 문서 확인은 실행 중 한 번만 한다
+let orphansChecked = false;
+</script>
+
 <script setup>
 // 모든 화면(로그인 제외)의 틀: 접을 수 있는 사이드바(메뉴·화면별 슬롯·계정), 한 줄 상단 바, 본문, 필요할 때만 여는 우측 패널.
 import { computed, onMounted, ref, nextTick, onBeforeUnmount } from "vue";
@@ -15,6 +20,7 @@ import {
 import { clearSession, currentUser } from "@/api/client";
 import { isDesktop, shortcuts, chord } from "@/desktop";
 import DesktopSettings from "@/components/DesktopSettings.vue";
+import OrphanCleanupDialog from "@/components/OrphanCleanupDialog.vue";
 import { usePagesStore } from "@/stores/pages";
 
 // 우측 패널을 열지는 각 화면이 정한다. 내용은 #panel 슬롯에 넣는다
@@ -25,6 +31,7 @@ const pages = usePagesStore();
 const user = currentUser();
 const name = computed(() => user?.name || user?.email || "데모 사용자");
 const settingsDialog = ref(null);
+const orphanDialog = ref(null);
 
 const links = [
   { to: "/wiki", label: "위키", icon: BookOpen },
@@ -47,6 +54,17 @@ function toggleSide() {
 onMounted(() => {
   if (!pages.loaded) pages.load().catch(() => {});
 });
+
+// Dreaming이 근거를 잃어 숨긴 문서를 앱을 열 때와 수동 Dreaming이 끝났을 때 묻는다 (폴링 없음)
+const checkOrphans = () => orphanDialog.value.refresh();
+onMounted(() => {
+  if (!orphansChecked) {
+    orphansChecked = true;
+    checkOrphans();
+  }
+  window.addEventListener("wikify:dreaming-finished", checkOrphans);
+});
+onBeforeUnmount(() => window.removeEventListener("wikify:dreaming-finished", checkOrphans));
 
 async function shortcut(e) {
   if (
@@ -151,5 +169,6 @@ function logout() {
     </aside>
 
     <DesktopSettings v-if="isDesktop" ref="settingsDialog" />
+    <OrphanCleanupDialog ref="orphanDialog" />
   </div>
 </template>

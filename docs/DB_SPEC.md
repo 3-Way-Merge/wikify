@@ -89,7 +89,7 @@
 | `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[^n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]`. `user_edited=true` 문장은 Dreaming이 바꾸거나 지우지 않고(`user_edited` 제안) Compaction이 글자 그대로 보존 |
 | `change_summary` | `TEXT` | YES | - | 변경 요약 |
 | `author_type` | `VARCHAR(16)` | NO | - | `llm`, `user`, `proposal_accept`, `rollback` |
-| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version` 저장 |
+| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version`, 버전 당시 제목 `title`(롤백이 되돌림, 이 키 전 버전에는 없음), Dreaming이 근거를 잃어 숨긴 버전의 `dreaming_orphan: true`·`source_title` 저장 |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 버전 생성 시각 (UTC) |
 
 ## 8. `wiki_citation` *(문장-원문 출처 매핑 · 불변)*

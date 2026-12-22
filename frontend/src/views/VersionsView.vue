@@ -20,7 +20,9 @@ const AUTHORS = {
 
 const route = useRoute();
 const pages = usePagesStore();
-const page = computed(() => pages.bySlug[route.params.slug]);
+// 숨긴 문서(현재 본문이 빈 문서)는 목록에 없다. 고아 정리 대화상자가 넘긴 page_id로 상세를 읽는다
+const hidden = ref(null);
+const page = computed(() => pages.bySlug[route.params.slug] || hidden.value);
 const versions = ref([]);
 const loading = ref(false);
 const error = ref("");
@@ -49,6 +51,14 @@ async function loadVersions(pageId) {
     loading.value = false;
   }
 }
+
+watch(
+  () => route.query.page_id,
+  async (id) => {
+    hidden.value = id ? await api(`/wiki/pages/${id}/`).catch(() => null) : null;
+  },
+  { immediate: true }
+);
 
 // 직접 주소로 들어오면 문서 목록(store)이 늦게 채워지므로 id가 생길 때 읽는다
 watch(
