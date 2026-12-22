@@ -26,6 +26,7 @@ from collector.serializers import (
     SourceChunkSerializer,
     SourceDeleteQuerySerializer,
     SourceDocumentSerializer,
+    TopicCollectRequestSerializer,
     TopicSerializer,
     UploadSourceRequestSerializer,
 )
@@ -36,6 +37,7 @@ from collector.services import (
     start_notion_collect,
     start_upload_collect,
 )
+from collector.topic.services import start_topic_collect
 from config.authentication import DEMO_USERNAME, DevBypassAuthentication
 
 
@@ -220,3 +222,24 @@ class TopicDetailView(generics.DestroyAPIView):
     serializer_class = TopicSerializer  # 응답 본문은 없지만 drf-spectacular가 뷰를 빼지 않게 둔다
     queryset = Topic.objects.all()
     lookup_url_kwarg = "topic_id"
+
+
+class TopicCollectView(APIView):
+    """POST /api/topics/collect/ — 활성 토픽(또는 topic_ids) 피드 수집 시작 (SPEC §4.6)."""
+
+    @extend_schema(
+        request=TopicCollectRequestSerializer,
+        responses={202: JobAcceptedResponseSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        serializer = TopicCollectRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        topic_ids = serializer.validated_data.get("topic_ids")
+
+        job = start_topic_collect(
+            topic_ids=None if topic_ids is None else [str(i) for i in topic_ids]
+        )
+        return Response(
+            JobAcceptedResponseSerializer(job).data,
+            status=status.HTTP_202_ACCEPTED,
+        )

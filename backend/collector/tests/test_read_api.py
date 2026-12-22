@@ -48,8 +48,10 @@ TOPIC_KEYS = {
     "keyword": None,
     "channel": None,
     "exclude_rules": None,
+    "feed_url": None,
     "is_active": None,
     "created_at": None,
+    "last_collected_at": None,
 }
 TOPIC_LIST_KEYS = {"count": None, "next": None, "previous": None, "results": [TOPIC_KEYS]}
 
@@ -165,7 +167,12 @@ def test_endpoints_require_authentication(db, settings, method, path):
 
 
 def test_topic_create_and_list_match_examples(api):
-    request = {"keyword": "RRF 하이브리드 검색", "channel": "rss", "exclude_rules": "광고 제외"}
+    request = {
+        "keyword": "RRF 하이브리드 검색",
+        "channel": "rss",
+        "exclude_rules": "광고 제외",
+        "feed_url": "https://blog.example.com/feed.xml",
+    }
 
     first = api.post("/api/topics/", request, format="json")
     second = api.post(
@@ -211,7 +218,7 @@ def test_topic_create_duplicate_keyword_channel_returns_409(api):
     api.post("/api/topics/", request, format="json")
 
     duplicate = api.post("/api/topics/", request, format="json")
-    other_channel = api.post("/api/topics/", {**request, "channel": "rss"}, format="json")
+    other_channel = api.post("/api/topics/", {**request, "channel": "news"}, format="json")
 
     assert duplicate.status_code == 409
     assert duplicate.json()["error_code"] == "DUPLICATE_TOPIC"
