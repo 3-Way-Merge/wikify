@@ -15,12 +15,14 @@ from wiki.views import (
     DreamingRunView,
     InternalDreamingRunView,
     JobDetailView,
+    JobListView,
     ReindexView,
     WikiPageDetailView,
     WikiPageListView,
 )
 
 urlpatterns = [
+    path("jobs/", JobListView.as_view(), name="job-list"),
     path("jobs/active/", ActiveJobsView.as_view()),
     path("jobs/<uuid:job_id>/", JobDetailView.as_view(), name="job-detail"),
     path("schemas/recommend/", RecommendationView.as_view()),

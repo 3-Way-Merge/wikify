@@ -43,6 +43,34 @@ class JobDetailView(generics.RetrieveAPIView):
     lookup_url_kwarg = "job_id"
 
 
+class JobListSerializer(serializers.ModelSerializer):
+    job_id = serializers.UUIDField(source="id", read_only=True)
+
+    class Meta:
+        model = Job
+        fields = [
+            "job_id",
+            "job_type",
+            "status",
+            "error_message",
+            "created_at",
+            "started_at",
+            "finished_at",
+        ]
+
+
+class JobListView(generics.ListAPIView):
+    """문제 해결 로그의 최근 작업 20건 (docs/SPEC.md §2).
+
+    복사해 공유하는 화면이라 원문 제목·경로가 들어갈 수 있는 result_summary는 싣지 않는다.
+    error_message는 wiki/jobs.py가 고정 문구만 쓴다.
+    """
+
+    serializer_class = JobListSerializer
+    pagination_class = None
+    queryset = Job.objects.order_by("-created_at")[:20]
+
+
 def accepted(job: Job) -> Response:
     """202 응답 본문 (docs/CONVENTIONS.md §3)."""
     return Response(
