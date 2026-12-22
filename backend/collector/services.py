@@ -210,11 +210,11 @@ def preview_notion(
                     queue.rotate(-1)
                     stop_reason = None if moved else "timeout"
                 break
-            except (NotionPageAccessError, InvalidSourceInputError) as exc:
+            except (NotionPageAccessError, InvalidSourceInputError):
                 # 지워졌거나 연결이 끊긴 하위 페이지·블록(403·404)과 API가 읽어 주지 않는 블록(400,
-                # AI 블록 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
+                # AI 블록·링크된 DB 뷰 등)은 건너뛴다. 루트 자체와 읽던 DB의 다음 쪽 거절은 오류다
                 if UUID(item["block_id"]).hex == root_id or (
-                    item["kind"] == "database" and isinstance(exc, InvalidSourceInputError)
+                    item["kind"] == "database" and item["cursor"]
                 ):
                     raise
                 queue.popleft()

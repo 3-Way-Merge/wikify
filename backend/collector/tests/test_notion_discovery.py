@@ -757,21 +757,44 @@ def test_descendant_lost_during_discovery_is_skipped_and_discovery_finishes(harn
     assert run.error[:2] == (400, "NOTION_AUTH_ERROR")
 
 
-@pytest.mark.django_db
-def test_database_rejected_mid_pagination_is_an_error_not_silent_row_loss(harness):
-    tree, root = inline_databases()
-    big = next(did for did, db in tree.databases.items() if len(db["rows"]) == 160)
-    queries = []
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "status,error_code",
+    [(400, "INVALID_SOURCE_INPUT"), (403, "NOTION_AUTH_ERROR"), (404, "NOTION_AUTH_ERROR")],
+)
+def test_only_a_child_database_rejected_on_its_first_page_is_skipped(harness, status, error_code):
+    tree = Tree()
+    db = tree.database([tree.page() for _ in range(160)])  # 2쪽
+    page = tree.page(tree.para("본문"), tree.db_block(db))
 
-    def second_page(_n, _method, route):
-        if route == f"databases/{big}/query":
-            queries.append(route)
-            if len(queries) == 2:
-                return _error(400, "validation_error", "start_cursor is invalid")
-        return None
+    def reject_query(nth: int):
+        queries = []
 
-    run, _ = harness(lambda: (tree, root), faults=second_page)
-    assert run.error[:2] == (400, "INVALID_SOURCE_INPUT")
+        def faults(_n, _method, route):
+            if route.endswith("/query"):
+                queries.append(route)
+                if len(queries) == nth:
+                    return _error(status, "rejected", "no")
+            return None
+
+        return faults
+
+    run, _ = harness(lambda: (tree, page), faults=reject_query(1))
+    assert run.error is None and not run.incomplete_flag and run.found == {UUID(page).hex}
+    run, _ = harness(lambda: (tree, page), faults=reject_query(2))
+    assert run.error[:2] == (400, error_code)
+    # 수집도 행이 빠진 본문을 새 버전으로 저장하지 않는다
+    harness(lambda: (tree, page))[1].faults = reject_query(2)
+    collect(page, [UUID(page).hex])
+    assert SourceDocument.objects.count() == 0
+
+    # 루트가 DB면 첫 쪽 거절도 오류다. 루트만 담은 정상 응답으로 바꾸지 않는다
+    run, fake = harness(lambda: (tree, db), faults=reject_query(1))
+    assert run.error[:2] == (400, error_code)
+    fake.faults = reject_query(1)
+    res = APIClient().post(COLLECT, _body(db), format="json")
+    job = _wait_job(res.json()["job_id"])
+    assert job.status == Job.Status.FAILED and job.error_message.startswith(error_code)
 
 
 @pytest.mark.django_db

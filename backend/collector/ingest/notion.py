@@ -282,7 +282,10 @@ def fetch_notion_blocks_recursive(
     visited_count = 0
 
     def _query_database_rows(database_id: str) -> list[dict[str, Any]]:
-        """DB 행(페이지) 메타 목록. 링크된 뷰·미공유 DB(400/403/404)는 그 DB만 건너뛴다."""
+        """DB 행(페이지) 메타 목록. 링크된 뷰·미공유 DB(400/403/404)는 그 DB만 건너뛴다.
+
+        루트 DB와 읽던 DB의 다음 쪽 거절은 오류다. 행이 빠진 본문을 새 버전으로 저장하지 않는다.
+        """
         rows: list[dict[str, Any]] = []
         body: dict[str, Any] = {"page_size": 100}
         while True:
@@ -294,7 +297,8 @@ def fetch_notion_blocks_recursive(
                 headers=_notion_headers(token),
                 json=body,
             )
-            if response.status_code in (400, 403, 404):
+            child_start = database_id != root_block_id and "start_cursor" not in body
+            if child_start and response.status_code in (400, 403, 404):
                 return []
             _handle_notion_status(response)
             try:
@@ -424,10 +428,10 @@ def read_notion_children(
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]], str | None]:
     """미리보기 한 걸음: 컨테이너 하나의 결과 한 쪽(최대 100개)만 Notion API 1회로 읽는다.
 
-    `kind`는 `blocks`(페이지·블록 본문), `synced`(동기화 원본, 없거나 막혔으면 건너뜀),
-    `database`(DB 행, 링크된 뷰·미공유 DB는 건너뜀). 돌려주는 값은 (찾은 하위 페이지
-    `[{id, title, last_edited_time}]`, 같은 페이지 안에서 더 읽을 컨테이너 `[(kind, block_id)]`,
-    이 컨테이너의 다음 cursor)이다. 표의 자식은 `table_row`뿐이라 페이지를 담을 수 없어 읽지 않는다.
+    `kind`는 `blocks`(페이지·블록 본문), `synced`(동기화 원본), `database`(DB 행). 돌려주는 값은
+    (찾은 하위 페이지 `[{id, title, last_edited_time}]`, 같은 페이지 안에서 더 읽을 컨테이너
+    `[(kind, block_id)]`, 이 컨테이너의 다음 cursor)이다. 거절된 컨테이너를 건너뛸지는 호출자가
+    정한다. 표의 자식은 `table_row`뿐이라 페이지를 담을 수 없어 읽지 않는다.
     """
     headers = _notion_headers(notion_token.strip())
     paging: dict[str, Any] = {"page_size": 100}
@@ -438,16 +442,11 @@ def read_notion_children(
         response = _notion_request(
             client, "POST", url, deadline=deadline, headers=headers, json=paging
         )
-        # 링크된 뷰·미공유 DB는 첫 쪽에서 거절된다. 읽던 중 거절되면 남은 행을 조용히 버리지 않는다
-        skippable: tuple[int, ...] = () if cursor else (400, 403, 404)
     else:
         url = f"{NOTION_API_BASE}/blocks/{block_id}/children"
         response = _notion_request(
             client, "GET", url, deadline=deadline, headers=headers, params=paging
         )
-        skippable = (403, 404) if kind == "synced" else ()
-    if response.status_code in skippable:
-        return [], [], None
     _handle_notion_status(response)
     try:
         data = response.json()
