@@ -2,7 +2,7 @@
 const TOKEN_KEY = "wikify-token";
 const USER_KEY = "wikify-user";
 const POLL_MS = 2500;
-const JOB_WAIT_MS = 10 * 60 * 1000;
+const JOB_WAIT_MS = 2 * 60 * 60 * 1000; // backend/wiki/jobs.py RUNNING_ORPHAN_AFTER와 같은 값
 // 데스크톱은 Rust 커스텀 프로토콜(wikify://localhost, Windows는 http://wikify.localhost) 프록시로 요청하고 Rust가 로컬 토큰을 붙인다.
 const API_BASE = window.__TAURI_INTERNALS__
   ? window.__TAURI_INTERNALS__.convertFileSrc("api", "wikify")
@@ -95,7 +95,7 @@ export function errorText(e) {
 
 /**
  * Job이 끝날 때까지 2.5초마다 조회한다. 상태가 바뀔 때마다 onUpdate(job)를 부른다.
- * signal이 abort되면(화면을 떠나면) 멈춘다. 서버가 죽어 running으로 남은 Job에 화면이 잠기지 않게 10분이 상한이다.
+ * signal이 abort되면(화면을 떠나면) 멈춘다. 상한 2시간은 서버가 버려진 Job으로 보는 기준과 같다.
  */
 export async function waitForJob(jobId, onUpdate = () => {}, signal) {
   const deadline = Date.now() + JOB_WAIT_MS;
@@ -107,7 +107,7 @@ export async function waitForJob(jobId, onUpdate = () => {}, signal) {
     if (Date.now() > deadline)
       throw new ApiError(0, {
         error_code: "JOB_TIMEOUT",
-        message: "작업이 오래 걸립니다. 잠시 뒤 원문 목록에서 결과를 확인하세요.",
+        message: "작업이 2시간 넘게 걸려 확인을 멈췄습니다. 화면을 새로 열어 확인하세요.",
       });
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
