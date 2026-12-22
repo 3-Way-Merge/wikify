@@ -125,7 +125,8 @@ async function compile() {
       schema_id: schema.id,
     });
     if (result.failed_pages.length) {
-      error.value = `직접 편집했거나 출처 확인에 실패한 문서 ${result.failed_pages.length}개는 바꾸지 않았습니다. 나머지는 위키에 저장했습니다.`;
+      const saved = result.pages_created + result.pages_updated;
+      error.value = `직접 편집했거나 출처 확인에 실패한 문서 ${result.failed_pages.length}개는 바꾸지 않았습니다.${saved ? " 나머지는 위키에 저장했습니다." : ""}`;
       return;
     }
     emit("compiled");

@@ -178,7 +178,7 @@ async function compile() {
     const notes = [];
     if (edited.length)
       notes.push(
-        `직접 편집한 문서 ${edited.length}개는 덮어쓰지 않았습니다: ${edited.map((f) => pages.bySlug[f.slug]?.title ?? f.slug).join(", ")}. 바뀐 원문은 위키 화면의 [Dreaming 실행]으로 제안을 받으세요.`
+        `직접 편집한 문서 ${edited.length}개는 덮어쓰지 않았습니다: ${edited.map((f) => pages.bySlug[f.slug]?.title ?? f.slug).join(", ")}. 새 내용은 그 문서를 직접 편집해 넣으세요.`
       );
     if (rejected.length)
       notes.push(

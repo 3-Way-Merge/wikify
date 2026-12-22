@@ -214,6 +214,7 @@ onMounted(() => {
                   </span>
                   <span v-else-if="lastRun[topic.id]?.status === 'failed'" class="warn">
                     {{
+                      topic.channel === "rss" &&
                       lastRun[topic.id].error_code === "INVALID_SOURCE_INPUT"
                         ? "피드로 읽을 수 없는 주소 · RSS 주소가 맞는지 확인하세요"
                         : "가져오지 못함 · 다음 수집 때 다시 시도합니다"
