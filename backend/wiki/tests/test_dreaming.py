@@ -1557,3 +1557,74 @@ def test_restore_proposal_is_stale_after_the_user_rolls_back(concept):
 def test_orphan_decision_rejects_invalid_requests(db, settings, body):
     res = _api(settings).post("/api/wiki/orphans/decision/", body, format="json")
     assert res.status_code == 400
+
+
+def test_saving_a_hidden_page_takes_it_off_the_orphan_list(concept, settings):
+    _, page = _orphan_setup(concept, "다시저장")
+    _dream()
+
+    save_user_edit(page.pk, 2, "숨긴 문서에 다시 붙여 넣은 글")
+
+    assert visible_pages().filter(pk=page.pk).exists()
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
+
+
+def test_rewritten_evidence_keeps_the_page_and_its_replace_proposal(concept, monkeypatch):
+    """인용 문단을 크게 고쳐 써 새 문장 제안이 나온 문서는 근거를 잃은 것이 아니다."""
+    document, v1 = _syn_source("요금", ["기본 요금은 월 10달러이고 신용카드로만 결제할 수 있다."])
+    page = _syn_page(concept, "price", [_chunk(v1, 1)])
+    text = "기본 요금은 월 12달러로 올랐으며 카드와 계좌이체로 결제한다."
+    v2 = _syn_version(document, 2, [text])
+    op = LlmDreamingOp(
+        op="replace",
+        sentence_id="s1",
+        section_title=None,
+        text=text,
+        citations=[LlmCitation(source_chunk_id=str(_chunk(v2, 1).id), quote_text=text)],
+    )
+    monkeypatch.setattr(mock, "dreaming_result", lambda *args: _update("price", op))
+
+    _dream()
+    _dream()
+
+    proposal = Proposal.objects.get(wiki_page=page)
+    assert proposal.status == Proposal.Status.PENDING
+    assert visible_pages().filter(pk=page.pk).exists()
+    # 거절하면 근거가 없는 문서로 돌아가 빈 본문 제안으로 검토한다
+    decide_proposal(proposal.id, "reject")
+    _dream()
+    review = Proposal.objects.get(wiki_page=page, status=Proposal.Status.PENDING)
+    assert review.candidate_json["after_body_md"] == ""
+
+
+def test_new_page_with_a_hidden_slug_shows_the_page_again(concept, monkeypatch, settings):
+    _, page = _orphan_setup(concept, "같은슬러그")
+    _dream()
+    _, v1 = _syn_source("새근거", ["새로 들어온 원문 문단은 벡터 색인을 다시 설명한다."])
+    chunk = _chunk(v1, 1)
+    new_page = {
+        "slug": page.slug,
+        "title": page.title,
+        "body_md": f"## 개요\n{chunk.body_text}[^1]",
+        "change_summary": "새 문서",
+        "category": "",
+        "sentences": [
+            {
+                "sentence_id": "s1",
+                "text": chunk.body_text,
+                "citations": [{"source_chunk_id": str(chunk.id), "quote_text": chunk.body_text}],
+            }
+        ],
+        "links": [],
+    }
+    monkeypatch.setattr(
+        mock,
+        "dreaming_result",
+        lambda *args: LlmDreamingResult(relevant=True, updates=[], new_pages=[new_page]),
+    )
+
+    summary = _dream()
+
+    assert summary["pages_updated"] == 1
+    assert chunk.body_text in current_version(WikiPage.objects.get(pk=page.pk)).body_md
+    assert _api(settings).get("/api/wiki/orphans/").json()["count"] == 0
