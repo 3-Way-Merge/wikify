@@ -1,6 +1,6 @@
 <script setup>
 // S05 제안 검수: Dreaming 문장 패치와 Compaction 문서 재구성을 한 건씩 문서처럼 읽고 수락·거절한다.
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { createTwoFilesPatch, diffWords } from "diff";
 import { html as diffHtml } from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
@@ -23,6 +23,10 @@ const WHY = {
   delete: "문장을 지우는 변경이라 자동으로 반영하지 않았습니다.",
   compaction: "문서 전체를 다시 구성한 결과라 자동으로 반영하지 않았습니다.",
 };
+// 근거가 모두 사라진 문서의 재구성 제안은 본문이 비어 있다. 수락하면 숨는다
+const EMPTIED =
+  "이 문서가 인용한 문단이 원문에서 모두 사라졌습니다. 수락하면 문서를 비우고 목록과 검색에서 숨깁니다. 원문을 잘못 읽은 것 같으면 거절하세요.";
+const emptied = (p) => p.reason === "compaction" && p.candidate_json.after_body_md === "";
 const OPS = {
   replace: "문장 교체",
   delete: "문장 삭제",
@@ -156,6 +160,7 @@ async function decide(p, decision) {
         ? {
             text: `‘${group.title}’ 제안을 수락했습니다 (새 버전 ${res.new_version_no}).`,
             slug: group.slug,
+            pageId: group.id,
           }
         : { text: `‘${group.title}’ 제안을 거절했습니다.` };
   } catch (e) {
@@ -174,7 +179,9 @@ async function decide(p, decision) {
 onMounted(() => {
   load();
   pages.load().catch(() => {});
+  window.addEventListener("wikify:dreaming-finished", load);
 });
+onBeforeUnmount(() => window.removeEventListener("wikify:dreaming-finished", load));
 </script>
 
 <template>
@@ -264,7 +271,10 @@ onMounted(() => {
         <div role="status" aria-live="polite">
           <p v-if="notice" class="notice outcome">
             {{ notice.text }}
-            <RouterLink v-if="notice.slug" :to="`/wiki/${notice.slug}/history`">
+            <RouterLink
+              v-if="notice.slug"
+              :to="`/wiki/${notice.slug}/history?page_id=${notice.pageId}`"
+            >
               버전 기록 보기
             </RouterLink>
           </p>
@@ -299,7 +309,7 @@ onMounted(() => {
           </p>
           <p class="why">
             <b :data-reason="active.reason">{{ REASONS[active.reason] || active.reason }}</b>
-            {{ WHY[active.reason] }}
+            {{ emptied(active) ? EMPTIED : WHY[active.reason] }}
           </p>
           <p v-if="active.candidate_json.change_summary" class="summary">
             {{ active.candidate_json.change_summary }}

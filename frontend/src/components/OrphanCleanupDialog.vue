@@ -1,6 +1,6 @@
 <script setup>
 // Dreaming이 근거 원문 청크가 모두 지워져 숨긴 문서(고아)를 DB에서도 지울지 묻는다 (docs/SPEC.md §4.2-6).
-// 폴링하지 않는다. AppShell이 앱을 열 때와 수동 Dreaming이 끝났을 때 refresh()를 부른다.
+// 폴링하지 않는다. AppShell이 앱을 열 때, 수동 Dreaming이 끝났을 때, 브리핑에서 누를 때 refresh()를 부른다.
 import { ref } from "vue";
 import { createTwoFilesPatch } from "diff";
 import { html as diffHtml } from "diff2html";
@@ -72,11 +72,13 @@ defineExpose({ refresh });
     @cancel="busy && $event.preventDefault()"
   >
     <h2 id="orphans-title">
-      원문 청크가 삭제된 문서가 {{ orphans.length }}건 있습니다. DB에서도 완전히 삭제할까요?
+      근거가 사라진 문서 {{ orphans.length }}건을 숨겼습니다. 완전히 삭제할까요?
     </h2>
     <p class="lead">
-      근거 원문이 바뀌어 인용한 문단이 모두 사라져서 목록과 검색에서 숨겼습니다. 숨김을 유지하면
-      버전 기록이 남아 나중에 되돌릴 수 있고, 완전 삭제하면 문서와 버전 기록을 지웁니다.
+      인용한 문단이 원문에서 모두 사라져 목록과 검색에서 뺐습니다. 되살리려면 [버전 기록 보기]에서
+      이전 버전으로 되돌리세요. [숨김 유지]를 누르면 다시 묻지 않고, 이 문서를 다시 열 수 없습니다.
+      [완전 삭제]를 누르면 모든 버전과 제안, 이 문서를 인용한 챗 기록까지 되돌릴 수 없게 지웁니다.
+      원문 목록과 내 파일은 그대로입니다.
     </p>
     <section v-for="o in orphans" :key="o.wiki_page_id" class="orphan">
       <h3>{{ o.title }}</h3>
@@ -97,11 +99,14 @@ defineExpose({ refresh });
     </section>
     <p v-if="error" class="save-error" role="alert">{{ error }}</p>
     <div class="actions">
+      <button type="button" class="btn" :disabled="busy" @click="dialog.close()">
+        다음에 다시 묻기
+      </button>
       <button type="button" class="btn" :disabled="busy" @click="decide('keep_hidden')">
         숨김 유지
       </button>
       <button type="button" class="btn btn-danger" :disabled="busy" @click="decide('purge')">
-        {{ busy ? "처리 중…" : "DB에서 완전 삭제" }}
+        {{ busy ? "처리 중…" : "완전 삭제" }}
       </button>
     </div>
   </dialog>
