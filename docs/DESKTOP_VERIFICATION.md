@@ -484,7 +484,8 @@ Get-CimInstance Win32_Process -Filter "Name='wikify-desktop.exe' OR Name='wikify
   Select-Object ProcessId, ParentProcessId, Name, ExecutablePath
 
 # 백업 (앱을 끈 뒤 한 번만). 끝까지 돌아 backup.ok가 생겨야 백업이 된 것이다
-if (Test-Path "$work\backup") { throw "백업이 이미 있다. 덮어쓰지 말고 사용자에게 알린다" }
+# $work는 여기서 처음 만든다. 이 전에는 스크립트나 기록도 넣지 않는다. 뒤에서 $work\db 안을 모두 지운다
+if (Test-Path $work) { throw "작업 폴더가 이미 있다. 쓰거나 지우지 말고 사용자에게 알린다: $work" }
 New-Item -ItemType Directory -Force "$work\backup", "$work\notes", "$work\db" | Out-Null
 foreach ($n in $data) { if (Test-Path "$app\$n") { Copy-Item "$app\$n" "$work\backup\$n" -Recurse } }
 foreach ($n in $data) { if ((Test-Path "$app\$n") -ne (Test-Path "$work\backup\$n")) { throw "백업 누락: $n" } }
