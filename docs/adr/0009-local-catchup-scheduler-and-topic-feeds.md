@@ -1,7 +1,7 @@
 # ADR 0009: 일일 자동 실행은 데스크톱 sidecar의 스레드 하나가 Job 이력을 읽어 정한다
 
 - **상태**: accepted (2026-12-22)
-- **관련 문서**: `docs/PLAN.md` §4 M10, `docs/SPEC.md` §1 · §4.2-1 · §4.6, `docs/adr/0004-local-first-execution.md`
+- **관련 문서**: `docs/PLAN.md` §5 M10, `docs/SPEC.md` §1 · §4.2-1 · §4.6, `docs/adr/0004-local-first-execution.md`
 - **코드**: `backend/wiki/scheduler.py`, `backend/wiki/jobs.py` `reconcile_interrupted_jobs`, `backend/manage.py`, `backend/collector/services.py` `refresh_tracked_sources`
 
 ---
@@ -63,7 +63,9 @@
 ## 4. 트레이드오프
 
 - 앱을 켜지 않으면 아무것도 돌지 않는다.
-- 보충 실행이 도는 동안 사용자는 시작한 적 없는 작업 때문에 설정 저장을(Dreaming이면 원문 삭제도) 기다린다.
+- 데스크톱은 자동 실행을 켠 채로 시작한다(설정 ▸ 자동 실행). 처음에는 아직 반영하지 않은 원문을 모두(로컬 Markdown은 위키로 만든 것만) 읽어 사용자의 LLM 키로 비용이 든다. 끈 채로 두면 설정을 찾아 켜기 전까지 매일 수집이 시작되지 않는다.
+- 보충 실행이 도는 동안 사용자는 시작한 적 없는 작업 때문에 설정 저장을(Dreaming이면 원문 삭제도) 기다린다. 그동안에는 자동 실행을 끌 수도 없다.
+- 폴더를 고르면 엔진이 다시 켜진다. 선택 창을 열기 전에 도는 작업이 있는지 보지만, 열어 둔 사이 시작된 자동 실행은 끊기고 다시 켜진 뒤 처음부터 돈다.
 - 중단된 Dreaming은 처음부터 다시 돈다. 그때까지 커밋한 원문은 건너뛰지만, 위키를 바꾸지 않은 원문은 LLM을 한 번 더 부른다. 브리핑은 중단을 실패로 알리지 않는다(`last_failed_at` 제외).
 - LLM 주소를 막는 프록시 뒤에서는 자동 실행이 시작되지 않는다.
 - 앱을 두 번 띄우면 나중 것이 먼저 것의 실행 중 Job을 실패로 바꿀 수 있다. 중복 실행은 막지 않는다.

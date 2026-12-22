@@ -1,6 +1,6 @@
 # `collector/` 모듈 안내
 
-12/14 MVP 1 시연 일정을 맞추려고 홍석진이 아래 읽기 API와 Google 로그인을 더했습니다(AGENTS.md §2.4). 수집(Notion·URL·PDF·텍스트)과 원문 저장은 최수빈의 기존 구현 그대로입니다.
+수집(Notion·URL·PDF·텍스트)과 원문 저장은 최수빈의 구현에서 시작했습니다. 12/14 MVP 1 시연 때 홍석진이 아래 읽기 API와 Google 로그인을 더했고, MVP 3에서 토픽 수집(PR #89), Notion 풀페이지 DB와 이어 찾기(#92·#93), 매일 재조회(#95)가 들어왔습니다.
 
 ## 1. 이번에 더한 것
 
@@ -9,7 +9,8 @@
 | `GET /api/sources/` | `views.SourceListView` | 등록순(`collected_at`, `id`), `latest_version_no`는 annotation(쿼리 수 일정) |
 | `DELETE /api/sources/{source_document_id}/?orphans=hide\|purge` | `views.SourceDetailView`, `services.delete_source` | 미인용 원문은 행 삭제, 인용된 원문과 토픽이 모은 글은 `archived_at` 숨김 + 관련 위키 재구성 제안 Job. 이 원문만 인용한 문서는 숨기거나 이력째 지움(`docs/SPEC.md` §4.4). 숨긴 원문은 목록에서 빠지고 다시 수집되지 않음 |
 | `GET /api/chunks/{chunk_id}/` | `views.ChunkDetailView` | `version_collected_at` = 그 청크가 속한 `source_version.created_at` |
-| `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정) |
+| `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정). `rss`는 `feed_url`이 필수 |
+| `POST /api/topics/collect/` | `views.TopicCollectView`, `topic/services.py` | 활성 토픽을 모두 수집하는 `topic` Job. 피드·중복·`.md` 사본 규칙은 `docs/SPEC.md` §4.6 |
 | `POST /api/auth/google/` | `auth/views.py`, `auth/google.py` | 코드 교환 → id_token 클레임 확인 → 허용 이메일 확인 → 서명 토큰 발급 |
 | Bearer 인증 클래스 | `auth/authentication.py` | `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에 `DevBypassAuthentication` 다음으로 연결 |
 
@@ -24,12 +25,12 @@
 ## 3. 테스트
 
 ```bash
-cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포함
+cd backend && pytest collector
 ```
 
 ## 4. 로컬 폴더 Markdown 수집 (Wikify 전환 Run 1, 12/14 홍석진)
 
-허용된 로컬 폴더의 `.md`를 `local_file` 원문으로 가져옵니다. 계약의 기준은 `docs/SPEC.md` §7.1 "로컬 폴더 수집"(분류 규칙 1~16, 사유 코드, `result_summary`)과 §8.2(Dreaming 제외)이고, 실행 위치 결정은 `docs/adr/0004-local-first-execution.md`, 켜는 방법은 `infra/README.md` §1.1입니다.
+허용된 로컬 폴더의 `.md`를 `local_file` 원문으로 가져옵니다. API 경로는 `docs/SPEC.md` §2, 분류 규칙과 결과 요약은 아래 4.2, 실행 위치 결정은 `docs/adr/0004-local-first-execution.md`, 켜는 방법은 `infra/README.md` §2에 있습니다.
 
 ### 4.1 위치
 
@@ -54,9 +55,9 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 
 ### 4.3 정해 둔 한계 (Run 2 이후)
 
-1. **복원 미지원:** 파일을 예전 내용으로 되돌리면(A → B → A) 새 버전을 만들지 않고 `restored_unsupported`로 세기만 합니다. DB의 최신 버전은 B로 남아 로컬 파일과 다를 수 있고, 화면에 그 안내가 나옵니다(코드의 `shortcut:` 주석). 같은 내용의 버전을 재사용하고 현재 버전을 `SourceDocument`에서 가리키는 구조는 Run 2의 과제입니다(`docs/PLAN.md` §5.4).
+1. **복원 미지원:** 파일을 예전 내용으로 되돌리면(A → B → A) 새 버전을 만들지 않고 `restored_unsupported`로 세기만 합니다. DB의 최신 버전은 B로 남아 로컬 파일과 다를 수 있고, 화면에 그 안내가 나옵니다(코드의 `shortcut:` 주석). 같은 내용의 버전을 재사용하고 현재 버전을 `SourceDocument`에서 가리키는 구조는 Run 2의 과제입니다.
 2. **상한:** 상한은 정렬된 상대 경로 순서로 적용되어 같은 폴더에서는 언제나 같은 파일이 빠집니다. 재스캔해도 상한 뒤의 파일은 계속 빠지고, 이미 수집한 파일도 앞쪽에 새 파일이 생기면 상한에 걸려 갱신되지 않습니다(12/14 구현 후 기준선에서 `bulk/` 아래 101개를 넣자 기존 `rag-notes.md`·`tokenizer.md`가 `scan_limit`으로 제외됨). 증분 동기화는 Run 2의 과제입니다.
-3. **목록 첫 페이지 50건:** 원문 화면은 `GET /api/sources/`의 첫 페이지 50건만 읽습니다(`SourcesView.vue`의 `shortcut:` 주석). 원문이 50건을 넘으면 새로 가져온 로컬 문서가 자리표시 제목 "로컬 문서"(버전 `-`)로 남고, 새로 고침한 뒤에는 목록 머리의 건수도 "50건"으로 보입니다(같은 기준선에서 원문 108건일 때 재현).
+3. **목록 첫 페이지 50건 (해소):** 원문 화면이 `apiAll`로 모든 쪽을 읽습니다.
 4. **Dreaming 연동 (M9.5 해소):** 등록된 로컬 `.md` 폴더는 Dreaming 시 기본적으로 재스캔·증분 처리되며 숨긴(`archived`) 문서만 제외됩니다.
 5. **UTF-8이 아닌 파일 이름(Linux 호스트):** 해결됨. 그런 이름은 규칙 2(`invalid_name`)로 제외하고 디렉터리면 안으로 내려가지 않으며, `issues`에는 깨진 바이트를 U+FFFD로 바꿔 싣습니다. 공용 Job 실행기(`wiki/jobs.py`의 `_run`)는 결과 저장 예외도 `failed`로 끝내 `running`으로 남기지 않습니다. 남은 일: macOS(APFS)는 그런 이름을 만들 수 없어 테스트는 `os.scandir`를 바꿔 확인했고, 실제 Linux 파일 시스템에서는 확인하지 않았습니다.
 6. **NFC/NFD 이름 충돌:** 파일끼리는 해결됨. NFC 상대 경로가 같은 파일은 규칙 7(`name_conflict`)로 정렬·상한보다 먼저 모두 제외하고, 이미 수집된 문서와 버전은 바꾸지 않습니다. 남은 일: 파일과 디렉터리가 NFC로 같은 이름이 되는 경우는 규칙 7(파일끼리) 밖이라 다루지 않습니다. 실제 Linux 파일 시스템의 NFC·NFD 쌍둥이 파일로는 확인하지 않았습니다(테스트는 `os.scandir`를 바꿔 흉내 냄).
@@ -65,10 +66,10 @@ cd backend && pytest collector    # 읽기 API 16개, Google 로그인 16개 포
 ### 4.4 테스트
 
 ```bash
-cd backend && pytest collector/tests/test_local_folder_api.py collector/tests/test_local_folder_engine.py wiki/tests/test_dreaming_local.py   # 37개
-cd backend && pytest wiki/tests/test_jobs.py   # 이 Run이 더한 2개 포함. 이 Run이 더한 테스트는 모두 39개(전체 598 = 559 + 39)
+cd backend && pytest collector/tests/test_local_folder_api.py collector/tests/test_local_folder_engine.py wiki/tests/test_dreaming_local.py
+cd backend && pytest wiki/tests/test_jobs.py
 ```
 
 ## 5. M8 Notion 선택 수집
 
-동기 POST /api/sources/notion/preview/는 요청당 20초 안에 루트 포함 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행의 페이지 메타데이터만 돌려준다. Job과 원문을 저장하지 않는다. POST /api/sources/notion/에 selected_page_ids를 주면 해당 페이지만 수집한다. 빈 배열·null은 거절하고 생략 시 기존 재귀 수집을 유지한다(`child_database` 속성 표는 부모 페이지 본문·청크로 포함하고, 본문·하위 페이지 없는 단순 DB 행은 별도 원문으로 분리하지 않음). 미변경 스킵은 services.py의 수정 분·동기화 블록·이미지·DB 블록 조건을 따른다. Notion API 요청은 ingest/notion.py의 `_notion_request` 한 곳을 거쳐 프로세스 공용 간격(0.38초)과 429 재시도를 따른다(docs/SPEC.md §4.5).
+동기 POST /api/sources/notion/preview/는 페이지나 풀페이지 DB 주소를 받아 요청당 20초 안에 루트 포함 깊이 0~3(개수 상한 없음), `child_page`·`child_database` 행의 페이지 메타데이터만 돌려준다. 다 찾지 못하면 서명한 next_cursor를 주고, 화면이 그 값으로 자동으로 이어 찾는다. Job과 원문을 저장하지 않는다. POST /api/sources/notion/에 selected_page_ids를 주면 해당 페이지만 수집한다. 읽지 못한 페이지는 result_summary.failed_page_ids에 남기고 나머지는 저장한다. 빈 배열·null은 거절하고 생략 시 기존 재귀 수집을 유지한다(`child_database` 속성 표는 부모 페이지 본문·청크로 포함하고, 본문·하위 페이지 없는 단순 DB 행은 별도 원문으로 분리하지 않음). 미변경 스킵은 services.py의 수정 분·동기화 블록·이미지·DB 블록 조건을 따른다. Notion API 요청은 ingest/notion.py의 `_notion_request` 한 곳을 거쳐 프로세스 공용 간격(0.38초)과 429 재시도를 따른다(docs/SPEC.md §4.5). NOTION_API_TOKEN이 있으면 Dreaming이 시작할 때 이미 수집한 페이지만 다시 읽는다(services.py `_refresh_notion_pages`, docs/SPEC.md §4.2-1).

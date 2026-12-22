@@ -13,6 +13,8 @@ const dialog = ref(null),
   resetting = ref(false);
 let original, defaults;
 const actions = { search: "검색", settings: "설정", edit: "현재 위키 편집" };
+// 화면에서 바로 바뀌는 설정. 나머지는 엔진이 켜질 때만 읽으므로 바뀌면 다시 켠다
+const SCREEN_ONLY = ["theme", "shortcuts"];
 const conflict = computed(
   () => prefs.value && new Set(Object.values(prefs.value.shortcuts)).size !== 3
 );
@@ -25,23 +27,55 @@ async function open() {
   keep.value = true;
   dialog.value.showModal();
   try {
-    const { defaults: base, has_llm_api_key, ...current } = await invoke("get_settings");
+    const {
+      defaults: base,
+      has_llm_api_key,
+      has_notion_api_key,
+      ...current
+    } = await invoke("get_settings");
     defaults = base;
     original = current;
     prefs.value = structuredClone(current);
     hasKey.value = has_llm_api_key;
+    hasNotion.value = keepNotion.value = has_notion_api_key;
   } catch {
     error.value = "설정을 읽지 못했습니다. 기존 값은 유지됩니다.";
   }
 }
 const hasKey = ref(false);
+const hasNotion = ref(false),
+  keepNotion = ref(false);
 function advanced() {
-  const { theme } = prefs.value;
-  prefs.value = { ...structuredClone(defaults), theme };
+  const { theme, auto_dreaming, dreaming_time, topic_folder } = prefs.value;
+  prefs.value = {
+    ...structuredClone(defaults),
+    theme,
+    auto_dreaming,
+    dreaming_time,
+    topic_folder,
+  };
+}
+// 원문 추가의 폴더 선택처럼 고르면 셸이 바로 저장하므로 엔진도 바로 다시 켠다
+async function pickTopicFolder() {
+  busy.value = true;
+  error.value = "";
+  try {
+    if ((await api("/jobs/active/")).active) {
+      error.value = "진행 중인 작업이 끝나면 폴더를 고르세요.";
+      return;
+    }
+    const path = await invoke("pick_topic_folder");
+    if (!path) return;
+    original.topic_folder = prefs.value.topic_folder = path;
+    await invoke("start_backend");
+  } catch {
+    error.value = "폴더를 바꾸지 못했습니다. 설정을 다시 열어 확인하세요.";
+  } finally {
+    busy.value = false;
+  }
 }
 function resetAll() {
-  advanced();
-  prefs.value.theme = defaults.theme;
+  prefs.value = structuredClone(defaults);
   keyInput.value.value = "";
   resetting.value = true;
 }
@@ -59,18 +93,20 @@ async function save() {
   busy.value = true;
   error.value = "";
   const key = keyInput.value.value;
+  const forgetNotion = hasNotion.value && !keepNotion.value;
   const embeddingChanged = original.embedding_backend !== prefs.value.embedding_backend;
   const restart =
     key ||
     wipe ||
-    embeddingChanged ||
-    original.llm_model !== prefs.value.llm_model ||
-    original.local_folder !== prefs.value.local_folder;
+    forgetNotion ||
+    Object.keys(original).some((k) => !SCREEN_ONLY.includes(k) && original[k] !== prefs.value[k]);
   try {
     if (restart && (await api("/jobs/active/")).active) {
       error.value = "진행 중인 작업이 끝나면 저장하세요.";
       return;
     }
+    // 전체 초기화는 엔진을 멈추므로 save_settings를 마지막에 부른다
+    if (forgetNotion) await invoke("save_notion_token", { token: "" });
     await invoke("save_settings", {
       settings: { ...prefs.value, llm_api_key: key, clear_key: clear, reset_data: wipe },
     });
@@ -88,6 +124,7 @@ async function save() {
     if (reindexNeeded.value) {
       original = structuredClone(toRaw(prefs.value));
       hasKey.value = hasKey.value || !!key;
+      hasNotion.value = keepNotion.value;
     } else dialog.value.close();
   } catch {
     error.value = "설정 저장 또는 엔진 시작에 실패했습니다. 설정을 다시 열어 확인하세요.";
@@ -163,6 +200,50 @@ defineExpose({ open });
           기본 섹션 복원
         </button>
         <details>
+          <summary>자동 실행</summary>
+          <label class="check"
+            ><input v-model="prefs.auto_dreaming" type="checkbox" />매일 토픽을 수집하고 새 원문을
+            위키에 반영 (LLM 사용)</label
+          >
+          <label
+            >실행 시각 (한국 시간)<input
+              v-model="prefs.dreaming_time"
+              type="time"
+              :disabled="!prefs.auto_dreaming"
+          /></label>
+          <small
+            >앱이 켜져 있을 때만 실행하고, 놓친 실행은 다음에 켤 때 한 번 합니다. 처음에는 아직
+            반영하지 않은 원문을 모두 읽습니다(로컬 Markdown은 위키로 만든 것만). 비용은 저장한 LLM
+            키로 나갑니다.</small
+          >
+          <div>
+            <label
+              >토픽 .md 폴더<small>{{
+                prefs.topic_folder || "앱 데이터 폴더의 topics"
+              }}</small></label
+            ><button type="button" class="btn" @click="pickTopicFolder">폴더 선택</button
+            ><button
+              type="button"
+              class="btn"
+              aria-label="토픽 폴더 복원"
+              @click="prefs.topic_folder = defaults.topic_folder"
+            >
+              ↺
+            </button>
+          </div>
+          <small
+            >바꾸면 다음 토픽 수집 때 새 폴더에 전부 다시 씁니다. 이전 폴더의 파일은 그대로
+            남습니다.</small
+          >
+          <label v-if="hasNotion" class="check"
+            ><input v-model="keepNotion" type="checkbox" />Notion 토큰 보관 (끄고 저장하면
+            지움)</label
+          >
+          <small v-else
+            >Notion 페이지도 매일 다시 확인하려면 원문 추가에서 토큰 보관을 켜세요.</small
+          >
+        </details>
+        <details>
           <summary>고급</summary>
           <div>
             <label>LLM 모델<input v-model.trim="prefs.llm_model" placeholder="자동" /></label
@@ -230,8 +311,10 @@ defineExpose({ open });
         <button type="button" class="btn" @click="resetAll">전체 초기화</button>
         <label v-if="resetting"><input v-model="keep" type="checkbox" />저장된 키 유지</label>
         <p v-if="resetting" role="alert">
-          저장하면 수집한 원문과 위키 문서{{ keep ? "" : ", 키체인에 저장된 LLM 키" }}를 모두
-          삭제합니다. 로컬 폴더의 .md 파일은 지우지 않습니다.
+          저장하면 수집한 원문과 위키 문서, 앱 데이터 폴더의 토픽 .md 파일을 모두 삭제합니다. 직접
+          고른 폴더의 파일은 지우지 않습니다.{{
+            keep ? "" : " 키체인에 저장된 LLM·Notion 키도 지웁니다."
+          }}
         </p>
       </fieldset>
       <details :open="logsOpen" @toggle="logsOpen = $event.target.open">
@@ -268,6 +351,12 @@ label {
 }
 summary {
   cursor: pointer;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
 }
 dialog {
   max-height: 90vh;
