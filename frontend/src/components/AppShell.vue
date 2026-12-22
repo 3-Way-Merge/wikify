@@ -5,7 +5,7 @@ let orphansChecked = false;
 
 <script setup>
 // 모든 화면(로그인 제외)의 틀: 접을 수 있는 사이드바(메뉴·화면별 슬롯·계정), 한 줄 상단 바, 본문, 필요할 때만 여는 우측 패널.
-import { computed, onMounted, ref, nextTick, onBeforeUnmount } from "vue";
+import { computed, onMounted, ref, nextTick, onBeforeUnmount, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   BookOpen,
@@ -24,7 +24,7 @@ import OrphanCleanupDialog from "@/components/OrphanCleanupDialog.vue";
 import { usePagesStore } from "@/stores/pages";
 
 // 우측 패널을 열지는 각 화면이 정한다. 내용은 #panel 슬롯에 넣는다
-defineProps({ panelOpen: { type: Boolean, default: false } });
+const props = defineProps({ panelOpen: { type: Boolean, default: false } });
 
 const router = useRouter();
 const pages = usePagesStore();
@@ -40,15 +40,28 @@ const links = [
   { to: "/topics", label: "관심 토픽", icon: Rss },
 ];
 
-// 사이드바를 접은 상태는 화면을 옮겨도 유지한다. 좁은 창에서는 본문을 덮으므로 닫힌 채로 시작한다
+// 사이드바를 접은 상태는 화면을 옮겨도 유지한다
 const SIDE_KEY = "wikify-sidebar";
-const sideOpen = ref(
-  router.currentRoute.value.query.search === "1" ||
-    (localStorage.getItem(SIDE_KEY) !== "closed" && window.innerWidth >= 920)
+const sidePinned = ref(
+  router.currentRoute.value.query.search === "1" || localStorage.getItem(SIDE_KEY) !== "closed"
 );
+// 1100px보다 좁은 창에서 우측 패널을 열면 본문이 읽을 폭을 갖도록 사이드바를 잠시 접는다.
+// 이때 연 사이드바는 본문 위에 뜨고, 사용자가 정해 둔 상태(sidePinned)는 바꾸지 않는다
+const narrowQuery = window.matchMedia("(max-width: 1099px)");
+const narrow = ref(narrowQuery.matches);
+const onWidth = (e) => (narrow.value = e.matches);
+onMounted(() => narrowQuery.addEventListener("change", onWidth));
+onBeforeUnmount(() => narrowQuery.removeEventListener("change", onWidth));
+const folded = computed(() => narrow.value && props.panelOpen);
+const drawerOpen = ref(false);
+watch([folded, () => router.currentRoute.value.path], () => (drawerOpen.value = false));
+const sideOpen = computed({
+  get: () => (folded.value ? drawerOpen.value : sidePinned.value),
+  set: (open) => ((folded.value ? drawerOpen : sidePinned).value = open),
+});
 function toggleSide() {
   sideOpen.value = !sideOpen.value;
-  localStorage.setItem(SIDE_KEY, sideOpen.value ? "open" : "closed");
+  if (!folded.value) localStorage.setItem(SIDE_KEY, sideOpen.value ? "open" : "closed");
 }
 
 onMounted(() => {
@@ -109,7 +122,7 @@ function logout() {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'side-closed': !sideOpen, 'panel-open': panelOpen }">
+  <div class="shell" :class="{ folded, 'side-closed': !sideOpen, 'panel-open': panelOpen }">
     <aside class="sidebar">
       <div class="sidebar-body">
         <header class="side-head">

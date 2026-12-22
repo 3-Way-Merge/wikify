@@ -622,9 +622,11 @@ tr.fresh {
 }
 .compile-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  height: calc(var(--bar) - 1px);
+  gap: 4px 12px;
+  min-height: calc(var(--bar) - 1px);
+  padding-block: 4px;
 }
 .sections {
   flex: 1;
@@ -638,7 +640,7 @@ tr.fresh {
 }
 .confirm {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
