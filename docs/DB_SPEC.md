@@ -67,7 +67,7 @@
 | `name` | `VARCHAR(100)` | NO | - | 스키마명 (`개념 위키`, `논문 리서치`, `이슈 브리핑` 등) |
 | `mode` | `VARCHAR(16)` | NO | - | `preset` 또는 `chat` |
 | `revision` | `INTEGER` | NO | - | 규칙 개정 번호 |
-| `rules_json` | `JSONB` | NO | - | `classification_criteria`, `categories`, `sections`, `preserve_questions`, `summary_depth`, `section_mode`, `focus_keywords` (`wiki/schema/rules.py`, 마지막 3개는 선택 키로 없으면 기본값) |
+| `rules_json` | `JSONB` | NO | - | `classification_criteria`, `categories`, `sections`, `preserve_questions`, `summary_depth`(`concise`·`balanced`·`detailed`·`enriched`), `section_mode`, `focus_keywords` (`wiki/schema/rules.py`, 마지막 3개는 선택 키로 없으면 기본값) |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 생성 시각 (UTC) |
 
 ## 6. `wiki_page` *(개념별 위키 문서 · Gold)*
@@ -91,7 +91,7 @@
 | `sentences_json` | `JSONB` | NO | - | 본문 출처 마커 `[^n]`과 대응하는 `[{"sentence_id": "s1", "text": "...", "user_edited": false}]`. `user_edited=true` 문장은 Dreaming이 바꾸거나 지우지 않고(`user_edited` 제안) Compaction이 글자 그대로 보존 |
 | `change_summary` | `TEXT` | YES | - | 변경 요약 |
 | `author_type` | `VARCHAR(16)` | NO | - | `llm`, `user`, `proposal_accept`, `rollback` |
-| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version`, 버전 당시 제목 `title`(롤백이 되돌림, 이 키 전 버전에는 없음), Dreaming이 근거를 잃어 숨긴 버전의 `dreaming_orphan: true`·`source_title` 저장 |
+| `metadata_json` | `JSONB` | NO | - | 기본 `{}`. `category`, `compacted_version`, 버전 당시 제목 `title`(롤백이 되돌림, 이 키 전 버전에는 없음), Dreaming이 근거를 잃어 숨긴 버전의 `dreaming_orphan: true`·`source_title`, `summary_depth=enriched`의 원문 밖 보충 `supplement_md`(출처 검증·색인 대상 아님, 빈 본문 버전에는 없음) 저장 |
 | `created_at` | `TIMESTAMPTZ` | NO | - | 버전 생성 시각 (UTC) |
 
 ## 8. `wiki_citation` *(문장-원문 출처 매핑 · 불변)*
