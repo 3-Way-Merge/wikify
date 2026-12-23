@@ -27,6 +27,8 @@ class CompileOutput(BaseModel):
     body_md: str
     sentences: list[CompiledSentence]
     category: str | None = None
+    # 원문 밖 보충(summary_depth=enriched). 출처 검증 대상이 아니고 본문·색인에 섞지 않는다
+    supplement_md: str = ""
     metadata: dict[str, Any] = {}
 
 
@@ -51,6 +53,16 @@ class LlmPage(BaseModel):
     body_md: str
     sentences: list[LlmSentence]
     category: str | None
+    # 기본값을 두면 strict 스키마의 required에서 빠지므로 없는 키는 아래 검증기가 채운다
+    supplement_md: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_supplement(cls, data):
+        # 보충 키 하나가 빠졌다고 문서(Dreaming은 응답 전체)를 실패시키지 않는다
+        if isinstance(data, dict) and data.get("supplement_md") is None:
+            data = {**data, "supplement_md": ""}
+        return data
 
 
 class LlmCompileResult(BaseModel):

@@ -51,6 +51,9 @@ def create_version(
     """
     current = current_version(page)
     metadata = {**metadata, "title": page.title}
+    if not body_md:
+        # 본문을 비워 숨긴 버전에는 원문 밖 보충도 남기지 않는다
+        metadata.pop("supplement_md", None)
     if (
         skip_unchanged
         and current is not None

@@ -19,7 +19,7 @@ class RulesJson(BaseModel):
     sections: list[str] = Field(min_length=1)
     preserve_questions: bool = False
     # 아래 세 키가 없는 과거 행도 기본값으로 통과한다(마이그레이션 없음)
-    summary_depth: Literal["concise", "balanced", "detailed"] = "balanced"
+    summary_depth: Literal["concise", "balanced", "detailed", "enriched"] = "balanced"
     section_mode: Literal["fixed", "auto_keywords"] = "fixed"
     focus_keywords: list[str] = Field(default=[], max_length=20)
 

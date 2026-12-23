@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 from uuid import UUID
 
 from django.conf import settings
@@ -277,6 +278,11 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
             sentences = build_sentences(body)
             cited = {s.sentence_id: s.citations for s in out.sentences}
             page.user_edited = False  # 되살린 문서의 새 본문은 LLM이 썼다
+            metadata = {"category": out.category} if out.category in category_names else {}
+            # 보충은 enriched에서만 받는다. 마커는 지워 출처가 있는 문장처럼 보이지 않게 한다
+            supplement = re.sub(r"\[\^\d+\]", "", out.supplement_md).strip()
+            if supplement and rules.get("summary_depth") == "enriched":
+                metadata["supplement_md"] = supplement
             version = create_version(
                 page,
                 schema_id=schema.id,
@@ -287,7 +293,7 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
                     for s in sentences
                     for c in cited[s["sentence_id"]]
                 ],
-                metadata={"category": out.category} if out.category in category_names else {},
+                metadata=metadata,
                 change_summary=out.change_summary,
                 author_type=WikiVersion.AuthorType.LLM,
             )
