@@ -30,6 +30,7 @@ const pageTitle = (id) => pages.pages.find((p) => p.id === id)?.title;
 const HOLD_ANSWER = "현재 위키에서 근거를 찾지 못했습니다.";
 const UNAVAILABLE = "AI 서비스에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.";
 const HISTORY_SIZE = 5;
+const RESEARCH_TOPIC_LIMIT = 500;
 
 const exchanges = ref([]);
 const question = ref("");
@@ -38,6 +39,16 @@ const input = ref(null);
 const mode = ref("chat"); // chat | research
 const useWebSearch = ref(true);
 const toolsOpen = ref(false);
+// Python/DRF와 같이 유니코드 코드 포인트로 세어 이모지도 한 글자로 취급한다.
+const researchLength = computed(() => [...question.value.trim()].length);
+const researchTooLong = computed(
+  () => mode.value === "research" && researchLength.value > RESEARCH_TOPIC_LIMIT
+);
+const researchLengthMessage = computed(() =>
+  researchTooLong.value
+    ? `조사 주제는 ${RESEARCH_TOPIC_LIMIT}자 이하로 줄여 주세요. 현재 ${researchLength.value}자입니다.`
+    : ""
+);
 let sessionId = crypto.randomUUID();
 const busy = computed(() => exchanges.value.some((item) => item.pending || item.saving));
 let localSeq = 0;
@@ -137,7 +148,7 @@ async function runResearch(item) {
       item.error = (job.error_message || "초안 생성에 실패했습니다.").replace(/^[A-Z_]+: /, "");
       return;
     }
-    const s = job.result_summary;
+    const s = await api(`/sources/research/${job.result_summary.draft_id}/`);
     item.draft = {
       title: s.title,
       filename: s.filename,
@@ -160,6 +171,12 @@ function startResearch(topicText, withWeb = true) {
   if (busy.value) return;
   const text = topicText.trim();
   if (!text) return;
+  if ([...text].length > RESEARCH_TOPIC_LIMIT) {
+    question.value = text;
+    useWebSearch.value = withWeb;
+    enableResearchMode();
+    return;
+  }
   exchanges.value.push({
     key: `draft-${++localSeq}`,
     kind: "draft",
@@ -179,7 +196,7 @@ function startResearch(topicText, withWeb = true) {
 
 function send() {
   const text = question.value.trim();
-  if (!text || busy.value) return;
+  if (!text || busy.value || researchTooLong.value) return;
   question.value = "";
   toolsOpen.value = false;
   if (mode.value === "research") {
@@ -557,6 +574,8 @@ function onEnter(event) {
         ref="input"
         v-model="question"
         rows="2"
+        :aria-invalid="researchTooLong || undefined"
+        :aria-describedby="researchTooLong ? 'research-length-error' : undefined"
         :aria-label="mode === 'research' ? '정리할 주제 입력' : '위키에 질문하기'"
         :placeholder="
           mode === 'research' ? '정리할 주제를 입력하세요 (예: HDFS 정리해줘)' : '위키에 질문하기'
@@ -567,11 +586,19 @@ function onEnter(event) {
         class="btn btn-primary send"
         type="submit"
         aria-label="보내기"
-        :disabled="busy || !question.trim()"
+        :disabled="busy || !question.trim() || researchTooLong"
       >
         <ArrowUp :size="16" />
       </button>
     </form>
+    <p
+      v-if="researchTooLong"
+      id="research-length-error"
+      class="save-error length-error"
+      role="alert"
+    >
+      {{ researchLengthMessage }}
+    </p>
   </div>
 </template>
 
@@ -893,5 +920,9 @@ function onEnter(event) {
   width: 28px;
   padding: 0;
   border-radius: 50%;
+}
+.length-error {
+  margin: -8px 16px 16px;
+  font-size: 12px;
 }
 </style>
