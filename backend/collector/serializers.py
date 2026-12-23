@@ -74,6 +74,11 @@ class LocalFolderCollectRequestSerializer(serializers.Serializer):
     folder_id = serializers.CharField(max_length=64)
 
 
+class ResearchDraftRequestSerializer(serializers.Serializer):
+    topic = serializers.CharField(allow_blank=False, max_length=500)
+    use_web_search = serializers.BooleanField(required=False, default=True)
+
+
 class LocalFolderSerializer(serializers.Serializer):
     id = serializers.CharField()
     name = serializers.CharField()

@@ -11,6 +11,7 @@
 | `GET /api/chunks/{chunk_id}/` | `views.ChunkDetailView` | `version_collected_at` = 그 청크가 속한 `source_version.created_at` |
 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정). `rss`는 `feed_url`이 필수 |
 | `POST /api/topics/collect/` | `views.TopicCollectView`, `topic/services.py` | 활성 토픽을 모두 수집하는 `topic` Job. 피드·중복·`.md` 사본 규칙은 `docs/SPEC.md` §4.6 |
+| `POST /api/sources/research/` | `views.ResearchDraftView`, `ingest/research.py` | 채팅 주제 조사(URL·Wikipedia·DuckDuckGo·News RSS) 및 원문용 Markdown(`.md`) 초안 생성 `collect` Job (`docs/SPEC.md` §4.7) |
 | `POST /api/auth/google/` | `auth/views.py`, `auth/google.py` | 코드 교환 → id_token 클레임 확인 → 허용 이메일 확인 → 서명 토큰 발급 |
 | Bearer 인증 클래스 | `auth/authentication.py` | `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에 `DevBypassAuthentication` 다음으로 연결 |
 

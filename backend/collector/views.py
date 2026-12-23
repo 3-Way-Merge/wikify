@@ -23,6 +23,7 @@ from collector.serializers import (
     LocalFolderSerializer,
     NotionCollectRequestSerializer,
     NotionPreviewRequestSerializer,
+    ResearchDraftRequestSerializer,
     SourceChunkSerializer,
     SourceDeleteQuerySerializer,
     SourceDocumentSerializer,
@@ -34,6 +35,7 @@ from collector.services import (
     preview_notion,
     start_local_folder_collect,
     start_notion_collect,
+    start_research_draft,
     start_upload_collect,
 )
 from collector.topic.services import start_topic_collect
@@ -142,6 +144,24 @@ class LocalFolderCollectView(APIView):
         serializer.is_valid(raise_exception=True)
 
         job = start_local_folder_collect(folder_id=serializer.validated_data["folder_id"])
+        return Response(
+            JobAcceptedResponseSerializer(job).data,
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class ResearchDraftView(APIView):
+    """POST /api/sources/research/ — 채팅 주제 조사 및 원문용 Markdown 초안 생성."""
+
+    @extend_schema(
+        request=ResearchDraftRequestSerializer,
+        responses={202: JobAcceptedResponseSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        serializer = ResearchDraftRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        job = start_research_draft(**serializer.validated_data)
         return Response(
             JobAcceptedResponseSerializer(job).data,
             status=status.HTTP_202_ACCEPTED,
