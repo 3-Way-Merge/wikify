@@ -427,6 +427,23 @@ def test_enriched_still_fails_on_uncited_body_line(demo, monkeypatch):
     assert _counts() == before
 
 
+def test_enriched_supplement_drops_every_marker(demo, monkeypatch):
+    _set_depth("enriched")
+    output = _mock_output()
+    texts = ["BM25는 순위 함수다.[^1][^2]", "[공식 문서 [^1]](https://example.com)"]
+    for p, text in zip(output.pages, texts, strict=True):
+        p.supplement_md = text
+    _fake_llm(monkeypatch, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    saved = {
+        current_version(p).metadata_json["supplement_md"]
+        for p in WikiPage.objects.filter(pk__in=summary["wiki_page_ids"])
+    }
+    assert saved == {"BM25는 순위 함수다.", "[공식 문서 ](https://example.com)"}
+
+
 def test_supplement_is_dropped_unless_enriched(demo, monkeypatch):
     output = _mock_output()
     for p in output.pages:

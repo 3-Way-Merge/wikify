@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 from uuid import UUID
 
 from django.conf import settings
@@ -18,7 +19,7 @@ from wiki.compiler.output import CompileOutput, LlmCompileResult
 from wiki.errors import CitationVerificationFailed, LlmOutputInvalid, VersionConflict
 from wiki.jobs import start_job_once
 from wiki.models import Job, WikiPage, WikiSchema, WikiVersion
-from wiki.sentences import MARKER, build_sentences
+from wiki.sentences import build_sentences
 from wiki.validator.citations import summarize_errors, uncited_lines, verify_page
 from wiki.versions import create_version, current_version, visible_pages
 
@@ -279,7 +280,7 @@ def save_pages(passed: dict[str, CompileOutput], snapshot, schema: WikiSchema, c
             page.user_edited = False  # 되살린 문서의 새 본문은 LLM이 썼다
             metadata = {"category": out.category} if out.category in category_names else {}
             # 보충은 enriched에서만 받는다. 마커는 지워 출처가 있는 문장처럼 보이지 않게 한다
-            supplement = MARKER.sub("", out.supplement_md).strip()
+            supplement = re.sub(r"\[\^\d+\]", "", out.supplement_md).strip()
             if supplement and rules.get("summary_depth") == "enriched":
                 metadata["supplement_md"] = supplement
             version = create_version(
