@@ -491,6 +491,7 @@ async function saveFile(vault) {
             v-else
             :doc="doc"
             :slug="page.slug"
+            :supplement="page.version?.metadata_json?.supplement_md"
             :selected="panelOpen && tab === 'sources' ? selected : null"
             @cite="onCite"
           />
