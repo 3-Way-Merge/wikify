@@ -11,6 +11,8 @@
 | `GET /api/chunks/{chunk_id}/` | `views.ChunkDetailView` | `version_collected_at` = 그 청크가 속한 `source_version.created_at` |
 | `GET/POST /api/topics/`, `DELETE /api/topics/{topic_id}/` | `views.TopicListView`·`TopicDetailView`, `services.create_topic` | 같은 `(keyword, channel)`은 `409 DUPLICATE_TOPIC`(DB 제약으로 판정). `rss`는 `feed_url`이 필수 |
 | `POST /api/topics/collect/` | `views.TopicCollectView`, `topic/services.py` | 활성 토픽을 모두 수집하는 `topic` Job. 피드·중복·`.md` 사본 규칙은 `docs/SPEC.md` §4.6 |
+| `POST /api/sources/research/` | `views.ResearchDraftView`, `ingest/research.py` | 채팅 주제 조사(URL·Wikipedia·DuckDuckGo·News RSS) 및 원문용 Markdown(`.md`) 초안 생성 `collect` Job (`docs/SPEC.md` §4.7) |
+| `GET /api/sources/research/{draft_id}/` | `views.ResearchDraftDetailView`, `ingest/research.get_research_draft` | 인증된 생성 요청자만 메모리의 초안 조회(`Cache-Control: no-store`). 다른 사용자·만료·미존재는 `404` |
 | `POST /api/auth/google/` | `auth/views.py`, `auth/google.py` | 코드 교환 → id_token 클레임 확인 → 허용 이메일 확인 → 서명 토큰 발급 |
 | Bearer 인증 클래스 | `auth/authentication.py` | `config/settings.py`의 `DEFAULT_AUTHENTICATION_CLASSES`에 `DevBypassAuthentication` 다음으로 연결 |
 
@@ -23,6 +25,10 @@
 - `DEV_BYPASS_AUTH=true`면 지금처럼 `demo@local`로 통과합니다. `DJANGO_DEBUG=false`인데 켜져 있으면 서버가 기동하지 않습니다(`config/settings.py`). 그래서 운영 서버에서는 "데모 모드로 들어가기"를 쓸 수 없고 Google 로그인만 됩니다.
 
 ## 3. 테스트
+
+조사 초안은 요청자별 Job으로 격리하고, DB `Job.result_summary`에는 `stage`, `draft_id`, `web_search_requested`, `web_search_used`, `sources_count`만 남깁니다. 본문·제목·요약·topic·URL은 락으로 보호한 프로세스 메모리에 30분·최대 100개만 보관하며 조회·등록 시 만료 항목을 정리합니다. 상한이면 가장 오래된 초안을 버리고 프로세스 종료 시 모두 사라집니다. Job 완료 후 소유자 전용 GET으로 초안을 받아 사용자가 원문 등록을 눌러야 DB에 저장됩니다. 여러 서버 프로세스 사이에는 초안을 공유하지 않습니다.
+
+검색어에서 입력 URL을 제거한 뒤 비면 명시 URL만 수집하고 검색 API는 부르지 않습니다. 모델의 참고 자료 섹션은 제거하고 실제 수집 URL로만 다시 구성합니다. 조사 입력의 500자 제한은 보류 질문 전환과 직접 입력에 동일하게 적용합니다. 회귀 테스트는 `tests/test_research_draft.py`와 `frontend/src/components/ChatPanel.test.js`(`cd frontend` 후 `node --test src/components/ChatPanel.test.js`)에 있습니다.
 
 ```bash
 cd backend && pytest collector

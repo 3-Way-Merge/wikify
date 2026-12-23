@@ -46,6 +46,7 @@ from collector.ingest.notion import (
     preflight_notion_page,
     read_notion_children,
 )
+from collector.ingest.research import create_research_draft
 from collector.ingest.storage import (
     build_collect_result_summary,
     find_duplicate_document,
@@ -53,6 +54,7 @@ from collector.ingest.storage import (
 )
 from collector.ingest.types import NotionPageMeta, SaveSourceResult, SourceIngestDraft
 from collector.models import SourceChunk, SourceDocument, SourceVersion, Topic
+from wiki import credentials
 from wiki.compaction import (
     linked_source_chunks,
     recompact_without_archived_sources,
@@ -493,6 +495,28 @@ def start_local_folder_collect(*, folder_id: str) -> Job:
     folder = get_folder(folder_id)
     input_hash = compute_job_input_hash(SourceDocument.SourceType.LOCAL_FILE, folder.id)
     return start_job_once(Job.JobType.COLLECT, input_hash, lambda: collect_local_folder(folder))
+
+
+def start_research_draft(*, owner_id: str, topic: str, use_web_search: bool = True) -> Job:
+    """주제를 조사해 원문용 Markdown 초안을 만드는 비동기 Job을 시작한다."""
+    clean_topic = " ".join(topic.split()).strip()
+    if not clean_topic:
+        raise InvalidSourceInputError("정리할 주제를 입력해 주세요.")
+    input_hash = compute_job_input_hash(
+        "research_draft",
+        owner_id,
+        clean_topic,
+        "web" if use_web_search else "llm",
+        *credentials.chat_identity(),
+        str(settings.USE_MOCK_LLM),
+    )
+    return start_job_once(
+        Job.JobType.COLLECT,
+        input_hash,
+        lambda: create_research_draft(
+            owner_id=owner_id, topic=clean_topic, use_web_search=use_web_search
+        ),
+    )
 
 
 def compact_database() -> None:

@@ -538,6 +538,7 @@ async function saveFile(vault) {
         :sentences="page?.version.sentences || []"
         :sections="doc.sections"
         @open-citation="onChatCitation"
+        @run-dreaming="runDreamingNow"
         @close="panelOpen = false"
       />
     </template>
