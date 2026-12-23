@@ -120,7 +120,7 @@
 | `job_type` | `VARCHAR(24)` | NO | - | `collect`, `compile`, `dreaming`, `compact`, `reindex`, `topic` |
 | `input_hash` | `VARCHAR(64)` | NO | - | 중복 실행 방지 키 (PG `advisory_xact_lock`, SQLite `BEGIN IMMEDIATE`) |
 | `status` | `VARCHAR(16)` | NO | - | `queued`, `running`, `succeeded`, `failed` |
-| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id`, 원문 삭제 재구성의 `wiki_page_ids`·`failed_pages`, 토픽 수집의 `topics`·`topics_failed`·`files` 등) |
+| `result_summary` | `JSONB` | YES | - | 작업별 완료 요약 (`sources_read`, `pages_created`, `pages_updated`, `proposals_created`, `proposal_id`, 원문 삭제 재구성의 `wiki_page_ids`·`failed_pages`, 토픽 수집의 `topics`·`topics_failed`·`files` 등). 조사 초안은 `stage="research_draft"`, `draft_id`, `web_search_requested`, `web_search_used`, `sources_count`만 저장하며 본문·제목·입력 topic·URL은 저장하지 않음(`SPEC.md` §4.7) |
 | `error_message` | `TEXT` | YES | - | `<CODE>: <default_detail>` 형식 (**자격정보 금지**) |
 | `started_at` | `TIMESTAMPTZ` | YES | - | 작업 시작 시각 (UTC) |
 | `finished_at` | `TIMESTAMPTZ` | YES | - | 작업 종료 시각 (UTC) |
