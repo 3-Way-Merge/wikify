@@ -222,6 +222,9 @@ def _accept_compaction(
         **candidate.metadata,
         "compacted_version": page.current_version_no + 1,
     }
+    # 다듬기는 보충을 새로 쓰지 않는다. Diff에 보이지 않는 LLM 글이 수락에 딸려 오지 않게 한다
+    if "supplement_md" in current.metadata_json:
+        metadata["supplement_md"] = current.metadata_json["supplement_md"]
     create_version(
         page,
         schema_id=candidate.schema_id or current.schema_id,

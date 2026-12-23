@@ -384,3 +384,82 @@ def test_onboarding_requires_collected_versions(demo):
 
     with pytest.raises(VersionConflict):
         compile_sources(DOC_IDS, SCHEMA_ID, ["stale"])
+
+
+def _set_depth(depth):
+    schema = WikiSchema.objects.get(pk=SCHEMA_ID)
+    WikiSchema.objects.filter(pk=SCHEMA_ID).update(
+        rules_json={**schema.rules_json, "summary_depth": depth}
+    )
+
+
+def test_enriched_saves_supplement_apart_from_cited_body(demo, settings):
+    from rest_framework.test import APIClient
+
+    from search_rag.contracts import _page_sections
+
+    settings.DEV_BYPASS_AUTH = True
+    _set_depth("enriched")
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    page = WikiPage.objects.get(pk=summary["wiki_page_ids"][0])
+    version = current_version(page)
+    assert "모의 보충 설명" in version.metadata_json["supplement_md"]
+    assert "보충" not in version.body_md
+    body = APIClient().get(f"/api/wiki/pages/{page.id}/").json()
+    assert body["version"]["metadata_json"] == version.metadata_json
+    sections = _page_sections(str(page.id))
+    assert sections and not any("보충" in s["content"] for s in sections)
+
+
+def test_enriched_still_fails_on_uncited_body_line(demo, monkeypatch):
+    _set_depth("enriched")
+    output = LlmCompileResult(pages=_mock_output().pages[:1])
+    output.pages[0].body_md += "\n원문에 없는 출처 없는 줄"
+    output.pages[0].supplement_md = "보충"
+    _fake_llm(monkeypatch, output, output)
+    before = _counts()
+
+    with pytest.raises(CitationVerificationFailed):
+        compile_sources(DOC_IDS, SCHEMA_ID)
+
+    assert _counts() == before
+
+
+def test_supplement_is_dropped_unless_enriched(demo, monkeypatch):
+    output = _mock_output()
+    for p in output.pages:
+        p.supplement_md = "균형 모드에서 LLM이 보낸 보충"
+    _fake_llm(monkeypatch, output)
+
+    summary = compile_sources(DOC_IDS, SCHEMA_ID)
+
+    for page in WikiPage.objects.filter(pk__in=summary["wiki_page_ids"]):
+        assert "supplement_md" not in current_version(page).metadata_json
+
+
+def test_supplement_key_is_required_in_schema_but_may_be_missing():
+    from wiki.compiler.output import LlmPage
+
+    assert "supplement_md" in LlmPage.model_json_schema()["required"]
+    page = {"title": "t", "slug": "t", "change_summary": "", "body_md": "", "sentences": []}
+    assert LlmPage.model_validate({**page, "category": None}).supplement_md == ""
+
+
+def test_supplement_carries_over_edit_and_rollback_but_not_hidden(demo):
+    from wiki.review.services import rollback
+
+    _set_depth("enriched")
+    page = WikiPage.objects.get(pk=compile_sources(DOC_IDS, SCHEMA_ID)["wiki_page_ids"][0])
+    supplement = current_version(page).metadata_json["supplement_md"]
+
+    page = save_user_edit(page.id, 1, current_version(page).body_md + "\n\n사용자 메모")
+    assert current_version(page).metadata_json["supplement_md"] == supplement
+    with transaction.atomic():
+        hide_page(page, current_version(page), change_summary="숨김", author_type="user")
+    page.refresh_from_db()
+    assert "supplement_md" not in current_version(page).metadata_json
+
+    page = rollback(page.id, 2)
+    assert current_version(page).metadata_json["supplement_md"] == supplement

@@ -44,7 +44,8 @@ SCHEMA_STYLE = """- body_md 소제목은 스키마 section_mode를 따른다.
   뽑은 핵심 키워드로 H2 소제목(목차)을 만들고 sections는 참고만 한다. 근거가 없는 소제목은 생략한다.
 - focus_keywords가 있으면 그 키워드를 우선 개념·소제목으로 다룬다.
 - summary_depth에 따라 분량을 정한다. concise는 핵심 사실만 간결히, balanced는 핵심과 주요 근거를
-  균형 있게(기본), detailed는 세부 수치·조건·예시를 보존한다.
+  균형 있게(기본), detailed는 세부 수치·조건·예시를 보존한다. enriched는 detailed보다 더 상세히
+  원문의 배경·이유·조건·예시를 빠짐없이 body_md에 풀어 쓴다.
 - 어떤 summary_depth에서도 출처 규칙은 같다. quote_text는 청크 본문에서 10자 이상을 글자 그대로
   복사한다(청크가 10자 미만이면 청크 전체).
 """
@@ -60,6 +61,14 @@ BODY_GRAMMAR = """- 모든 문장 끝에 출처 마커 [^n]을 붙인다(n은 �
 - 마커는 `]` 바로 뒤에 쓰지 않는다([^1][^2]나 [[slug]][^1] 금지).
 """
 
+# 원문 밖 보충(supplement_md) 규칙. body_md의 "원문에 없는 내용은 쓰지 않는다"의 유일한 예외다
+SUPPLEMENT = """- supplement_md는 summary_depth가 enriched일 때만 쓰고, 그 밖에는 빈 문자열("")로
+  둔다. enriched면 원문에 없지만 이해를 돕는 배경지식·용어 설명·주의점을 마크다운으로 짧게 쓴다.
+  body_md와 원문을 되풀이하지 않고, 확실하지 않은 내용은 쓰지 않으며,
+  [^n] 마커와 소제목을 쓰지 않는다.
+  supplement_md는 출처 검증을 받지 않는 별도 칸이다. 원문에 있는 내용은 반드시 body_md에 쓴다.
+"""
+
 SYSTEM = (
     """너는 원문 노트를 개념별 위키 문서로 정리하는 편집자다.
 아래 규칙을 지켜 pages 목록으로 답한다.
@@ -70,7 +79,10 @@ SYSTEM = (
     + """\
 - source_chunk_id는 아래 `[chunk c1]`, `[chunk c2]`, ...의 짧은 id(예: `c1`) 중 하나만 쓴다.
   quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
-  원문에 없는 내용은 쓰지 않는다.
+  body_md에는 원문에 없는 내용을 쓰지 않는다(어떤 summary_depth에서도 같다).
+"""
+    + SUPPLEMENT
+    + """\
 - slug는 영문 소문자·숫자를 하이픈으로 이은 문자열이다(예: hybrid-search).
   기존 문서와 같은 개념이면 그 slug를 그대로 쓰고, 기존 본문을 바탕으로 새 내용을 더해 다시 쓴다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
@@ -139,6 +151,7 @@ DREAMING_SYSTEM = (
   body_md는 아래 문법을 따른다.
 """
     + BODY_GRAMMAR
+    + SUPPLEMENT
 )
 
 
@@ -244,7 +257,8 @@ COMPACT_SYSTEM = (
   quote_text는 그 청크 본문에서 10자 이상을 글자 그대로 복사한다(청크가 10자 미만이면 청크 전체).
   원문에 없는 내용은 쓰지 않는다.
 - 다른 위키 문서를 언급하면 [[slug|표시제목]]으로 링크한다.
-- category는 스키마 categories의 name 중 하나이거나 null이다."""
+- category는 스키마 categories의 name 중 하나이거나 null이다.
+- supplement_md는 빈 문자열("")로 둔다(다듬기는 보충을 새로 쓰지 않는다)."""
 )
 
 COMPACT_REPAIR = (

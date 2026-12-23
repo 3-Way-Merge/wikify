@@ -60,6 +60,11 @@ def _mechanical_pages(sources, rules: dict) -> list[LlmPage]:
                 body_md=f"## {section}\n{body}",
                 sentences=sentences,
                 category=None,
+                supplement_md=(
+                    f"{document.title}에 대한 모의 보충 설명입니다. 원문에 없는 내용입니다."
+                    if rules.get("summary_depth") == "enriched"
+                    else ""
+                ),
             )
         )
     return pages
