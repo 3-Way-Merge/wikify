@@ -66,6 +66,17 @@ def test_research_route_is_registered():
         ("https://hadoop.apache.org/docs/ HDFS 정리해줘", "HDFS"),
         ("https://example.org/notes?share=DEMO", ""),
         ("HTTPS://example.org/notes?share=DEMO", ""),
+        ("https://example.org/file(1).pdf?share=DEMO", ""),
+        ("HTTPS://example.org/file(1).pdf?share=DEMO", ""),
+        ("(https://example.org/file(1).pdf?share=DEMO)", ""),
+        ("[https://example.org/file[1].pdf?share=DEMO]", ""),
+        ("https://example.org/file(1).pdf?share=DEMO.", ""),
+        ("(<https://example.org/file(1).pdf?share=DEMO>)!", ""),
+        ("(https://example.org/file(1).pdf?share=DEMO) /", ""),
+        ("(https://example.org/a(1))(https://example.org/b[2])", ""),
+        ("[문서](https://example.org/file(1).pdf?share=DEMO)", "문서"),
+        ("https://en.wikipedia.org/wiki/HDFS_(disambiguation) HDFS 정리해줘", "HDFS"),
+        ("https://example.org/file[1](a(b)).pdf?share=DEMO HDFS 정리해줘", "HDFS"),
         ("   ", ""),
     ],
 )
@@ -162,8 +173,20 @@ def test_gather_web_context_collects_explicit_url_and_wikipedia():
 
 @pytest.mark.parametrize("fetch_fails", [False, True])
 @pytest.mark.parametrize("scheme", ["https", "HTTPS"])
-def test_url_only_input_never_calls_search_apis(fetch_fails, scheme):
-    url = f"{scheme}://example.org/notes?share=DEMO"
+@pytest.mark.parametrize(
+    ("path", "wrapper"),
+    [
+        ("notes?share=DEMO", "{}"),
+        ("file(1).pdf?share=DEMO", "{}"),
+        ("file(1).pdf?share=DEMO", "({})"),
+        ("file(1).pdf?share=DEMO", "({}) /"),
+        ("file(1).pdf?share=DEMO", "{}."),
+        ("file[1].pdf?share=DEMO", "[{}]"),
+        ("file[1](a(b)).pdf?share=DEMO", "(<{}>)!"),
+    ],
+)
+def test_url_only_input_never_calls_search_apis(fetch_fails, scheme, path, wrapper):
+    url = wrapper.format(f"{scheme}://example.org/{path}")
     requests = []
 
     def fetch(target):
@@ -178,8 +201,51 @@ def test_url_only_input_never_calls_search_apis(fetch_fails, scheme):
 
     evidences = research.gather_web_context(url, fetcher=fetch)
     # 수집기는 스킴을 소문자로 정규화한다. 명시한 페이지만 읽고 검색 API는 부르지 않는다.
-    assert requests == ["https://example.org/notes?share=DEMO"]
+    assert requests == [f"https://example.org/{path}"]
     assert len(evidences) == (0 if fetch_fails else 1)
+
+
+@pytest.mark.parametrize(
+    ("topic", "expected_url", "expected_query"),
+    [
+        (
+            "[문서](https://example.org/file(1).pdf?share=DEMO)",
+            "https://example.org/file(1).pdf?share=DEMO",
+            "문서",
+        ),
+        (
+            "https://en.wikipedia.org/wiki/HDFS_(disambiguation) HDFS 정리해줘",
+            "https://en.wikipedia.org/wiki/HDFS_(disambiguation)",
+            "HDFS",
+        ),
+    ],
+)
+def test_url_delimiters_are_shared_by_fetching_and_query_removal(
+    monkeypatch, topic, expected_url, expected_query
+):
+    requests = []
+    queries = []
+
+    def fetch(target):
+        requests.append(target)
+        return FetchedResource(
+            url=target,
+            content=b"<html><title>Demo</title><p>Shared notes.</p></html>",
+            content_type="text/html",
+        )
+
+    def search(*args, **kwargs):
+        queries.append(args[-1])
+        return []
+
+    monkeypatch.setattr(research, "_search_wikipedia", search)
+    monkeypatch.setattr(research, "_search_duckduckgo_instant", search)
+    monkeypatch.setattr(research, "_search_news_rss", search)
+
+    research.gather_web_context(topic, fetcher=fetch)
+
+    assert requests == [expected_url]
+    assert queries == [expected_query] * 4
 
 
 def test_gather_web_context_falls_back_to_duckduckgo_and_news_when_wikipedia_empty():
@@ -348,7 +414,32 @@ def test_draft_markdown_source_retries_once_on_invalid_llm_output(settings, monk
 
 
 @pytest.mark.parametrize(
-    "heading", ["## 참고 자료", "### 참고 자료", "## References", "### **REFERENCES** ###"]
+    "heading",
+    [
+        "## 참고 자료",
+        "### 참고 자료",
+        "## References",
+        "### **REFERENCES** ###",
+        "## 3. 참고 자료",
+        "## 참고 자료 (References)",
+        "참고 자료\n---------",
+        "참고 자료\n=========",
+        "## 3) 참고 링크:",
+        "## 3-1. 참고 문헌\uff1a",
+        "## [3] 출처",
+        "## IV. _Sources_:",
+        "## `참고`",
+        "## 참고 자료 / References",
+        "## 참고 자료 | Reference",
+        "## References (참고 자료)",
+        "## Source",
+        "## 외부 링크",
+        "## External Links",
+        "## Further Reading",
+        "## Bibliography",
+        "# 참고 자료",
+        "참고\n자료\n---------",
+    ],
 )
 @pytest.mark.parametrize("with_evidence", [False, True])
 def test_model_references_are_replaced_by_collected_urls(
@@ -364,7 +455,7 @@ def test_model_references_are_replaced_by_collected_urls(
             body_md=(
                 f"## 개요\n\n설명.\n\n{heading}\n- [Extra](https://example.org/extra)"
                 "\n#### 하위 참고\n- https://example.org/also-unverified"
-                "\n## 다음 내용\n\n보존할 문단."
+                "\n# 다음 내용\n\n보존할 문단."
             ),
         ),
     )
@@ -395,15 +486,103 @@ def test_reference_titles_cannot_inject_links():
     assert body.endswith("](<https://example.org>)")
 
 
-def test_fenced_code_block_reference_heading_is_preserved():
-    raw = "## 예시\n\n```markdown\n## 참고 자료\n- sample\n```\n\n## 참고 자료\n- https://fake.test"
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## 개요",
+        "## 다음 내용",
+        "## 참고 사항",
+        "## 오픈 소스 개요",
+        "## 참고 자료 (작성 방법)",
+        "다음 내용\n---------",
+        "참고 사항\n=========",
+    ],
+)
+def test_non_reference_headings_are_preserved(heading):
+    raw = f"{heading}\n\n보존할 문단.\n\n---\n\n수평선 다음 문단."
+    assert research._append_references(raw, []) == raw
+
+
+@pytest.mark.parametrize(
+    ("reference_heading", "next_heading"),
+    [
+        ("## 참고 자료", "다음 내용\n---------"),
+        ("참고 자료\n---------", "다음 내용\n---------"),
+        ("참고 자료\n=========", "다음 내용\n========="),
+        ("### Sources", "다음 내용\n========="),
+    ],
+)
+def test_setext_heading_closes_reference_section(reference_heading, next_heading):
+    raw = (
+        f"## 개요\n\n설명.\n\n{reference_heading}\n\n"
+        f"- [Extra](https://example.org/extra)\n\n{next_heading}\n\n보존할 문단."
+    )
+    body = research._append_references(raw, [])
+    assert "https://example.org/extra" not in body
+    assert "설명." in body
+    assert f"{next_heading}\n\n보존할 문단." in body
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````", "~~~~"])
+def test_fenced_code_block_reference_heading_is_preserved(fence):
+    code = (
+        f"{fence}markdown\n## 참고 자료\n- sample\n참고 자료\n---------\n"
+        f"{fence} trailing text\n## Sources\n- still code\n"
+        f"{fence[0] * 2}\n## References\n- still code\n{fence}{fence[0]} \t"
+    )
+    raw = f"## 예시\n\n{code}\n\n## 참고 자료\n- https://fake.test"
     body = research._append_references(
         raw,
         [research.WebEvidence("Official", "https://example.org", "x", "url")],
     )
-    assert "```markdown\n## 참고 자료\n- sample\n```" in body
+    assert code.rstrip() in body
     assert "https://fake.test" not in body
     assert "https://example.org" in body
+
+
+def test_backtick_in_fence_info_does_not_hide_reference_section():
+    raw = "## 개요\n\n설명.\n\n```invalid`info\n\n## 참고 자료\n- https://fake.test"
+    body = research._append_references(raw, [])
+    assert "설명." in body
+    assert "https://fake.test" not in body
+
+
+def test_level_six_reference_heading_is_removed():
+    raw = "## 개요\n\n설명.\n\n###### Sources\n- https://fake.test\n## 다음 내용\n\n보존."
+    body = research._append_references(raw, [])
+    assert "https://fake.test" not in body
+    assert "보존." in body
+
+
+def test_appending_references_is_idempotent():
+    evidences = [research.WebEvidence("Example", "https://example.org", "x", "url")]
+    body = research._append_references("## 개요\n\n설명.", evidences)
+    assert research._append_references(body, evidences) == body
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["## 참고 자료", "## 3. 참고 자료", "참고 자료\n---------", "참고 자료\n========="],
+)
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_reference_only_draft_fails_before_appending_collected_urls(
+    settings, monkeypatch, heading, with_evidence
+):
+    settings.USE_MOCK_LLM = False
+    monkeypatch.setattr(
+        research.llm,
+        "invoke_structured",
+        lambda *_: research.LlmResearchDraft(
+            title="Example",
+            summary="요약",
+            body_md=f"{heading}\n- [Extra](https://example.org/extra)",
+        ),
+    )
+    evidences = [research.WebEvidence("Example", "https://example.org", "x", "url")]
+    with pytest.raises(LlmOutputInvalid):
+        research.draft_markdown_source(
+            topic="Example", web_gatherer=lambda _: evidences if with_evidence else []
+        )
 
 
 def test_oversized_draft_fails_without_truncating_references(settings, monkeypatch):

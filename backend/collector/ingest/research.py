@@ -45,7 +45,7 @@ _drafts_lock = Lock()
 # Wikimedia User-Agent 정책에 맞춰 프로젝트 주소를 명시한다
 RESEARCH_USER_AGENT = "Wikify/1.0 (https://github.com/3-Way-Merge/wikify)"
 
-_URL_RE = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 _KO_REQUEST_SUFFIX_RE = re.compile(
     r"(?:"
@@ -92,17 +92,45 @@ class LlmResearchDraft(BaseModel):
 WebGatherer = Callable[[str], list[WebEvidence]]
 
 
+def _url_spans(text: str) -> list[tuple[int, int]]:
+    """URL 안의 괄호는 보존하고 바깥 구분자와 문장 부호는 제외한다."""
+    spans = []
+    position = 0
+    while match := _URL_RE.search(text, position):
+        brackets = []
+        end = match.end()
+        for offset, char in enumerate(match[0]):
+            if char in "([{":
+                brackets.append(char)
+            elif char in ")]}" and (
+                not brackets or brackets.pop() != {")": "(", "]": "[", "}": "{"}[char]
+            ):
+                end = match.start() + offset
+                break
+        url = text[match.start() : end].rstrip(".,;:!?")
+        spans.append((match.start(), match.start() + len(url)))
+        position = end
+    return spans
+
+
 def extract_search_query(topic: str) -> str:
     """사용자 채팅 요청에서 검색에 쓸 핵심 주제어만 추출한다."""
-    cleaned = _URL_RE.sub(" ", topic).strip()
+    cleaned = topic
+    for start, end in reversed(_url_spans(topic)):
+        cleaned = cleaned[:start] + " " + cleaned[end:]
+    cleaned = cleaned.strip()
     cleaned = _EN_REQUEST_PREFIX_RE.sub("", cleaned).strip()
     # 한국어 요청 어미가 겹친 경우("정리해서 알려줘" 등) 최대 2회 벗겨 낸다
     for _ in range(2):
-        stripped = _KO_REQUEST_SUFFIX_RE.sub("", cleaned).strip(" ?!.,\"'()[]")
-        if not stripped or stripped == cleaned:
+        stripped = _KO_REQUEST_SUFFIX_RE.sub("", cleaned).strip(" ?!.,;:\"'`()[]{}<>")
+        if stripped == cleaned:
             break
         cleaned = stripped
+        if not cleaned:
+            break
     cleaned = " ".join(cleaned.split())
+    if all(char.isspace() or unicodedata.category(char).startswith("P") for char in cleaned):
+        return ""
     return cleaned
 
 
@@ -311,10 +339,10 @@ def gather_web_context(
 
     def _run(fetch_fn: ResourceFetcher) -> list[WebEvidence]:
         # 1. 사용자가 요청 문장에 직접 URL을 넣었으면 해당 페이지를 우선 추출한다
-        for raw_url in _URL_RE.findall(topic)[:2]:
+        for start, end in _url_spans(topic)[:2]:
             if deadline - time.monotonic() <= 1.5:
                 break
-            clean_url = raw_url.rstrip(".,;:!?)]}")
+            clean_url = topic[start:end]
             try:
                 draft = extract_url_source(url=clean_url, fetcher=fetch_fn)
             except Exception as exc:
@@ -402,31 +430,97 @@ def _build_research_messages(topic: str, evidences: list[WebEvidence]) -> list[t
     return [("system", RESEARCH_SYSTEM), ("human", human)]
 
 
-def _append_references(body_md: str, evidences: list[WebEvidence]) -> str:
-    """모델의 참고 섹션을 제거하고 수집한 URL만으로 다시 구성한다."""
+def _is_reference_heading(text: str) -> bool:
+    name = re.sub(r"[\s*`_]", "", text).casefold()
+    number = r"(?:\d+(?:[.-]\d+)*|[ivxlcdm]+)"
+    name = re.sub(rf"^(?:\[{number}\]|\({number}\)|{number}[.)])", "", name)
+    labels = {
+        "참고",
+        "참고자료",
+        "참고문헌",
+        "참고링크",
+        "참고출처",
+        "출처",
+        "외부링크",
+        "reference",
+        "references",
+        "source",
+        "sources",
+        "externallinks",
+        "furtherreading",
+        "bibliography",
+    }
+    parts = [
+        part.strip(":\uff1a")
+        for part in re.split(r"[()/\uFF08\uFF09|·&]", name)
+        if part.strip(":\uff1a")
+    ]
+    return bool(parts) and all(part in labels for part in parts)
+
+
+def _strip_reference_sections(body_md: str) -> str:
+    """코드 블록 밖의 ATX·Setext 참고 제목과 해당 섹션을 제거한다."""
+    lines = body_md.splitlines()
     kept: list[str] = []
     reference_level = None
     fence_marker: str | None = None
-    for line in body_md.splitlines():
-        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if fence:
-            marker = fence[1]
-            if fence_marker is None:
-                fence_marker = marker
-            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
+    paragraph_start = None
+    section_start = 0
+    for index, line in enumerate(lines):
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence_marker is not None:
+            if (
+                fence
+                and fence[1][0] == fence_marker[0]
+                and len(fence[1]) >= len(fence_marker)
+                and not fence[2].strip(" \t")
+            ):
                 fence_marker = None
-        if fence_marker is None:
-            heading = re.match(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$", line)
-            if heading:
-                level = len(heading[1])
-                if reference_level is not None and level <= reference_level:
-                    reference_level = None
-                name = re.sub(r"[\s*`_:\uFF1A]+", "", heading[2]).casefold()
-                if name in {"참고자료", "참고문헌", "참고링크", "출처", "references", "sources"}:
-                    reference_level = level if reference_level is None else reference_level
+            continue
+        if fence and (fence[1][0] == "~" or "`" not in fence[2]):
+            fence_marker = fence[1]
+            paragraph_start = None
+            continue
+
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)", line)
+        underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
+        if heading:
+            start = index
+            level = len(heading[1])
+            name = re.sub(r"[ \t]+#+[ \t]*$", "", heading[2] or "")
+        elif underline and paragraph_start is not None:
+            start = paragraph_start
+            level = 1 if underline[1][0] == "=" else 2
+            name = " ".join(lines[start:index])
+        else:
+            # 목록·인용·들여쓴 코드·수평선은 Setext 제목의 문단이 아니다.
+            if not line.strip() or re.match(
+                r"^(?: {4}|\t)|^ {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]+|(?:[-*_][ \t]*){3,}$)",
+                line,
+            ):
+                paragraph_start = None
+            elif paragraph_start is None:
+                paragraph_start = index
+            continue
+
         if reference_level is None:
-            kept.append(line)
-    body_md = "\n".join(kept).strip()
+            kept.extend(lines[section_start:start])
+        if reference_level is not None and level <= reference_level:
+            reference_level = None
+        if _is_reference_heading(name):
+            reference_level = level if reference_level is None else reference_level
+        if reference_level is None:
+            kept.extend(lines[start : index + 1])
+        section_start = index + 1
+        paragraph_start = None
+    if reference_level is None:
+        kept.extend(lines[section_start:])
+    return "\n".join(kept).strip()
+
+
+def _append_references(body_md: str, evidences: list[WebEvidence]) -> str:
+    """모델의 참고 섹션을 제거하고 수집한 URL만으로 다시 구성한다."""
+    body_md = _strip_reference_sections(body_md)
     lines = []
     seen = set()
     for item in evidences:
@@ -501,13 +595,13 @@ def draft_markdown_source(
         or "조사 노트"
     )
     summary = " ".join(draft.summary.split()).strip()[:300]
-    body_md = normalize_newlines(draft.body_md).strip()
+    body_md = _strip_reference_sections(normalize_newlines(draft.body_md))
     if not body_md:
         raise LlmOutputInvalid()
     body_md = _append_references(body_md, evidences)
 
     # 중간 절단으로 참고 자료가 사라진 초안을 전달하지 않는다.
-    if not body_md or len(body_md.encode("utf-8")) > MAX_TEXT_BYTES:
+    if len(body_md.encode("utf-8")) > MAX_TEXT_BYTES:
         raise LlmOutputInvalid()
 
     return {
