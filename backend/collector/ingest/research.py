@@ -8,12 +8,16 @@ import re
 import time
 import unicodedata
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any
 from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
 
 import httpx
 from django.conf import settings
+from django.http import Http404
 from pydantic import BaseModel, Field
 
 from collector.exceptions import InvalidSourceInputError
@@ -34,10 +38,14 @@ MAX_EVIDENCE_ITEMS = 4
 MAX_EXCERPT_CHARS = 2500
 MAX_TOTAL_EXCERPT_CHARS = 8000
 MAX_TOPIC_LENGTH = 500
+DRAFT_TTL_SECONDS = 30 * 60
+MAX_DRAFTS = 100
+_drafts: dict[str, tuple[float, str, dict[str, Any]]] = {}
+_drafts_lock = Lock()
 # Wikimedia User-Agent 정책에 맞춰 프로젝트 주소를 명시한다
 RESEARCH_USER_AGENT = "Wikify/1.0 (https://github.com/3-Way-Merge/wikify)"
 
-_URL_RE = re.compile(r"https?://[^\s<>\"'()\[\]]+")
+_URL_RE = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
 _UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 _KO_REQUEST_SUFFIX_RE = re.compile(
     r"(?:"
@@ -95,7 +103,7 @@ def extract_search_query(topic: str) -> str:
             break
         cleaned = stripped
     cleaned = " ".join(cleaned.split())
-    return cleaned or " ".join(topic.split())
+    return cleaned
 
 
 def safe_markdown_filename(title: str) -> str:
@@ -395,21 +403,46 @@ def _build_research_messages(topic: str, evidences: list[WebEvidence]) -> list[t
 
 
 def _append_references(body_md: str, evidences: list[WebEvidence]) -> str:
-    """검증된 실제 웹 출처 URL을 본문 끝 `## 참고 자료`에 결정론적으로 덧붙인다."""
-    safe_items = [e for e in evidences if _is_safe_http_url(e.url)]
-    if not safe_items:
+    """모델의 참고 섹션을 제거하고 수집한 URL만으로 다시 구성한다."""
+    kept: list[str] = []
+    reference_level = None
+    fence_marker: str | None = None
+    for line in body_md.splitlines():
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            marker = fence[1]
+            if fence_marker is None:
+                fence_marker = marker
+            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
+                fence_marker = None
+        if fence_marker is None:
+            heading = re.match(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$", line)
+            if heading:
+                level = len(heading[1])
+                if reference_level is not None and level <= reference_level:
+                    reference_level = None
+                name = re.sub(r"[\s*`_:\uFF1A]+", "", heading[2]).casefold()
+                if name in {"참고자료", "참고문헌", "참고링크", "출처", "references", "sources"}:
+                    reference_level = level if reference_level is None else reference_level
+        if reference_level is None:
+            kept.append(line)
+    body_md = "\n".join(kept).strip()
+    lines = []
+    seen = set()
+    for item in evidences:
+        if item.url in seen or not _is_safe_http_url(item.url):
+            continue
+        seen.add(item.url)
+        title = " ".join(item.title.split()).replace("\\", "\\\\")
+        title = title.replace("[", "\\[").replace("]", "\\]")
+        lines.append(f"- [{title}](<{item.url}>)")
+    if not lines:
         return body_md
-    missing = [e for e in safe_items if e.url not in body_md]
-    if not missing:
-        return body_md
-    lines = [f"- [{e.title}]({e.url})" for e in missing]
-    if "## 참고 자료" in body_md:
-        return f"{body_md.rstrip()}\n" + "\n".join(lines)
-    return f"{body_md.rstrip()}\n\n## 참고 자료\n\n" + "\n".join(lines)
+    return f"{body_md}\n\n## 참고 자료\n\n" + "\n".join(lines)
 
 
 def _mock_draft(topic: str, evidences: list[WebEvidence]) -> LlmResearchDraft:
-    subject = extract_search_query(topic)[:100]
+    subject = extract_search_query(topic)[:100] or "조사 노트"
     if evidences:
         snippet = evidences[0].excerpt[:240].strip()
         body = (
@@ -462,17 +495,20 @@ def draft_markdown_source(
         except LlmOutputInvalid:
             draft = llm.invoke_structured(messages, LlmResearchDraft)
 
-    title = " ".join(draft.title.split()).strip()[:120] or extract_search_query(clean_topic)[:120]
+    title = (
+        " ".join(draft.title.split()).strip()[:120]
+        or extract_search_query(clean_topic)[:120]
+        or "조사 노트"
+    )
     summary = " ".join(draft.summary.split()).strip()[:300]
     body_md = normalize_newlines(draft.body_md).strip()
     if not body_md:
         raise LlmOutputInvalid()
     body_md = _append_references(body_md, evidences)
 
-    # 원문 텍스트 저장 상한(1MiB)을 넘지 않도록 안전하게 보호한다
-    encoded = body_md.encode("utf-8")
-    if len(encoded) > MAX_TEXT_BYTES:
-        body_md = encoded[:MAX_TEXT_BYTES].decode("utf-8", errors="ignore").rstrip()
+    # 중간 절단으로 참고 자료가 사라진 초안을 전달하지 않는다.
+    if not body_md or len(body_md.encode("utf-8")) > MAX_TEXT_BYTES:
+        raise LlmOutputInvalid()
 
     return {
         "stage": "research_draft",
@@ -489,3 +525,38 @@ def draft_markdown_source(
             if _is_safe_http_url(e.url)
         ],
     }
+
+
+def _purge_expired_drafts(now: float) -> None:
+    # 호출자는 _drafts_lock을 보유한다. 조회·등록 때 만료된 본문도 함께 버린다.
+    for draft_id, (expires_at, _, _) in list(_drafts.items()):
+        if expires_at <= now:
+            del _drafts[draft_id]
+
+
+def create_research_draft(*, owner_id: str, topic: str, use_web_search: bool) -> dict[str, Any]:
+    """민감한 초안은 메모리에만 두고 Job에는 식별자·집계만 돌려준다."""
+    payload = draft_markdown_source(topic=topic, use_web_search=use_web_search)
+    draft_id = str(uuid4())
+    with _drafts_lock:
+        now = time.monotonic()
+        _purge_expired_drafts(now)
+        if len(_drafts) >= MAX_DRAFTS:
+            del _drafts[next(iter(_drafts))]
+        _drafts[draft_id] = (now + DRAFT_TTL_SECONDS, owner_id, payload)
+    return {
+        "stage": "research_draft",
+        "draft_id": draft_id,
+        "web_search_requested": payload["web_search_requested"],
+        "web_search_used": payload["web_search_used"],
+        "sources_count": len(payload["sources"]),
+    }
+
+
+def get_research_draft(*, draft_id: str, owner_id: str) -> dict[str, Any]:
+    with _drafts_lock:
+        _purge_expired_drafts(time.monotonic())
+        entry = _drafts.get(draft_id)
+        if entry is None or entry[1] != owner_id:
+            raise Http404
+        return deepcopy(entry[2])

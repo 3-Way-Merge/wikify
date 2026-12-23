@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.http import Http404
 from django.urls import resolve
 from rest_framework.test import APIClient
 
 from collector.ingest import research
 from collector.ingest.security import FetchedResource
 from collector.models import SourceDocument, SourceVersion
+from collector.services import start_research_draft
 from collector.views import ResearchDraftView
 from config.exceptions import ServiceUnavailable
 from wiki.errors import LlmOutputInvalid
@@ -36,6 +41,15 @@ def api(settings):
     return APIClient()
 
 
+@pytest.fixture(autouse=True)
+def clear_drafts():
+    with research._drafts_lock:
+        research._drafts.clear()
+    yield
+    with research._drafts_lock:
+        research._drafts.clear()
+
+
 def test_research_route_is_registered():
     assert resolve("/api/sources/research/").func.view_class is ResearchDraftView
 
@@ -50,6 +64,8 @@ def test_research_route_is_registered():
         ("아파치 카프카가 뭐야?", "아파치 카프카"),
         ("Explain HDFS architecture", "HDFS architecture"),
         ("https://hadoop.apache.org/docs/ HDFS 정리해줘", "HDFS"),
+        ("https://example.org/notes?share=DEMO", ""),
+        ("HTTPS://example.org/notes?share=DEMO", ""),
         ("   ", ""),
     ],
 )
@@ -60,6 +76,15 @@ def test_extract_search_query(raw, expected):
 def test_safe_markdown_filename_strips_unsafe_characters():
     assert research.safe_markdown_filename("HDFS: 분산/파일*시스템?") == "HDFS-분산-파일-시스템.md"
     assert research.safe_markdown_filename("///") == "research-note.md"
+
+
+def test_url_only_topic_uses_separate_default_title(settings):
+    settings.USE_MOCK_LLM = True
+    result = research.draft_markdown_source(
+        topic="https://example.org/notes?share=DEMO", use_web_search=False
+    )
+    assert result["title"] == "조사 노트"
+    assert "?share=DEMO" not in result["body_md"]
 
 
 def test_gather_web_context_collects_explicit_url_and_wikipedia():
@@ -133,6 +158,28 @@ def test_gather_web_context_collects_explicit_url_and_wikipedia():
     assert [e.provider for e in evidences] == ["url", "wikipedia", "wikipedia"]
     assert evidences[0].title == "HDFS Guide"
     assert "DataNodes" in evidences[2].excerpt
+
+
+@pytest.mark.parametrize("fetch_fails", [False, True])
+@pytest.mark.parametrize("scheme", ["https", "HTTPS"])
+def test_url_only_input_never_calls_search_apis(fetch_fails, scheme):
+    url = f"{scheme}://example.org/notes?share=DEMO"
+    requests = []
+
+    def fetch(target):
+        requests.append(target)
+        if fetch_fails:
+            raise RuntimeError("offline")
+        return FetchedResource(
+            url=target,
+            content=b"<html><title>Notes</title><p>Shared notes.</p></html>",
+            content_type="text/html",
+        )
+
+    evidences = research.gather_web_context(url, fetcher=fetch)
+    # 수집기는 스킴을 소문자로 정규화한다. 명시한 페이지만 읽고 검색 API는 부르지 않는다.
+    assert requests == ["https://example.org/notes?share=DEMO"]
+    assert len(evidences) == (0 if fetch_fails else 1)
 
 
 def test_gather_web_context_falls_back_to_duckduckgo_and_news_when_wikipedia_empty():
@@ -300,6 +347,83 @@ def test_draft_markdown_source_retries_once_on_invalid_llm_output(settings, monk
     assert result["web_search_used"] is False
 
 
+@pytest.mark.parametrize(
+    "heading", ["## 참고 자료", "### 참고 자료", "## References", "### **REFERENCES** ###"]
+)
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_model_references_are_replaced_by_collected_urls(
+    settings, monkeypatch, heading, with_evidence
+):
+    settings.USE_MOCK_LLM = False
+    monkeypatch.setattr(
+        research.llm,
+        "invoke_structured",
+        lambda *_: research.LlmResearchDraft(
+            title="Example",
+            summary="요약",
+            body_md=(
+                f"## 개요\n\n설명.\n\n{heading}\n- [Extra](https://example.org/extra)"
+                "\n#### 하위 참고\n- https://example.org/also-unverified"
+                "\n## 다음 내용\n\n보존할 문단."
+            ),
+        ),
+    )
+    evidence = research.WebEvidence("Example", "https://example.org", "Collected.", "url")
+    result = research.draft_markdown_source(
+        topic="Example",
+        web_gatherer=lambda _: [evidence] if with_evidence else [],
+    )
+    body = result["body_md"]
+    assert "/extra" not in body
+    assert "also-unverified" not in body
+    assert "하위 참고" not in body
+    assert "보존할 문단." in body
+    assert body.count("https://example.org") == int(with_evidence)
+    assert ("## 참고 자료" in body) == with_evidence
+
+
+def test_reference_titles_cannot_inject_links():
+    body = research._append_references(
+        "## 개요\n설명.",
+        [
+            research.WebEvidence(
+                "Name](https://unverified.org)\n# fake", "https://example.org", "x", "url"
+            )
+        ],
+    )
+    assert "Name\\](https://unverified.org) # fake" in body
+    assert body.endswith("](<https://example.org>)")
+
+
+def test_fenced_code_block_reference_heading_is_preserved():
+    raw = "## 예시\n\n```markdown\n## 참고 자료\n- sample\n```\n\n## 참고 자료\n- https://fake.test"
+    body = research._append_references(
+        raw,
+        [research.WebEvidence("Official", "https://example.org", "x", "url")],
+    )
+    assert "```markdown\n## 참고 자료\n- sample\n```" in body
+    assert "https://fake.test" not in body
+    assert "https://example.org" in body
+
+
+def test_oversized_draft_fails_without_truncating_references(settings, monkeypatch):
+    settings.USE_MOCK_LLM = False
+    monkeypatch.setattr(
+        research.llm,
+        "invoke_structured",
+        lambda *_: research.LlmResearchDraft(
+            title="Large", summary="요약", body_md="a" * research.MAX_TEXT_BYTES
+        ),
+    )
+    with pytest.raises(LlmOutputInvalid):
+        research.draft_markdown_source(
+            topic="Large",
+            web_gatherer=lambda _: [
+                research.WebEvidence("Example", "https://example.org", "x", "url")
+            ],
+        )
+
+
 @pytest.mark.django_db(transaction=True)
 def test_research_api_creates_draft_job_saves_source_and_compiles(api):
     res = api.post(
@@ -315,11 +439,17 @@ def test_research_api_creates_draft_job_saves_source_and_compiles(api):
     _wait_job(payload["job_id"])
     job = api.get(f"/api/jobs/{payload['job_id']}/").json()
     assert job["status"] == "succeeded"
-    summary = job["result_summary"]
+    metadata = job["result_summary"]
+    assert metadata["stage"] == "research_draft"
+    draft_response = api.get(f"/api/sources/research/{metadata['draft_id']}/")
+    assert draft_response.status_code == 200
+    summary = draft_response.json()
     assert summary["stage"] == "research_draft"
     assert summary["title"] == "hdfs"
     assert summary["filename"] == "hdfs.md"
     assert "## 개요" in summary["body_md"]
+    assert not SourceDocument.objects.exists()
+    assert not SourceVersion.objects.exists()
 
     # 생성된 초안을 기존 텍스트 원문 업로드 API로 바로 원문 등록할 수 있어야 한다
     upload = api.post(
@@ -392,3 +522,106 @@ def test_research_api_records_failed_job_on_llm_outage(api, settings, monkeypatc
     job = api.get(f"/api/jobs/{res.json()['job_id']}/").json()
     assert job["status"] == "failed"
     assert job["error_message"].startswith("SERVICE_UNAVAILABLE:")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_draft_payload_is_private_and_absent_from_job_history(api, settings, monkeypatch):
+    owner = get_user_model().objects.create_user(username="owner")
+    other = get_user_model().objects.create_user(username="other")
+    api.force_authenticate(owner)
+    settings.USE_MOCK_LLM = False
+    monkeypatch.setattr(
+        research.llm,
+        "invoke_structured",
+        lambda *_: research.LlmResearchDraft(
+            title="Private title", summary="Private summary", body_md="Private body ?share=DEMO"
+        ),
+    )
+    response = api.post(
+        "/api/sources/research/",
+        {"topic": "https://example.org/notes?share=DEMO", "use_web_search": False},
+        format="json",
+    )
+    assert response.status_code == 202
+    job = _wait_job(response.json()["job_id"])
+    assert job.status == Job.Status.SUCCEEDED
+    metadata = job.result_summary
+    assert metadata == {
+        "stage": "research_draft",
+        "draft_id": metadata["draft_id"],
+        "web_search_requested": False,
+        "web_search_used": False,
+        "sources_count": 0,
+    }
+    for serialized in [
+        json.dumps(metadata),
+        api.get("/api/jobs/").content.decode(),
+        api.get(f"/api/jobs/{job.pk}/").content.decode(),
+    ]:
+        for secret in ["body_md", "?share=DEMO", "Private", "example.org", '"topic"', '"title"']:
+            assert secret not in serialized
+    path = f"/api/sources/research/{metadata['draft_id']}/"
+    draft = api.get(path)
+    assert draft.status_code == 200
+    assert draft["Cache-Control"] == "no-store"
+    assert draft.json()["body_md"] == "Private body ?share=DEMO"
+    assert draft.json()["title"] == "Private title"
+    api.force_authenticate(other)
+    assert api.get(path).status_code == 404
+    settings.DEV_BYPASS_AUTH = False
+    assert APIClient().get(path).status_code == 401
+    assert not SourceDocument.objects.exists()
+
+
+@pytest.mark.django_db
+def test_active_jobs_are_shared_only_with_the_same_owner():
+    # 기본 테스트 트랜잭션은 on_commit 실행을 보류하여 Job을 queued로 유지한다.
+    first = start_research_draft(owner_id="1", topic="HDFS")
+    repeated = start_research_draft(owner_id="1", topic="HDFS")
+    other = start_research_draft(owner_id="2", topic="HDFS")
+    assert first.pk == repeated.pk
+    assert other.pk != first.pk
+    assert other.input_hash != first.input_hash
+
+
+def test_drafts_expire_and_oldest_is_evicted(settings, monkeypatch):
+    settings.USE_MOCK_LLM = True
+    monkeypatch.setattr(research, "MAX_DRAFTS", 2)
+    now = 100.0
+    monkeypatch.setattr(research, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def create():
+        return research.create_research_draft(owner_id="1", topic="HDFS", use_web_search=False)[
+            "draft_id"
+        ]
+
+    first, second, third = create(), create(), create()
+    with pytest.raises(Http404):
+        research.get_research_draft(draft_id=first, owner_id="1")
+    assert research.get_research_draft(draft_id=second, owner_id="1")["title"] == "HDFS"
+    with pytest.raises(Http404):
+        research.get_research_draft(draft_id=third, owner_id="2")
+    with pytest.raises(Http404):
+        research.get_research_draft(draft_id=str(uuid4()), owner_id="1")
+    now += research.DRAFT_TTL_SECONDS
+    with pytest.raises(Http404):
+        research.get_research_draft(draft_id=third, owner_id="1")
+    assert not research._drafts
+
+
+@pytest.mark.django_db
+def test_draft_api_returns_same_404_for_missing_and_expired(api, monkeypatch):
+    owner = get_user_model().objects.create_user(username="expired-owner")
+    api.force_authenticate(owner)
+    now = 100.0
+    monkeypatch.setattr(research, "time", SimpleNamespace(monotonic=lambda: now))
+    metadata = research.create_research_draft(
+        owner_id=str(owner.pk), topic="HDFS", use_web_search=False
+    )
+    path = f"/api/sources/research/{metadata['draft_id']}/"
+    assert api.get(path).status_code == 200
+    now += research.DRAFT_TTL_SECONDS
+    expired = api.get(path)
+    missing = api.get(f"/api/sources/research/{uuid4()}/")
+    assert expired.status_code == missing.status_code == 404
+    assert expired.json() == missing.json()

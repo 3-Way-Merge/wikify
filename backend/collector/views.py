@@ -16,6 +16,7 @@ from collector.auth.authentication import BearerTokenAuthentication
 from collector.exceptions import InvalidSourceInputError
 from collector.ingest.extractors import MAX_PDF_BYTES
 from collector.ingest.local_folder import allowed_folders
+from collector.ingest.research import get_research_draft
 from collector.models import SourceChunk, SourceDocument, Topic
 from collector.serializers import (
     JobAcceptedResponseSerializer,
@@ -24,6 +25,7 @@ from collector.serializers import (
     NotionCollectRequestSerializer,
     NotionPreviewRequestSerializer,
     ResearchDraftRequestSerializer,
+    ResearchDraftResponseSerializer,
     SourceChunkSerializer,
     SourceDeleteQuerySerializer,
     SourceDocumentSerializer,
@@ -161,11 +163,22 @@ class ResearchDraftView(APIView):
         serializer = ResearchDraftRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        job = start_research_draft(**serializer.validated_data)
+        job = start_research_draft(owner_id=str(request.user.pk), **serializer.validated_data)
         return Response(
             JobAcceptedResponseSerializer(job).data,
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class ResearchDraftDetailView(APIView):
+    """GET /api/sources/research/{draft_id}/ — 요청자에게만 임시 초안을 전달한다."""
+
+    @extend_schema(responses={200: ResearchDraftResponseSerializer})
+    def get(self, request: Request, draft_id) -> Response:
+        draft = get_research_draft(draft_id=str(draft_id), owner_id=str(request.user.pk))
+        response = Response(ResearchDraftResponseSerializer(draft).data)
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class SourceListView(generics.ListAPIView):

@@ -79,6 +79,18 @@ class ResearchDraftRequestSerializer(serializers.Serializer):
     use_web_search = serializers.BooleanField(required=False, default=True)
 
 
+class ResearchDraftResponseSerializer(serializers.Serializer):
+    stage = serializers.CharField()
+    topic = serializers.CharField()
+    title = serializers.CharField()
+    filename = serializers.CharField()
+    summary = serializers.CharField()
+    body_md = serializers.CharField()
+    web_search_requested = serializers.BooleanField()
+    web_search_used = serializers.BooleanField()
+    sources = serializers.ListField(child=serializers.DictField(child=serializers.CharField()))
+
+
 class LocalFolderSerializer(serializers.Serializer):
     id = serializers.CharField()
     name = serializers.CharField()

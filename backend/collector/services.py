@@ -46,7 +46,7 @@ from collector.ingest.notion import (
     preflight_notion_page,
     read_notion_children,
 )
-from collector.ingest.research import draft_markdown_source
+from collector.ingest.research import create_research_draft
 from collector.ingest.storage import (
     build_collect_result_summary,
     find_duplicate_document,
@@ -497,13 +497,14 @@ def start_local_folder_collect(*, folder_id: str) -> Job:
     return start_job_once(Job.JobType.COLLECT, input_hash, lambda: collect_local_folder(folder))
 
 
-def start_research_draft(*, topic: str, use_web_search: bool = True) -> Job:
+def start_research_draft(*, owner_id: str, topic: str, use_web_search: bool = True) -> Job:
     """주제를 조사해 원문용 Markdown 초안을 만드는 비동기 Job을 시작한다."""
     clean_topic = " ".join(topic.split()).strip()
     if not clean_topic:
         raise InvalidSourceInputError("정리할 주제를 입력해 주세요.")
     input_hash = compute_job_input_hash(
         "research_draft",
+        owner_id,
         clean_topic,
         "web" if use_web_search else "llm",
         *credentials.chat_identity(),
@@ -512,7 +513,9 @@ def start_research_draft(*, topic: str, use_web_search: bool = True) -> Job:
     return start_job_once(
         Job.JobType.COLLECT,
         input_hash,
-        lambda: draft_markdown_source(topic=clean_topic, use_web_search=use_web_search),
+        lambda: create_research_draft(
+            owner_id=owner_id, topic=clean_topic, use_web_search=use_web_search
+        ),
     )
 
 
