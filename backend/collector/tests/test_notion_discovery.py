@@ -906,6 +906,38 @@ def test_fullpage_database_preview_and_collection_keep_table_and_row_bodies(
     assert "행 본문입니다" in row.body_text
 
 
+# --- 제목 없는 하위 페이지 ---
+
+
+@pytest.mark.django_db(transaction=True)
+def test_untitled_child_page_preview_path_passes_recommendation_and_matches_stored_title(
+    harness, monkeypatch
+):
+    from wiki.schema.views import RecommendationRequest
+
+    t = Tree()
+    empty, blank = t.page(t.para("본문 A")), t.page(t.para("본문 B"), title="   ")
+    t.titles[empty] = ""
+    root = t.page(t.child(empty), t.child(blank), title="루트")
+    run, _ = harness(lambda: (t, root))
+    pages = {p["page_id"]: p for p in run.responses[0]["pages"]}
+    untitled = [pages[UUID(pid).hex] for pid in (empty, blank)]
+    data = {
+        "collection_job_id": str(UUID(int=1)),
+        "documents": [
+            {"source_document_id": str(UUID(int=2)), "path": p["path"]} for p in untitled
+        ],
+    }
+    request = RecommendationRequest(data=data)
+    assert request.is_valid(), request.errors
+
+    job = collect(root, [UUID(empty).hex, UUID(blank).hex])
+    assert job.status == Job.Status.SUCCEEDED, job.error_message
+    for p in untitled:
+        stored = SourceDocument.objects.get(source_type="notion", external_id=p["page_id"])
+        assert p["title"] == p["path"][-1] == stored.title
+
+
 # --- 부분 미리보기 → 곧바로 선택 수집 ---
 
 

@@ -54,6 +54,7 @@ MAX_RETRY_AFTER_SECONDS = 60.0
 MAX_RESPONSE_SECONDS = 10.0  # 응답 하나를 기다리는 상한
 # 공용 차례를 이보다 오래 기다려야 하면 평소 간격이 아니라 요청 한도(429 대기) 때문이다
 RATE_LIMIT_WAIT_SECONDS = 1.0
+UNTITLED_PAGE_TITLE = "Untitled Notion Page"
 _rate_lock = threading.Lock()
 _next_allowed_at = 0.0  # time.monotonic() 기준
 _sleep = time.sleep  # 테스트가 실제로 잠들지 않도록 바꿔 끼운다
@@ -101,7 +102,7 @@ def _extract_page_title(page_payload: dict[str, Any]) -> str:
         ).strip()
         if text:
             return text
-    return "Untitled Notion Page"
+    return UNTITLED_PAGE_TITLE
 
 
 def _row_entry(row: dict[str, Any]) -> dict[str, Any]:
@@ -474,7 +475,8 @@ def read_notion_children(
             pages.append(
                 {
                     "id": item_id,
-                    "title": str((item.get("child_page") or {}).get("title") or ""),
+                    "title": str((item.get("child_page") or {}).get("title") or "").strip()
+                    or UNTITLED_PAGE_TITLE,
                     "last_edited_time": edited if isinstance(edited, str) else None,
                 }
             )
