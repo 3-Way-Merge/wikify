@@ -53,6 +53,9 @@ md.renderer.rules.wiki_cite = (tokens, idx) => {
 export const plainText = (text) =>
   text.replace(WIKI_LINKS, (_, slug, label) => label || slug).trim();
 
+/** 일반 Markdown 원문 초안을 안전하게(html: false) HTML로 바꾼다. */
+export const renderMarkdown = (body) => md.render(body || "", { pages: {} });
+
 /**
  * body_md를 HTML로 바꾸고 목차·연결 문서·출처 번호를 함께 돌려준다.
  * pages는 {slug: 문서}이며, 여기 있는 slug만 내부 링크가 된다.

@@ -11,7 +11,7 @@ const props = defineProps({
   sentences: { type: Array, required: true }, // version.sentences
   sections: { type: Object, required: true }, // {n: 소제목} (renderWiki 결과)
 });
-const emit = defineEmits(["open-citation", "close"]);
+const emit = defineEmits(["open-citation", "run-dreaming", "close"]);
 const selected = defineModel("selected", { type: Number, default: null });
 const tab = defineModel("tab", { type: String, default: "sources" });
 
@@ -167,7 +167,11 @@ const papers = computed(() =>
     </template>
   </div>
 
-  <ChatPanel v-show="tab === 'chat'" @open-citation="emit('open-citation', $event)" />
+  <ChatPanel
+    v-show="tab === 'chat'"
+    @open-citation="emit('open-citation', $event)"
+    @run-dreaming="emit('run-dreaming')"
+  />
 </template>
 
 <style scoped>
